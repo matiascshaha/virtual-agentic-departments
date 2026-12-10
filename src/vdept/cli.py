@@ -1,4 +1,4 @@
-"""The vd command line: init, validate, run, ask, reply, status, dev-server."""
+"""The vd command line: init, validate, build, push, run, ask, reply, status, dev-server."""
 
 from __future__ import annotations
 
@@ -56,6 +56,13 @@ def init(
 @app.command("validate")
 def validate_cmd(path: Path = PathArg) -> None:
     """Check every agent folder and reference before shipping (R26)."""
+    dept, registry, note = _validated(path)
+    managers = ", ".join(registry.managers())
+    typer.secho(f"OK: {len(dept.agents)} agents ({managers} as manager), {len(dept.project.repos)} repos{note}.", fg="green")
+
+
+def _validated(path: Path):
+    """Validate the department and compile its registry; any error stops the command (R26)."""
     from .registry import compile_registry, write_registry
     from .validate import validate
 
@@ -69,8 +76,7 @@ def validate_cmd(path: Path = PathArg) -> None:
     note = ""
     if dept.project.commons is not None:
         note = _verify_commons(dept)
-    managers = ", ".join(registry.managers())
-    typer.secho(f"OK: {len(dept.agents)} agents ({managers} as manager), {len(dept.project.repos)} repos{note}.", fg="green")
+    return dept, registry, note
 
 
 def _verify_commons(dept) -> str:
@@ -138,6 +144,50 @@ def commons_check(path: Path = CommonsPath) -> None:
             typer.secho(f"error  {p}", fg="red")
         _fail(f"{len(problems)} error(s).")
     typer.secho("OK: the commons follows the standard and is built.", fg="green")
+
+
+RegistryOpt = typer.Option(None, "--registry", help="Image registry, such as ghcr.io/you. Default: VD_REGISTRY.")
+VersionOpt = typer.Option(None, "--version", help="Image version. Default: the department's git commit.")
+AgentOpt = typer.Option(None, "--agent", "-a", help="Only these agents (repeatable). Default: all.")
+
+
+@app.command()
+def build(path: Path = PathArg, registry: str = RegistryOpt, version: str = VersionOpt, agent: list[str] = AgentOpt) -> None:
+    """Build the base image and one image per agent (R17, R18). Validation errors stop it."""
+    from . import images
+
+    dept, _, _ = _validated(path)
+    try:
+        reg = images.resolve_registry(registry)
+        ver = images.image_version(dept.root, version)
+        built = images.build(dept, ver, reg, agent or None, log=typer.echo)
+    except images.ImageError as e:
+        _fail(str(e))
+    typer.secho(f"Built {len(built)} image(s) at version {ver}:", fg="green")
+    for image in built:
+        typer.echo(f"  {image.remote or image.local}")
+    if reg is None:
+        typer.echo("No registry set, so the images are local only. Pass --registry or set VD_REGISTRY to push them.")
+
+
+@app.command()
+def push(path: Path = PathArg, registry: str = RegistryOpt, version: str = VersionOpt, agent: list[str] = AgentOpt) -> None:
+    """Push the agent images to the registry, with your existing Docker login (R17)."""
+    from . import images
+    from .validate import validate
+
+    dept, issues = validate(path.resolve())
+    if dept is None:
+        _fail(f"Validation failed ({len(issues)} error(s)). Run `vd validate`.")
+    try:
+        reg = images.resolve_registry(registry)
+        if reg is None:
+            _fail("No registry set. Pass --registry (for example ghcr.io/you) or set VD_REGISTRY.")
+        ver = images.image_version(dept.root, version)
+        pushed = images.push(dept, ver, reg, agent or None, log=typer.echo)
+    except images.ImageError as e:
+        _fail(f"{e} Did you run `vd build` for this version?")
+    typer.secho(f"Pushed {len(pushed)} image(s) at version {ver}.", fg="green")
 
 
 @app.command()

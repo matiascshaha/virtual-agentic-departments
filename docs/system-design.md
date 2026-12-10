@@ -389,4 +389,4 @@ The steps are separate because CI pipelines usually build and push on every merg
 
 **Open questions:**
 
-- **OPEN:** How are image versions assigned?
+- **Decided (Dec 10):** image versions are the department's git commit, with `-dirty` when its folder has uncommitted changes; `--version` overrides it.

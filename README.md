@@ -130,7 +130,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium
 USER agent
 ```
 
-## Deploy to Kubernetes (generate)
+## Deploy to Kubernetes (generate, deploy, ship)
 
 `vd generate` writes one Helm chart for the whole department to `deploy/chart` (R16). It
 validates first. Kubernetes is the only target; for local runs use kind or minikube.
@@ -154,6 +154,19 @@ and resources per role. Managers default to one always-on copy; other roles to 0
 copies. Edit it freely: running `vd generate` again keeps your values and refreshes only the
 agents, their queues and the image version. `vd build` and `vd push` read the registry from
 it too. Channel adapters (Slack) are not in the chart yet.
+
+`vd deploy` and `vd ship` are shortcuts on top of `generate` (R18), using your own kube
+context and Helm:
+
+```sh
+uv run vd deploy                              # regenerate the chart, check the cluster, helm upgrade --install
+uv run vd ship --registry ghcr.io/you         # build, push and deploy, all at the same version
+uv run vd deploy -n agents --context kind-dev --wait   # another namespace or cluster; wait until ready
+```
+
+Before installing, `vd deploy` stops if a role can scale but KEDA is not in the cluster
+(and prints the command to install it), and warns if the `<project>-secrets` secret is
+missing. The Helm release is named after the project.
 
 ## How a request flows
 
@@ -186,7 +199,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `runner`, `manager`, `tools` | Worker and manager runners, and the agents' built-in tools |
 | `workspace`, `plan`, `sessions` | Git workspaces, plan files and criteria, session storage |
 | `cli`, `adapters/cli`, `status` | The `vd` command, the terminal channel and the status view |
-| `images`, `chart` | The base image, one image per agent, build and push; the Helm chart |
+| `images`, `chart`, `deploy` | The base image, one image per agent, build and push; the Helm chart; deploy and ship |
 | `commons` | The commons: the Agent Plugins format, checks, Claude Code's files, fetching |
 
 ## Tests

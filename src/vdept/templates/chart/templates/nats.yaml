@@ -1,0 +1,55 @@
+{{- if .Values.nats.enabled }}
+---
+# In-cluster NATS with JetStream: the bus, scope leases and session store (R11, R32).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.project }}-nats
+  labels:
+    {{- include "vd.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ .Values.project }}-nats
+  ports:
+    - name: client
+      port: 4222
+    - name: monitoring
+      port: 8222
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Values.project }}-nats
+  labels:
+    {{- include "vd.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ .Values.project }}-nats
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.project }}-nats
+  template:
+    metadata:
+      labels:
+        {{- include "vd.labels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ .Values.project }}-nats
+    spec:
+      containers:
+        - name: nats
+          image: {{ .Values.nats.image | quote }}
+          args: ["-js", "-m", "8222", "-sd", "/data"]
+          ports:
+            - containerPort: 4222
+            - containerPort: 8222
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ .Values.nats.storage }}
+{{- end }}

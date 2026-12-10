@@ -91,9 +91,9 @@ class AgentImage:
     remote: str | None  # <registry>/<project>-<agent>:<version>, when a registry is set
 
 
-def resolve_registry(flag: str | None) -> str | None:
-    """--registry, else VD_REGISTRY. Returns None when neither is set."""
-    registry = (flag or os.environ.get("VD_REGISTRY") or "").strip().rstrip("/")
+def resolve_registry(flag: str | None, configured: str | None = None) -> str | None:
+    """--registry, else VD_REGISTRY, else the chart's values.yaml (`configured`). None when none is set."""
+    registry = (flag or os.environ.get("VD_REGISTRY") or configured or "").strip().rstrip("/")
     if not registry:
         return None
     if not REGISTRY_RE.match(registry):

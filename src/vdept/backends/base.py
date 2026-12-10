@@ -40,6 +40,9 @@ class Bus(Protocol):
     def subscribe(self, subject: str, from_start: bool = False) -> AsyncIterator[bytes]:
         """Every message on ``subject`` (each subscriber gets its own copy)."""
 
+    async def ensure_consumer(self, subject: str, durable: str) -> None:
+        """Create the ``durable`` queue on ``subject`` before anyone pulls, so its backlog can be watched."""
+
     async def delete_consumer(self, subject: str, durable: str) -> None: ...
 
 

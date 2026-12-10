@@ -1,0 +1,34 @@
+{{- $first := first (keys .Values.agents | sortAlpha) }}
+---
+# One-time setup (R16): creates every stream, bucket and role queue, so KEDA can watch the
+# queues before any copy of a role has started. Runs on every install and upgrade; it is idempotent.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Values.project }}-setup
+  labels:
+    {{- include "vd.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        {{- include "vd.labels" . | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      containers:
+        - name: setup
+          image: {{ include "vd.image" (list . $first) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["vd", "setup", "--path", "/dept"]
+          env:
+            {{- include "vd.env" . | nindent 12 }}

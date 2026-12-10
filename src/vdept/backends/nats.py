@@ -91,16 +91,23 @@ class NatsBus:
     async def publish(self, subject: str, data: bytes) -> None:
         await self.js.publish(subject, data)
 
+    def _consumer_config(self, subject: str, durable: str) -> ConsumerConfig:
+        return ConsumerConfig(
+            durable_name=durable,
+            ack_policy=AckPolicy.EXPLICIT,
+            ack_wait=self.ack_wait,
+            max_deliver=-1,
+            filter_subject=subject,
+        )
+
+    async def ensure_consumer(self, subject: str, durable: str) -> None:
+        """Create a role's pull consumer ahead of its first copy, so an autoscaler can watch its queue (R18)."""
+        await self.js.add_consumer(self._stream_for(subject), self._consumer_config(subject, durable))
+
     async def pull(self, subject: str, durable: str, timeout: float) -> _NatsDelivery | None:
         sub = self._subs.get(durable)
         if sub is None:
-            config = ConsumerConfig(
-                durable_name=durable,
-                ack_policy=AckPolicy.EXPLICIT,
-                ack_wait=self.ack_wait,
-                max_deliver=-1,
-                filter_subject=subject,
-            )
+            config = self._consumer_config(subject, durable)
             sub = await self.js.pull_subscribe(subject, durable=durable, stream=self._stream_for(subject), config=config)
             self._subs[durable] = sub
         try:

@@ -66,8 +66,78 @@ def validate_cmd(path: Path = PathArg) -> None:
         _fail(f"{len(issues)} error(s).")
     registry = compile_registry(dept.project, dept.agents)
     write_registry(dept.root, registry)
+    note = ""
+    if dept.project.commons is not None:
+        note = _verify_commons(dept)
     managers = ", ".join(registry.managers())
-    typer.secho(f"OK: {len(dept.agents)} agents ({managers} as manager), {len(dept.project.repos)} repos.", fg="green")
+    typer.secho(f"OK: {len(dept.agents)} agents ({managers} as manager), {len(dept.project.repos)} repos{note}.", fg="green")
+
+
+def _verify_commons(dept) -> str:
+    from . import commons
+
+    ref = dept.project.commons
+    wanted = {"project.yaml commons.plugins": ref.plugins}
+    wanted.update({f"agents/{n}/soul.md plugins": a.header.plugins for n, a in dept.agents.items() if a.header.plugins})
+    try:
+        sha, problems = asyncio.run(commons.verify(ref.url, ref.ref, wanted, Path(tempfile.gettempdir()) / "vdept-commons"))
+    except commons.CommonsError as e:
+        _fail(f"error  {e}")
+    for problem in problems:
+        typer.secho(f"error  {problem}", fg="red")
+    if problems:
+        _fail(f"{len(problems)} error(s).")
+    return f", commons {ref.ref} at {sha[:12]}"
+
+
+commons_app = typer.Typer(no_args_is_help=True, help="Create and maintain a commons of shared skills and MCP servers (R10).")
+app.add_typer(commons_app, name="commons")
+CommonsPath = typer.Option(Path("."), "--path", "-p", help="The commons folder (holds commons.yaml).")
+
+
+@commons_app.command("init")
+def commons_init(
+    path: Path = typer.Argument(Path("."), help="Folder to create the commons in."),
+    name: str = typer.Option(None, help="Commons name; defaults to the folder name."),
+    owner: str = typer.Option(..., help="Who owns it: a person or team name."),
+) -> None:
+    """Create a commons: one core plugin with an example skill, in the Agent Plugins format."""
+    from . import commons
+
+    path = path.resolve()
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        commons.init(path, name or path.name, owner)
+    except (FileExistsError, ValueError) as e:
+        _fail(str(e))
+    typer.echo(f"Created commons {name or path.name!r} in {path}")
+    typer.echo("Next: add skills under plugins/core/skills/, then `vd commons build` and commit.")
+
+
+@commons_app.command("build")
+def commons_build(path: Path = CommonsPath) -> None:
+    """Regenerate the catalog and Claude Code's files from plugin.json and mcp.json."""
+    from . import commons
+
+    changed, problems = commons.build(path.resolve())
+    if problems:
+        for p in problems:
+            typer.secho(f"error  {p}", fg="red")
+        _fail(f"{len(problems)} error(s); nothing was written.")
+    typer.secho(f"Built. {len(changed)} file(s) changed" + (": " + ", ".join(changed) if changed else "."), fg="green")
+
+
+@commons_app.command("check")
+def commons_check(path: Path = CommonsPath) -> None:
+    """Check the commons against the standard and our rules (for CI)."""
+    from . import commons
+
+    problems = commons.check(path.resolve())
+    if problems:
+        for p in problems:
+            typer.secho(f"error  {p}", fg="red")
+        _fail(f"{len(problems)} error(s).")
+    typer.secho("OK: the commons follows the standard and is built.", fg="green")
 
 
 @app.command()

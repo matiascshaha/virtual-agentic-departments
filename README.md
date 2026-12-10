@@ -74,6 +74,33 @@ result goes next), `relationships` (who may message whom; leave it out and anyon
 message anyone), `limits` (`max_depth` levels of managers, `max_reports` per manager)
 and `channels`.
 
+## Shared skills and MCP servers (the commons)
+
+A commons is one repo of skills and MCP servers that every agent and product shares,
+whatever AI provider it runs on (R10). It follows the open
+[Agent Plugins](https://github.com/agentplugins/agent-plugins-spec) standard, so Codex reads
+it as is; `vd commons build` generates the files Claude Code needs.
+
+```sh
+uv run vd commons init my-commons --owner me   # a commons with a core plugin
+uv run vd commons build -p my-commons          # regenerate the catalog and Claude Code's files
+uv run vd commons check -p my-commons          # for CI: the standard, exact pins, no secrets
+```
+
+A department points at it in `project.yaml`, and an agent's `soul.md` can add plugins with
+`plugins: [web]`:
+
+```yaml
+commons:
+  url: github.com/you/agent-commons
+  ref: stable          # a tag to follow, or an exact commit to pin
+  plugins: [core]      # every agent gets these
+```
+
+At each task start the runner resolves the ref, fetches that commit (cached) and loads the
+plugins into the agent: their skills, and their MCP servers. `vd validate` checks that the
+commons and every named plugin exist.
+
 ## How a request flows
 
 1. `vd ask` puts the request on the entry manager's queue. A manager copy takes it by
@@ -105,6 +132,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `runner`, `manager`, `tools` | Worker and manager runners, and the agents' built-in tools |
 | `workspace`, `plan`, `sessions` | Git workspaces, plan files and criteria, session storage |
 | `cli`, `adapters/cli`, `status` | The `vd` command, the terminal channel and the status view |
+| `commons` | The commons: the Agent Plugins format, checks, Claude Code's files, fetching |
 
 ## Tests
 

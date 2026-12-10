@@ -13,9 +13,10 @@ from __future__ import annotations
 import asyncio
 import shutil
 
+from .commons import CommonsError
 from .config import AgentSpec
 from .envelope import Envelope, Event
-from .harness.base import HarnessRequest
+from .harness.base import HarnessRequest, HarnessResult
 from .naming import JobKey, token
 from .plan import branch_name, plan_path, skeleton
 from .runner import backoff, checkout_repos, heartbeat
@@ -214,6 +215,10 @@ class JobWorker:
         turn = Turn(
             rt=rt, agent=self.agent, job=self.job, env=env, workspace=self.workspace, repos=self.repos, context=self.context, record=record
         )
+        try:
+            plugins, commons_error = await rt.commons_plugins(self.agent), None
+        except CommonsError as e:
+            plugins, commons_error = [], str(e)
         request = HarnessRequest(
             agent=self.agent,
             system_prompt=system_prompt(rt, self.agent),
@@ -225,9 +230,13 @@ class JobWorker:
             max_budget_usd=self.agent.header.max_budget_usd,
             timeout_s=self.agent.header.timeout_minutes * 60,
             env=git_env(self.agent.name),
+            plugins=plugins,
         )
-        async with heartbeat(rt, delivery, None):
-            result = await rt.harness.run(request)
+        if commons_error is not None:  # treated like a failed turn: retried, then reported
+            result = HarnessResult(text="", is_error=True, error=commons_error)
+        else:
+            async with heartbeat(rt, delivery, None):
+                result = await rt.harness.run(request)
         try:
             await self.save_context(f"{self.job}: plan update after {env.type} from {env.from_}")
         except GitError as e:

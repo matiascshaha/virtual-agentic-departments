@@ -71,6 +71,14 @@ class Channel(_Strict):
     credentials: str | None = None
 
 
+class CommonsRef(_Strict):
+    """The shared commons of skills and MCP servers (R10): which repo, which version, which plugins."""
+
+    url: str
+    ref: str = "stable"  # a tag to follow, or an exact commit to pin
+    plugins: list[str] = Field(default_factory=list)  # every agent gets these
+
+
 class Project(_Strict):
     project: str
     repos: list[Repo] = Field(default_factory=list)
@@ -81,6 +89,7 @@ class Project(_Strict):
     relationships: list[Relationship] | None = None
     limits: Limits = Field(default_factory=Limits)
     channels: list[Channel] = Field(default_factory=list)
+    commons: CommonsRef | None = None
 
     def repo(self, name: str) -> Repo | None:
         return next((r for r in self.repos if r.name == name), None)
@@ -97,6 +106,7 @@ class SoulHeader(_Strict):
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     repos: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
+    plugins: list[str] = Field(default_factory=list)  # extra commons plugins for this agent
     max_budget_usd: float = Field(default=5.0, gt=0)
     timeout_minutes: float = Field(default=30.0, gt=0)
     retries: int = Field(default=3, ge=0)

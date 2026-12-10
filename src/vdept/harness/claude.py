@@ -19,6 +19,7 @@ from claude_agent_sdk import (
     tool,
 )
 
+from ..commons import claude_grants
 from ..sessions import BlobSessionStore
 from .base import HarnessRequest, HarnessResult, ToolError, ToolSpec
 
@@ -44,13 +45,20 @@ class ClaudeHarness:
     async def run(self, request: HarnessRequest) -> HarnessResult:
         header = request.agent.header
         server = create_sdk_mcp_server(SERVER, tools=[_sdk_tool(t) for t in request.tools])
+        plugin_skills: list[str] = []
+        plugin_servers: list[str] = []
+        for plugin in request.plugins:
+            skills, servers = claude_grants(plugin)
+            plugin_skills += skills
+            plugin_servers += servers
         options = ClaudeAgentOptions(
             system_prompt=request.system_prompt,
             model=header.model,
             effort=header.effort,
             cwd=str(request.cwd),
             mcp_servers={SERVER: server},
-            allowed_tools=BUILTIN_TOOLS + [f"mcp__{SERVER}__{t.name}" for t in request.tools],
+            allowed_tools=BUILTIN_TOOLS + [f"mcp__{SERVER}__{t.name}" for t in request.tools] + plugin_servers,
+            skills=plugin_skills if request.plugins else None,
             permission_mode="dontAsk",
             max_budget_usd=request.max_budget_usd,
             session_store=self.session_store,
@@ -58,6 +66,7 @@ class ClaudeHarness:
             session_id=None if request.resume else request.session_id,
             setting_sources=[],
             env=request.env,
+            plugins=[{"type": "local", "path": str(p)} for p in request.plugins],
         )
         result: ResultMessage | None = None
         try:

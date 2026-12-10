@@ -12,6 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from . import commons
 from .backends.base import LEASE_RENEW_SECONDS, Backend
 from .config import AgentSpec, Project, load_skill
 from .envelope import Envelope, Event
@@ -88,6 +89,16 @@ class Runtime:
             await self.backend.bus.publish(self.names.events, event.to_bytes())
         except Exception:  # observability must never stop work
             log.exception("could not publish event")
+
+    async def commons_plugins(self, agent: AgentSpec) -> list[Path]:
+        """The commons plugin folders this agent gets for its next task (R10)."""
+        ref = self.project.commons
+        names = list(dict.fromkeys([*(ref.plugins if ref else []), *agent.header.plugins]))
+        if ref is None or not names:
+            return []
+        sha = await commons.resolve(ref.url, ref.ref)
+        root = await commons.fetch(ref.url, sha, self.workdir / "commons")
+        return commons.plugin_paths(root, names)
 
     async def get_record(self, job: str) -> JobRecord | None:
         data = await self.backend.jobs.get(job)

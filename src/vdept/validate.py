@@ -105,6 +105,8 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
         for repo in spec.header.repos:
             if repo not in repo_names:
                 issues.append(Issue(f"agents/{name}/soul.md", f"repo {repo!r} is not in project.yaml repos"))
+        if spec.header.plugins and project.commons is None:
+            issues.append(Issue(f"agents/{name}/soul.md", "lists plugins, but project.yaml has no commons"))
         for skill in spec.header.skills:
             if not (root / "skills" / skill / "SKILL.md").is_file():
                 issues.append(Issue(f"agents/{name}/soul.md", f"skill {skill!r} not found at skills/{skill}/SKILL.md"))

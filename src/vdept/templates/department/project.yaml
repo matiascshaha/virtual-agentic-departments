@@ -12,6 +12,12 @@ repos: []
 # shared_library: shared
 # context_repo: context
 
+# Shared skills and MCP servers every agent loads (R10). `vd commons init` creates one.
+# commons:
+#   url: github.com/you/agent-commons
+#   ref: stable          # a tag to follow, or an exact commit to pin
+#   plugins: [core]      # every agent gets these; an agent's soul.md can add more
+
 agents:
   - manager
   - system-architect

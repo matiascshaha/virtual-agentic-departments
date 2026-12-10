@@ -1,0 +1,393 @@
+# Virtual Department: System Design (draft)
+
+> A copy of the [Claude Doc](https://claude.ai/artifact/VDeb2BLHcSnNPkg1BgNnD8), which is the source of truth: edit there, and this file is refreshed from it. See also [Requirements](requirements.md), [System design](system-design.md) and [Architecture diagrams](architecture-diagrams.md).
+
+Dec 6, 2026 · @Matias Perichon
+
+Architecture diagrams: [Virtual Department: Architecture Diagrams (provisional)](https://claude.ai/artifact/KzX6QVKGE3cAhGD1yRiT6U)
+
+Requirements: [Virtual Department: Requirements](https://claude.ai/artifact/SK4hY8PJS9qh9PNBWVKkeT)
+
+This explains each part of the system component diagram (section 1 of the diagrams Doc), in the same order. It covers only what has been decided or drawn so far. Anything undecided is marked **OPEN**.
+
+## Tech stack
+
+The library is written in Python, runs agents with the Claude Agent SDK and uses NATS JetStream as the first bus backend (decided 2026-12-09).
+
+| Layer | Choice | Why |
+| --- | --- | --- |
+| Language | Python 3.12+, asyncio | First-class Claude Agent SDK; good NATS and Kubernetes libraries |
+| Tooling | uv, ruff, pytest | Fast installs, one lockfile, simple tests |
+| CLI | Typer | One command per row of the Commands table |
+| Config and message schemas | Pydantic v2 | Checks project.yaml, the soul.md header and the message envelope; the core of validate (R26) |
+| Bus, scope leases, session store | NATS JetStream (nats-py) | Streams for tasks, KV with expiry for leases, object store for sessions: one dependency |
+| Agent harness | Claude Agent SDK (claude-agent-sdk) | Built-in file, shell and git tools, MCP and skills; built-in agent tools run as in-process tools |
+| Default model | claude-opus-5-5 | Set per agent (R4); claude-sonnet-5-5 and claude-haiku-5-5 are cheaper options |
+| Git | git CLI in the runner; gh CLI for PRs | Agents already know these tools |
+| Helm chart output | Jinja2 templates, Helm 3, KEDA NATS JetStream scaler | Scales each role on its queue depth (R18) |
+| Slack adapter | Slack Bolt, Socket Mode | No public URL needed, works on kind |
+| Local development | `vd dev-server` (NATS from the nats-server-bin package, no Docker needed), or NATS in Docker | Phase 1 runs without Kubernetes |
+
+Sessions: the runner uploads the Agent SDK session file to the NATS object store under request/scope/agent and resumes it on the next task for that job. Budget: each task runs with a hard dollar cap (max\_budget\_usd), and each runner reports the task's cost on the events topic. Costs are client-side estimates.
+
+## People
+
+**What it does:** People make requests and answer questions through a channel. Each channel points at a manager, its entry point; only managers are channel entry points (R31). A department can have several managers, so there is no single front door, and any agent can reply to a person. For example, a person asks the support manager, the support manager asks a developer to run diagnostics, the developer replies to the support manager, and the support manager replies to the person. Any agent can talk to any agent or person by default. Optional relationships in project.yaml can limit this (R24).
+
+**In and out:** People send requests and answers through a channel adapter. Updates, questions and results come back through the same channel.
+
+**Open questions:**
+
+- **OPEN:** How does a person reach a specific agent through a channel?
+
+## Channel adapters (Slack, Jira, others)
+
+**What it does:** Each adapter connects one outside channel to the bus. Adding a new channel means writing one adapter, without touching the core.
+
+**Adapter contract:** every adapter does the same job. A channel message becomes a bus task for the target manager, and replies go back to the channel. Slack comes first, and other channels are added one at a time. Each adapter is configured in project.yaml: the adapter, its target manager, and credentials from a Kubernetes secret.
+
+**In and out:**
+
+- A new request from a person is published to `requests.new`.
+- The adapter listens on `humans.outbox` and posts agents' messages to the channel, such as through the Slack API.
+- A person's reply is published to the inbox of the agent that asked, with its request id, so that agent knows which task it belongs to.
+
+**Open questions:**
+
+- **OPEN:** Should Slack use one channel per department?
+
+## Pub/sub bus (fixed core)
+
+**What it does:** This is the one transport that every part uses to talk. It carries only small messages and signals. The actual work lives in the shared workspace.
+
+**In and out:**
+
+- `requests.new` carries new requests from the adapters.
+- `manager.inbox` carries results, blocked questions and replies to a manager.
+- `agent.<name>.tasks` carries task assignments to each agent.
+- `humans.outbox` carries messages from any agent to people.
+
+The core lets any agent message any other agent or a human over the bus. Any agent can talk to any agent by default. Optional relationships in project.yaml can limit this (R24).
+
+**Relationships:** each entry lists who one agent may message, with `human` for people. An agent with no entry may message anyone.
+
+**Addressing:** every job (request, scope and agent) has its own mailbox, and every task carries reply\_to naming the sender's job mailbox. Done, blocked and replies go to that mailbox, so they reach the right parent and find their way back along any chain. The copy that holds the job's lease reads its mailbox; a manager's inbox is the mailbox of the scope it holds.
+
+## Pub/sub design
+
+**Three ideas**
+
+- **Topic:** a named mailbox. Anyone can drop a message into it.
+- **Subscription:** a reader attached to a topic. Each subscription gets its own copy of every message. Several workers sharing one subscription split the messages between them.
+- **Message:** a small JSON envelope with a few standard fields.
+
+**Topics**
+
+| Topic | Who publishes | Who subscribes |
+| --- | --- | --- |
+| `requests.new` | Slack and Jira adapters | The manager the channel names (R31) |
+| `agent.<role>.tasks` (one per role) | Any manager, or any agent its agents.md allows | That role's agent copies |
+| `manager.inbox` | Agents (to their own manager), and adapters (human replies) | Manager |
+| `humans.outbox` | Any agent | Slack and Jira adapters |
+| `events` | Every runner | The status command (later, the web dashboard) |
+
+**Subscriptions**
+
+- All copies of one role share a single subscription. For example, every UI designer copy shares one subscription on `agent.ui-designer.tasks`, so each task goes to exactly one of them. That is how the system runs work in parallel.
+- Each adapter has its own subscription on `humans.outbox`. So the Slack and Jira adapters both see every message, and each decides whether it's theirs.
+
+**Message envelope**
+
+Every message has the same shape:
+
+```json
+{
+  "id": "msg-9f2",
+  "type": "task.assigned",
+  "request_id": "req-42",
+  "task_id": "req-42/t2",
+  "from": "manager",
+  "to": "ui-designer",
+  "sent_at": "2026-12-05T19:50:00-05:00",
+  "payload": { "input": "workspace/context/req-42/requirements.md" }
+}
+```
+
+Only `payload` changes from one type to another. Types come from a short fixed list:
+
+- `request.new`
+- `task.assigned`
+- `task.done`
+- `task.blocked`
+- `human.question`
+- `human.answer`
+
+A message from one agent to another is a `task.assigned` whose payload says `kind: message`, so it needs no type of its own. A task's payload also names the repos it needs.
+
+**What is fixed and what each setup chooses**
+
+- **Fixed core:** the envelope and the list of types.
+- **Set by each setup:** which topics exist and who subscribes to them. This depends on the agents in use and the manager's agents.md.
+
+## Managers
+
+**What it does:** Scale comes from a hierarchy of managers, for example managers and the workers below them. There is no CEO tier: managers are the top level, and each channel points straight at a manager (R31). For work that crosses services, managers message each other as peers. Managers differ only in the size of work they own. Each one is an ordinary agent folder whose agents.md says to break work down and hand it off. A manager goes ahead without waiting for a human to approve its plan.
+
+**One generic manager role:** the user deploys a single `manager` role with always-on copies, and no copy knows its service up front. A manager sends a task to the manager role, for example "own payments: spec here, branch here". A free copy takes a lease on that scope and owns it for the request, with its session and plan keyed by `req-42/payments`. One copy can hold several scopes. If a copy dies, its lease expires and another copy takes over the scope, reloading its session and plan. The entry manager, the one the channel points at, splits a cross-service ask and sends each scope to the manager role. Managers on different scopes coordinate by messaging each other as peers.
+
+**Scope lease lock:** the lease goes through a small pluggable lock interface (acquire, renew, release). By default it uses the bus backend's key-value store, for example NATS KV or Redis `SET NX` with an expiry; the GCP equivalent is **OPEN**. A lease lasts 30 seconds and is renewed every 10 seconds. Git push rejection stays as the backstop.
+
+Work grows in waves. A small design phase defines the areas and the interfaces between them. Then the work fans out to area managers, and each repeats the same step one level down. Results flow back up, with each manager checking its own team's work. Blockers go up only as far as needed.
+
+How deep to split (50 agents or thousands) is behavior in the entry agent's agents.md, not core, within caps set in project.yaml (by default 3 levels deep and 10 direct reports per manager). The core must allow it:
+
+- A manager can start other agents, including managers, during a request. The team is not fixed up front.
+- Each agent knows its parent, so done and blocked go to its own manager.
+- Each manager keeps one plan covering its piece (below).
+- Many copies of the same agent folder can work different tasks at once.
+
+The orchestration lives in each manager's own agents.md: the sequence, the dependencies and what runs in parallel. Anyone can change it by editing that file. Routing work through managers is a choice written there, not hardcoded in the core. The manager role itself is core: every department must have one (validate fails without it), and the runner gives it built-in powers for planning, scope leases, merging, criteria checks and receiving failures (R22). A role is a manager when its soul.md header says kind: manager.
+
+**Plan per manager:** each manager keeps one plan per scope it owns, at context/\<req>/\<scope>/plan.md. It is the tracker, so there is no board. It lists the steps, who owns each one and its status, and only that manager writes it. Agents just do their task and publish `task.done` or `task.blocked` to their own manager. They never know who is next. The manager updates its plan and assigns the next steps. The plan file is also what a person reads to see progress, and what a restarted manager reads to pick up where it left off. It is also the team page (R23): it lists the team branch, the specs and who is on the team, and any agent that joins reads it first.
+
+**Done and safety limit:** the plan holds the success criteria for its scope, and the manager decides when they are met (R33). The criteria are a checklist: each item is a command that must pass (for example pytest) or a reviewer's approval. An optional safety limit (max rounds or a spend cap) makes the manager stop and report back with what's still failing.
+
+**Always-on manager runtime:** managers are always on but light. The runner keeps the manager running and waits on its inbox, and calls the model only when a message arrives, so an idle manager costs little. The manager saves its session to the session store (below) regularly, and after a crash or restart it reloads that session and carries on. Workers come and go: their copies start for tasks and scale to zero when idle (R1, R20).
+
+**In and out:**
+
+- It reads its inbox (and `requests.new` if it is an entry agent).
+- It publishes to `agent.<name>.tasks`, to its own manager, and to `humans.outbox` if its agents.md allows.
+- It follows its own agents.md for the orchestration.
+- It writes its plan file in the shared workspace.
+- It reads the project file to know which agents and repos it can use, and picks the right repo for each task.
+
+## Session store
+
+**What it does:** It keeps each agent's working context between runs, keyed to the job it belongs to, so an agent called again for that job picks up where it left off (R32). Always-on managers also save to it regularly, so a crash loses nothing.
+
+**In and out:** The runner loads an agent's session for a job and saves it back. Managers write to it while they run.
+
+**Mechanism:** a pluggable session store adapter (save and load). Sessions live in an object storage bucket, keyed by request/scope/agent. GCS and NATS object store come first, S3 and Azure later. The Terraform samples create the bucket. The scope lease lock (see Managers) stops two copies from loading the same session. An always-on manager saves its session after every message it handles.
+
+## Budget enforcement
+
+**What it does:** The platform caps spend, with a hard stop per run. Agents are never trusted to limit their own spend.
+
+**In and out:** It limits the agent containers. It measures spend per agent, role and task (requirement R4).
+
+**Open questions:**
+
+- **OPEN:** What dollar ceiling applies at peak load?
+
+## Observability
+
+**What it does:** It shows what the department is doing (R36). Each runner publishes an event to the `events` topic when a task is started, done, blocked or failed, with its cost. A manager also publishes a turn event for each message it handles, with that turn's cost. A `status` command reads these events now. A web dashboard UI is planned for phase 2. OpenTelemetry export is optional.
+
+**In and out:** Every runner publishes to `events`. The `status` command subscribes to it, and later the dashboard will too.
+
+## Agent containers
+
+**What it does:** Every agent runs from one base Docker image that loads an agent folder. Each agent works on its own task topic and reports back to its own manager (its parent). Many copies of the same agent folder can run at once, each on a different task.
+
+**In and out:**
+
+- Each agent reads `agent.<name>.tasks` and publishes done/blocked to its own manager. It can also message other agents or people when its agents.md says so.
+- Agents read and write work files in the shared workspace.
+
+## Agent folders
+
+**What it does:** A folder defines one agent. These are the core files:
+
+- `soul.md` is the canonical identity, with a fixed header: name, purpose and what it accepts (R25).
+- `agents.md` is the workflow.
+- Skills and MCPs come from the commons (below), plus the department's own `skills/` folder for skills only this department needs.
+
+Besides name, purpose and accepts, the soul.md header can set: `kind` (manager or worker; a role is a manager when it says `kind: manager`), `model`, `effort`, `repos` (repos it always gets), `skills`, `max_budget_usd` (the hard cap per task), `timeout_minutes` and `retries`; plugins lists extra commons plugins this agent uses (see Commons). For example:
+
+```yaml
+---
+name: developer
+purpose: Implements a well-defined piece of code on the team branch, with tests.
+accepts: A coding task from a manager naming the repos and the success criteria.
+kind: worker
+model: claude-opus-5-5
+skills: [first-principles]
+plugins: []
+repos: []
+max_budget_usd: 5
+timeout_minutes: 30
+retries: 3
+---
+```
+
+A folder can hold any other files too. To share a whole setup, share a folder of agents, including the manager's.
+
+**In and out:**
+
+- The base image loads the folder.
+- Each agent declares in its own config which repos it needs, for example `repos: [backend]`. When a task starts, the runner clones those repos fresh, for every task, into `workspace/repos/`. A task can also name repos it needs, and the shared library and the context repo are always cloned too. The repos are not baked into the image at build time.
+
+## Commons (shared skills and MCPs)
+
+**What it does:** one private git repo, the commons, holds the skills and MCP servers that every product shares (R10). This department's agents load it, and so can people in Claude Code or Codex and any app built on the Claude or OpenAI agent SDKs. The first commons is `github.com/matiascshaha/agent-commons`.
+
+**Layout:** the commons follows Agent Plugins 1.0 ([agent-plugins.org](https://github.com/agentplugins/agent-plugins-spec)), an open, vendor-neutral standard for packaging skills and MCP servers, maintained by people from OpenAI, Microsoft, Google DeepMind, Amazon, Cursor and Vercel. Codex reads it as is. Claude Code does not read it yet, so `vd commons build` generates Claude's files from it. One catalog file, `.claude-plugin/marketplace.json`, is read by both Claude Code and Codex.
+
+```
+agent-commons/
+  commons.yaml                      the commons' name and owner
+  .claude-plugin/marketplace.json   generated catalog (Claude Code and Codex read it)
+  plugins/
+    core/                           skills every agent gets
+      plugin.json                   Agent Plugins manifest: name, version, description
+      skills/
+        requirements-doc/SKILL.md   writes a requirements doc in our structure
+      .claude-plugin/plugin.json    generated for Claude Code
+    web/                            opt-in: read web pages
+      plugin.json
+      mcp.json                      Agent Plugins MCP servers (pinned, no secrets)
+      .claude-plugin/plugin.json    generated for Claude Code
+      .mcp.json                     generated for Claude Code
+```
+
+A plugin is a bundle of skills and MCP servers that agents take as one unit. Each skill is a folder with a SKILL.md, in the open Agent Skills format. Each MCP server is pinned to an exact package version (for example `uvx some-mcp==1.2.3`) or is a server URL the owner runs. Secrets never go in the commons, as the standard requires: an MCP server that needs a credential gets it from the environment of the agent that runs it.
+
+**Commands:** `vd commons init` creates a commons. `vd commons build` regenerates the catalog and Claude's files. `vd commons check` runs in CI and fails if a generated file is out of date, a plugin or skill breaks the standard, an MCP server is not pinned to an exact version, or a value looks like a secret.
+
+**Using it:** project.yaml names the commons, the ref and the plugins every agent gets; an agent's soul.md can add more:
+
+```yaml
+commons:
+  url: github.com/matiascshaha/agent-commons
+  ref: stable          # a tag to follow, or an exact commit to pin
+  plugins: [core]      # every agent gets these
+```
+
+At each task start the runner resolves the ref to a commit, fetches that commit (cached per commit), and gives the agent the plugin folders through the Agent SDK's plugins option. A tag is resolved again on every task, so agents see a new release on their next task; an exact commit never changes. Rollback means moving the tag back or pinning an earlier commit. The department's own `skills/` folder works as before: the skills an agent lists there are written into its instructions, so it always follows them, while commons skills are loaded when the agent needs them.
+
+**Safety:** agents read the commons but cannot push to it: the runner fetches it with a read-only credential, and it is not one of the agent's work repos. An MCP runs inside its agent's own container, with only that agent's access and secrets. validate checks that the commons and ref exist and that every plugin an agent names is there.
+
+**In and out:** the runner reads the commons at task start. People change it through pull requests to the commons repo, and departments move to a new version by moving the tag or the pin.
+
+## Shared workspace
+
+**What it does:** This holds the actual work. Messages on the bus point to these files and don't carry them. It has two canonical paths:
+
+```
+workspace/
+  repos/                 repos this agent needs, cloned fresh per task
+    mobile/
+    backend/
+  context/               its own git repo (the context repo)
+    req-42/
+      requirements.md
+      ui-spec.md
+      payments/
+        plan.md          one per scope; only its owner writes it
+```
+
+- `repos/` holds the code. Agents edit there, on the team branch for their assignment (R23). Devs commit directly to it, each on separate files.
+- `context/<request>/` holds the plans of every manager working on the request, plus requirements and specs. It belongs to the request, not to any one repo, so work across several repos is no problem.
+
+**In and out:** Agents read and write it. Each manager writes its own plan file in `context/<request>/`.
+
+One writer per plan, with git as the backstop: a conflicting push is rejected.
+
+**Repos:** each agent clones the repos it needs fresh for every task, into its own container. There is no shared volume. A node-level cache may come later if cloning gets slow.
+
+## Project file
+
+**What it does:** The unit of work is a project, which can span several repos. Each project has one canonical file, project.yaml, that defines the team: its repos, its agents, routes, optional relationships and channel adapters. Deployment settings (the image registry, the bus address and copies per role) go in the Helm values.yaml. For example (formats are illustrative):
+
+```yaml
+# project.yaml: the team
+project: dating-app
+repos:
+  - name: mobile
+    url: github.com/matias/dating-app-mobile
+  - name: backend
+    url: github.com/matias/dating-app-api
+  - name: shared
+    url: github.com/matias/dating-app-shared
+  - name: context
+    url: github.com/matias/dating-app-context
+shared_library: shared     # R37
+context_repo: context      # R14
+commons:                   # R10; shared skills and MCPs
+  url: github.com/matiascshaha/agent-commons
+  ref: stable
+  plugins: [core]
+agents:
+  - manager
+  - system-architect
+  - ui-designer
+  - backend-dev
+  - quality-engineer
+routes:                    # R21; no match = back to reply_to
+  - from: system-architect
+    on: done
+    to: manager
+relationships:             # optional (R24); omit = anyone can message anyone
+  - agent: ui-designer
+    can_message: [manager, backend-dev]
+limits:                    # R3
+  max_depth: 3
+  max_reports: 10
+channels:
+  - adapter: slack
+    target: manager
+    credentials: slack-token   # a Kubernetes secret
+```
+
+```yaml
+# values.yaml: the deployment
+registry: us-docker.pkg.dev/my-proj/agents
+bus: nats://bus:4222
+copies:
+  manager: { min: 1, max: 1 }
+  backend-dev: { min: 0, max: 1 }
+```
+
+**In and out:** Managers read it to know which agents they can use and which repos exist. The repos it lists are cloned into `workspace/repos/`.
+
+## Build and deploy
+
+**What it does:** This turns the agent folders into a running department. Kubernetes is the only target. Local runs use a local cluster such as kind or minikube. The library generates what's needed, and deploying is an optional convenience (R16).
+
+**Images and registry**
+
+- By default, an agent's image is the library base image plus its folder. Only agents that need extra tools, such as a browser for a UI tester, add their own Dockerfile in their folder.
+- The image registry is set once in the Helm values.yaml, or passed to push with a --registry flag. Image names follow `<registry>/<project>-<agent>:<version>`.
+- Pushing uses the user's existing Docker login, so the library never handles credentials.
+
+**Commands**
+
+| Command | What it does |
+| --- | --- |
+| `build` | Builds each agent's image. |
+| `push` | Pushes the images to the registry. |
+| `generate` | Renders one Helm chart for the whole department into files. This is the canonical step: people can inspect the chart or apply it their own way, for example with Argo CD. |
+| `deploy` | Applies the chart to the cluster with Helm. It's a convenience only. |
+| `ship` | Runs `build`, `push` and `deploy` together. |
+| `status` | Shows what is running, from the events topic: started, done, blocked, failed and cost (see Observability). |
+
+The steps are separate because CI pipelines usually build and push on every merge, but deploy on approval. build (images) and generate (deploy files) stay separate commands. The user sets only two things: the registry and the cluster.
+
+**What the Helm chart contains**
+
+- every agent, with its name and the bus address filled in
+- always-on managers, which stay running but light and keep their session
+- ephemeral agents, which scale from zero, for example with KEDA
+- the bus: either an in-cluster one like NATS, or a pointer to a managed one like GCP Pub/Sub
+- the channel adapters
+- values.yaml with the deployment settings: the image registry, the bus address, and min and max copies per role
+- the events topic (see Observability)
+
+**Terraform samples:** these are clearly labelled samples, separate from the library. One `terraform apply` creates a cluster, a registry and a managed bus. Terraform builds the infrastructure, which rarely changes. Helm puts the department on top of it, which changes whenever an agent changes. GCP comes first, and AWS gets added when someone asks for it.
+
+**In and out:** It reads the project file and the `agents/` folder. It writes images to the registry, the Helm chart to files, and optionally a release to the cluster.
+
+**Open questions:**
+
+- **OPEN:** How are image versions assigned?

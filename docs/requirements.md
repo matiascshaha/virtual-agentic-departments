@@ -1,0 +1,190 @@
+# Virtual Department: Requirements
+
+> A copy of the [Claude Doc](https://claude.ai/artifact/SK4hY8PJS9qh9PNBWVKkeT), which is the source of truth: edit there, and this file is refreshed from it. See also [Requirements](requirements.md), [System design](system-design.md) and [Architecture diagrams](architecture-diagrams.md).
+
+## 1. Summary
+
+The virtual department is a two-tier fleet of persistent and ephemeral agents, each built from one canonical package, deployable on any platform, running in parallel, and managed on a dollar budget. Requirements below are high level; the acceptance criteria are proposals to confirm or change.
+
+Tags: **\[placeholder\]** = proposed wording to replace; **\[restated\]** = taken from chat decisions, to confirm. Requirement IDs (R1–R37) are unchanged.
+
+## 2. Motivation and user story
+
+**Motivation.** I want to offload all or most of a software development workflow to agents: build a product, then keep adding features on top of it, with as little manual work as possible. Today's agent harnesses can already do much of this. A virtual department streamlines it further:
+
+- **More agents, more parallelism:** many specialized agents work at once instead of one assistant at a time.
+- **Agents talk to each other:** they hand off, ask and review directly, the way a team does.
+- **Powerful, packaged environments:** each agent is deployed with its own tools and MCPs, in a server image that reproduces the same environment every time.
+- **Isolation keeps context small:** each agent sees only its own job, which avoids context bloat.
+
+**User story.** I describe a product or feature in Slack. A manager plans it, splits the work across agents running in parallel, and builds, tests, reviews and iterates on its own until the result is really good, then ships it. PRs are optional, for anyone who wants a human review gate. I step in only for decisions.
+
+## 3. Goals
+
+**\[placeholder\]** goal names, to reword. Each requirement in section 5 sits under one of these.
+
+| ID | Goal | Requirements under it |
+| --- | --- | --- |
+| G1 | Users focus on agents, not infrastructure | R16–R19, R25–R30 |
+| G2 | Users define their own agents and orchestration; the core knows the agent and the manager | R5, R9, R10, R21, R22, R24 |
+| G3 | Agents work together as a department | R2, R3, R11–R15, R23, R37 |
+| G4 | Runs at scale and persists | R1, R8, R20, R36 |
+| G5 | Safe and affordable to run | R4, R7 |
+| G6 | Works with the channels people already use | R6, R31 |
+
+## 4. Non-goals
+
+**\[restated\]** from decisions already made. None are new.
+
+- The library does not deploy for users; it generates deploy files the user runs (R16).
+- Agents never deploy agents (R1).
+- No orchestration templates; orchestration lives in each agent's agents.md.
+- Hierarchy depth is not core. The manager role is required (R22), but the number of levels and the choice of workers are up to the user.
+- The library never handles registry credentials (R17).
+- Terraform samples are not part of the library (R19).
+- Docker Compose is not supported. Kubernetes via Helm is the only target, including local runs on kind or minikube (R16).
+
+## 5. Requirements
+
+Open points for each requirement are in section 8. **Status \[placeholder\]:** Decided = confirmed; Proposed = acceptance criteria are still an early proposal; Open = direction set, mechanism not chosen.
+
+### G1 Users focus on agents, not infrastructure
+
+| ID | Requirement | Acceptance criteria | Status |
+| --- | --- | --- | --- |
+| R16 | Library generates deploy files, never deploys | The generate command (R18) reads project.yaml and the agents/ folder and writes a ready-to-run deploy file, one Helm chart for Kubernetes. Kubernetes is the only target. Local runs use a local cluster such as kind or minikube. It includes the bus, a one-time setup step that creates every topic, the manager, every agent (base image plus its folder, with agent name and bus address filled in from the naming rules) and the channel adapters. The user supplies secrets such as the Slack token and runs the file themselves. | Decided |
+| R17 | Canonical images and registry | An agent's image is the library base image plus its folder by default; only agents that need extra tools add their own Dockerfile in their folder. The image registry is set once in the Helm values.yaml (push can also take a --registry flag), and image names follow `<registry>/<project>-<agent>:<version>`. Pushing uses the user's existing Docker login; the library never handles credentials. | Decided |
+| R18 | Build and deploy commands | build builds the images, push pushes them to the registry, generate renders one Helm chart for the whole department, deploy applies it to the cluster with Helm, and ship runs build, push and deploy. In the chart each agent gets its name and bus address, each role's copies scale on the number of tasks waiting in its bus queue, using KEDA (Kubernetes Event-Driven Autoscaling). generate writes the KEDA scaling rules into the chart for each role, and the user installs KEDA once per cluster. The bus is in-cluster (like NATS) or managed (like GCP Pub/Sub). generate is the canonical step; deploy is a convenience only. The user sets only the registry and the cluster. build (images) and generate (deploy files) stay separate commands. | Decided |
+| R19 | Terraform samples for infrastructure | Clearly labelled samples, separate from the library, create the cluster, registry, managed bus and session store bucket in one terraform apply. Terraform handles the infrastructure layer and Helm handles the department layer. GCP comes first; AWS is added when someone asks. | Decided |
+| R25 | Canonical agent folder | Every agent is a folder with the same required files (soul.md, agents.md) and a fixed soul.md header: name, purpose and what it accepts. The folder name is the agent name, and names are unique in a project. | Decided |
+| R26 | Validation before shipping | A validate step checks every agent folder, unique names, that every reference exists (routes, relationships, entry agents, repos), the deploy settings and that the department has a manager role. Errors, including a missing manager, stop build and deploy. | Decided |
+| R27 | Derived names and addresses | Images, topics, mailboxes and deployments are derived from the project name plus the agent name. Users never write addresses by hand. | Decided |
+| R28 | Central generated agent registry | Build compiles one read-only registry from the agent folders (and optional relationships), and every agent reads that same copy. Agent data is never written anywhere else. This is how R24 is met. | Decided |
+| R29 | Built-in discovery and messaging | Every agent gets built-in tools to list agents, describe an agent and send a message. Sending to a target outside the defined relationships is refused. | Decided |
+| R30 | Project setup and starter agents | An init step creates the project skeleton. It includes a manager role by default, since every department needs one (R22). The library also ships sample worker agents (system architect, developer, QA, reviewer) that users can copy. | Decided |
+
+### G2 Users define their own agents and orchestration
+
+| ID | Requirement | Acceptance criteria | Status |
+| --- | --- | --- | --- |
+| R5 | Canonical, repeatable packaging | One versioned package defines an agent: role, skills, MCPs, model, limits. The same package yields the same agent anywhere. | Proposed |
+| R9 | Role-based agents | Each role is a package: marketing, UI developer, mobile app developer, API developer, UI designer, system architect, quality engineer, cloud engineer, and more. | Proposed |
+| R10 | Central commons for skills and MCPs | One private git repo, the commons, holds the skills and MCP servers that every product shares, whatever AI provider it runs on: this department's agents, people using Claude Code or Codex, and any app built on the Claude or OpenAI agent SDKs. It follows Agent Plugins, an open, vendor-neutral standard for packaging skills and MCP servers, so Codex and other tools read it as is. The files Claude Code needs are generated from it, and a check fails if they drift. Consumers pin an exact commit, or follow a tag, and roll back by pinning an earlier one. Each MCP is pinned to an exact package version or is a server the owner runs, and its secrets come from environment variables, never from the repo. Agents can read the commons but not push to it. An MCP runs inside its agent's own container, with only that agent's access. The first example skill builds a requirements doc in the format of this doc, and one example MCP shows the setup; no other MCPs ship first. | Decided |
+| R21 | Configurable, deterministic agent routes | Where an agent's result goes next is configurable and deterministic: it is decided by configuration, not by a model. The same configuration and the same result always produce the same route. This covers only where a finished task's result goes; managers still split work and choose which roles to hand it to (R3). Routes are configured in project.yaml as a list of rules, for example from: architect, on: done, to: manager. When no rule matches, the result goes to the task's reply\_to. | Decided |
+| R22 | Required manager role, sample workers | The manager is a core role. Every department has one, and the runner gives it built-in powers: planning, scope leases, merging, criteria checks and receiving failures. Its agents.md still shapes how it plans and communicates. Workers (system architect, developer, QA, reviewer) are sample roles that the user can change or replace. All roles, the manager included, are agent folders whose behavior comes from their agents.md and whose result routing follows R21. There is no CEO tier: managers are the top level. Manager: one generic, always-on role (R1), deployed once, that a channel points at (R31). A scope such as payments is a job assigned by task message. The copy that takes it owns that scope, with one owner held by a lease (30 seconds, renewed every 10 seconds). It splits the scope into tasks for its workers, checks their results and reports to the person. For work that crosses services, managers message each other as peers. Workers: come and go; copies start for tasks and scale to zero when idle. | Decided |
+| R24 | Agents and their relationships are defined in one place, without duplicate references | Each agent folder describes what the agent is for and what it does. Every agent can see which agents are available and what each one is for and does. By default any agent can talk to any agent; optionally, the user can define relationships (e.g. a hierarchy) that limit who talks to whom. Optional relationships are configured in project.yaml as a list, for example agent: ui-designer, can\_message: \[manager, backend-dev\]. With no list, every agent can message every agent. The one exception is the manager: every department must have a manager role (R22). All other roles are fully user-defined. Related: R2, R11, R13. | Decided (met by R28) |
+| R34 | Agents reason from first principles | Sample agents (managers especially) approach problems from first principles: state the actual goal, list the hard constraints and facts, question assumptions and conventions, and build the solution up from there rather than copying a pattern by default. This ships as a reusable skill that any agent can include, and users can leave it out of their own agents. The sample manager includes it. | Decided |
+
+### G3 Agents work together as a department
+
+| ID | Requirement | Acceptance criteria | Status |
+| --- | --- | --- | --- |
+| R2 | Agents cross-communicate | Any agent can message any other agent, or a human through a channel, over the bus (R11). Messages can flow along any chain, for example human to support manager to developer (who runs diagnostics), then back to the support manager and back to the human. Channel entry points are managers only (R31). Every job (request, scope and agent) has its own mailbox, and every task carries reply\_to. Done, blocked and replies go to that mailbox, so they find their way back along any chain, and the copy that holds the job's lease reads it. A department can have several managers, so there is no single front door, and once a request is in, any agent can message any agent. Who talks to whom is set by configurable routes (R21), not hardcoded in the core. | Decided |
+| R3 | Agents cross-manage, in a hierarchy of managers | Scale comes from a hierarchy of managers, for example the manager role (R22) and its workers. A manager is a copy of the core manager role (R22), and its agents.md shapes how it breaks work down and hands it off; managers differ only in the size of work they own. During a request a manager can start other agents, including managers, so the team is not fixed up front. Starting one means publishing a task to that role's topic with its scope, spec and parent; any free copy of the role picks it up. Agents can only hand work to roles that are deployed and never invent roles at runtime. Each agent knows its parent and reports done or blocked to it, so blockers go up only as far as needed. Many copies of the same agent folder can work different tasks at once. How deep to split (50 agents or thousands) is behavior in the entry agent's agents.md, not core, within caps set in project.yaml: by default at most 3 levels deep and 10 direct reports per manager. A big ask that spans several services is split by the entry manager, the one the channel points at, which sends each scope to the manager role. | Decided |
+| R11 | Pub/sub message bus for agent communication | The fixed core provides a pub/sub bus as the transport between agents and channel adapters. The bus sits behind a small interface, so backends are pluggable (for example Redis or NATS locally, GCP Pub/Sub in the cloud). Only small signals and messages go over the bus; the actual work (specs, code, tests) lives in a shared workspace. The core lets any agent message any agent or a human; who talks to whom is set by configurable routes (R21), not hardcoded in the core. | Decided |
+| R12 | Each manager stores a plan for its piece | Planning is a built-in manager power. Each manager keeps one plan per scope it owns, a plain file that only it writes. The plan is the tracker, and there is no separate task board. It lists every step with its owner, status and dependencies. Workers report done or blocked to their manager over the bus and never decide who goes next. The manager uses the plan to resume after a restart. | Decided |
+| R13 | Canonical project file | The unit of work is a project, which can span several repos. Each project has one canonical file, project.yaml, that defines the team: its repos (name and URL), its agents, routes (R21), optional relationships (R24) and channel adapters (R31). Deployment settings (the image registry, the bus address and copies per role) go in the Helm values.yaml (R17, R20). Managers read it to know which agents they can use and which repos exist, and pick the right repo for each task. | Decided |
+| R14 | Canonical workspace layout | The workspace has two canonical paths. `workspace/repos/` holds the repos an agent needs, cloned fresh for each task. There is no shared volume. Agents edit there on a branch per request. `workspace/context/` is its own git repo, the context repo, hosted on GitHub. Each scope's plan lives at context/\<req>/\<scope>/plan.md, next to the request's requirements and specs. Only the owning manager writes a plan, and git rejects a conflicting push as a backstop. | Decided |
+| R15 | Agents declare the repos they need | Each agent declares in its own config which repos it needs. When a task starts, the runner clones `those repos fresh into that agent's workspace/repos/ for every task. A node-level cache may come later if cloning gets slow`. Code is never baked into the image at build time. | Decided |
+| R23 | Agents maintain and coordinate a shared workspace | For any task, the web of agents has a way to maintain, manage and coordinate its workspace: the files and the changes to them. Work is never fully siloed: a change can always be handed off to another agent, for example from developers to a QA reviewer, who can pick up the files and changes it needs to review. Agents working in parallel on adjacent code have a way to coordinate so their changes fit together. Each assignment gets one team branch (for example req-42/payments) that the manager creates and every task message carries. Devs commit directly to it, each on separate files set up front by the architect and the manager, and QA and reviewers pull the same branch; whoever finishes second rebases. The team page is the manager's plan file, context/\<req>/\<scope>/plan.md: it also lists the branch, the specs, who is on the team, and status and PRs, and any agent that joins reads it first. **Changes are integrated through the code host, like a human team.** Agents use the code host (GitHub first) directly: they push branches, open PRs, review, resolve conflicts and merge, the same way people do. Merging is a built-in manager power. The scope's manager merges once R33's criteria are met, and only the manager role gets merge access. Main is protected (checks must pass and branches must be up to date), and access is scoped per role: workers push and open PRs, managers merge, and nobody force-pushes to main. | Decided |
+| R33 | Work has success criteria and stops when they're verified | Managers define what "done" means for each piece: the entry manager for the request, each manager for its scope (in its plan), and each task message for its worker. Checking those criteria is a built-in manager power. A piece is done when its manager confirms that the success criteria in its plan are met (tests and checks pass, and a reviewer approves), never when the worker says so. An optional safety limit (max rounds or a spend cap) makes the manager stop and report back with what's still failing. Criteria are written as a checklist in the plan: each item is a command that must pass (for example pytest) or a reviewer's approval. | Decided |
+| R35 | Failures are handled at the lowest capable level | Transient infrastructure and service failures are retried automatically without losing or duplicating work. Work in progress and sessions are checkpointed often, so a crashed task resumes rather than restarts. Agents that stall or loop are stopped by timeouts. Remaining failures go to the manager that assigned the task (a built-in manager power), with what was tried, what failed and a suggested next step; the manager retries with feedback, reassigns, re-splits or escalates. The user is involved only for decisions or when limits are hit. Defaults: 3 retries with backoff, a 30-minute timeout per task (set per role), and a checkpoint after every model turn. | Decided |
+| R37 | Shared code lives in one library, not in copies | When the same logic is needed in more than one service or repo, it is written once in a shared library that every service uses, never copied into each one. The project lists its shared library repo in project.yaml (for example a repo named shared). The system architect decides what belongs in the library and sets its structure. Managers check the library before assigning work, and workers check it before writing new code. A worker that needs logic that already exists in another service, or that a second service will also need, moves it into the library instead of copying it. Reviewers reject duplicated logic that belongs in the library. Services pin the library version they use. | Decided |
+
+### G4 Runs at scale and persists
+
+| ID | Requirement | Acceptance criteria | Status |
+| --- | --- | --- | --- |
+| R1 | Two-tier fleet: persistent managers, plus ephemeral workers | The user deploys each role once (image plus deployment); agents never deploy agents. Persistent means always on and keeping their session: managers are persistent. They run continuously but stay light (no model calls while idle), save their session regularly, and resume from it after a restart (R32). Ephemeral roles scale to zero when idle and get copies when tasks wait (R18, R20). Anything that must outlive a copy is written to a defined store. | Decided |
+| R8 | Highly persistent multi-agent (HPMA) | Hundreds to thousands of agents run concurrently at peak on independent work without conflicting writes. Managers are always on and keep their session for weeks, and the department's goals and state survive restarts (R32). | Decided |
+| R20 | Per-role copies and one task at a time | Each role has a min and max copies setting in the Helm values.yaml, defaulting to 1 copy per role for personal use. Ephemeral roles scale to zero; the manager role stays on. Max copies = 1 makes a role synchronous (for example the system architect in the example team). Each runner pulls one task at a time, and pulling is atomic so two copies never get the same task. An idle ephemeral role has a cold start of seconds to a minute. | Decided |
+| R32 | Agents keep their session across runs | Each agent's working context persists between runs, keyed to the job it belongs to, so when called again for that job it picks up where it left off. Sessions are saved and loaded through a pluggable session store adapter, in an object storage bucket keyed by request/scope/agent. GCS and NATS object store come first, S3 and Azure later. The scope lock (R22) stops two copies from loading the same session. An always-on manager saves its session after every message it handles. | Decided |
+| R36 | Observability | Runners publish an events topic (started, done, blocked, failed, cost), and a status command shows it. A web dashboard UI is planned for phase 2. OpenTelemetry export is optional. | Decided |
+
+### G5 Safe and affordable to run
+
+| ID | Requirement | Acceptance criteria | Status |
+| --- | --- | --- | --- |
+| R4 | Affordable for personal use | One person can build, test and run a small department for personal projects or for fun, locally or on a minimal cloud setup, at hobby-level cost, not thousands per month. Idle agents scale to zero, each agent's model is configurable (so cheaper models are an option), and spend caps stop runaway costs. Larger deployments cost more as usage grows. | Decided |
+| R7 | Secure deployment and communication | Each agent has its own identity and least-privilege access by role. Secrets stay out of packages. Traffic is encrypted and every action is audit-logged. | Proposed |
+
+### G6 Works with the channels people already use
+
+| ID | Requirement | Acceptance criteria | Status |
+| --- | --- | --- | --- |
+| R6 | Deploy from any platform | The same package deploys to Codex, Claude Code, Slack and others through thin adapters. Adapters are the only platform-specific code. | Proposed |
+| R31 | Channel entry and credentials | Each connected channel names its entry manager, and its messages go straight to that manager. The library reuses the user's existing registry, cluster and cloud logins, and channel tokens are the only new secret it asks for. Every channel adapter follows one contract: a channel message becomes a bus task for the target manager, and replies go back to the channel. Slack comes first, and other channels are added one at a time. Each adapter is configured in project.yaml (adapter, target manager, and credentials from a Kubernetes secret). | Decided |
+
+## 6. Alternatives considered
+
+**\[restated\]** from chat decisions (Dec 5–8).
+
+| Alternative | Decision | Why |
+| --- | --- | --- |
+| Library deploys for users (like Wix) | Rejected | Users deploy to canonical locations themselves; the library generates files (R16). |
+| Orchestration templates | Removed | Orchestration lives in each manager's agents.md; sharing means sharing a folder of agents. |
+| Docker Compose | Dropped | Kubernetes via Helm is the only target; local runs use kind or minikube (R16). |
+| One system architect per scope | Rejected | Too gray for AI; one synchronous architect instead (R20). |
+| Separate project planner role | Merged | The manager plans and runs. |
+| Hub and spoke: only the manager talks to humans and other agents | Replaced | Any agent can message any agent or a human (R2, R11). |
+| One plan per request | Replaced | One plan per manager (R12). |
+| Hierarchy enforcement in the core | Left out | Hierarchy is the user's choice; optional relationships only (R24). |
+| Manager as an ordinary sample role | Rejected | Core requirements already assumed a manager; making it a required core role removes the ambiguity (R22, R24). |
+| Shared repos volume | Rejected | Each agent clones the repos it needs fresh for every task (R15). |
+| Merge generate into build | Rejected | build (images) and generate (deploy files) stay separate (R18). |
+
+## 7. Risks and mitigations
+
+- **Ephemeral plus cross-managing needs external state.** A manager cannot track workers that vanish unless task status and artifacts live in a store outside the agents.
+- **Parallelism multiplies spend.** Fan-out of ten agents is roughly ten times the token cost, so budgets must be enforced by the platform, not trusted to the agents.
+- **Cross-platform parity pulls toward the lowest common denominator.** Decide the required capability set before writing adapters.
+- **Agent-to-agent messages are an injection vector.** One compromised or manipulated agent can steer the others, so messages from peers count as untrusted input.
+- **Persistence costs money continuously.** HPMA means highly persistent: swarms that coordinate for weeks under AI managers. Only managers and long projects stay up; one-off work goes to ephemeral workers they spawn.
+- **Daily distribution of locally run code is the largest supply-chain risk.** A local MCP runs with the machine's privileges, so one bad daily update reaches every endpoint that pulls it. R10 limits this: exact pins (commits and package versions), read-only access for agents, and MCPs that run inside each agent's own container. Signing, scanning in CI and staged rollout are future possibilities.
+
+## 8. Unresolved questions
+
+### Per requirement
+
+| ID | Open point |
+| --- | --- |
+| R2 | How does a human reach a specific agent through a channel? |
+| R4 | What dollar target counts as hobby-level for a small department? |
+| R5 | What goes in the package versus the environment? |
+| R6 | Which capabilities are mandatory on every platform and which are best-effort? |
+| R7 | What is the trust boundary between agents and between platforms? |
+| R13 | What else belongs in the project file? |
+| R17 | How are versions assigned? |
+| R18 | Does the Terraform sample (R19) install KEDA? |
+| R19 | Who maintains the samples as cloud services change? |
+
+### Cross-cutting
+
+- What dollar ceiling applies at peak, when hundreds of agents run at once?
+- Where do humans approve actions, and which actions require it?
+- Which platforms come first?
+- What data will agents touch, and does any of it have residency or compliance limits?
+- How do peer managers coordinate on work that crosses services?
+
+### Surfaced by the restructure
+
+- R5–R7 and R9 still carry early proposed acceptance criteria. Confirm or change them.
+
+## 9. Future possibilities
+
+**\[restated\]** from parked items; none are commitments.
+
+- An optional hierarchy enforcement layer (org tree in the project file, bus permissions).
+- AWS Terraform samples, added when someone asks (R19).
+- Other deploy targets beyond Helm (R16).
+- Signed commons releases that the runner verifies, scanning in CI and staged rollout of commons updates (R10).
+- A hosted service in front of the commons, for a log of every fetch and short-lived credentials per agent (R10).
+- Parked Dec 6: a "Department spec" section, developer-experience trims (agents folder is the list, default manager, soul.md frontmatter, built-in adapters, init/validate) and UX ideas (hire/job-description language, init wizard, catalog, status view).
+
+## Sources for this structure
+
+- [Design Docs at Google](https://www.industrialempathy.com/posts/design-docs-at-google/), Malte Ubl
+- [Kubernetes KEP-5241](https://www.kubernetes.dev/resources/keps/5241/), an example of the KEP format
+- [Rust RFC template](https://raw.githubusercontent.com/rust-lang/rfcs/master/0000-template.md)
+- [Oxide RFD 1: Requests for Discussion](https://oxide.computer/blog/rfd-1-requests-for-discussion)
+- [Working Backwards](https://www.allthingsdistributed.com/2006/11/working_backwards.html), Werner Vogels

@@ -22,10 +22,11 @@ flowchart TB
         direction LR
         mgrApp["Manager copy: app"]
         mgrBackend["Manager copy: backend"]
-        dev["Developer"]
-        support["Support agent"]
+        workers["Worker copies"]
+        browser["Browser worker<br/>(image adds a browser)"]
     end
-    folders["Agent folders<br/>soul.md, agents.md<br/>skills, MCPs, any files"]
+    folders["Agent folders<br/>soul.md, agents.md"]
+    commons["Commons (R10)<br/>skills and MCPs"]
     workspace["Workspace and git<br/>Specs, plans, code<br/>Context repo on GitHub"]
     sessions["Session store (R32)<br/>Context per job<br/>Object storage bucket"]
     budget["Budget enforcement<br/>Platform caps spend<br/>Hard stop per run"]
@@ -34,6 +35,7 @@ flowchart TB
     adapters <-->|"each channel points straight at a manager (R31, project.yaml)"| bus
     bus <--> agents
     folders -->|"loaded by base image"| agents
+    commons -->|"loaded at task start"| agents
     agents <-->|"work and state"| workspace
     agents <-->|"sessions"| sessions
     budget -->|"caps spend"| agents
@@ -42,9 +44,9 @@ flowchart TB
 - **Scaling:** each role is deployed once; KEDA scales it on queue depth, between a min and max number of copies set in the Helm values.yaml.
 - **Routes for results (R21):** set by config in project.yaml, not by a model; the same result always takes the same route.
 - **Always-on or ephemeral:** managers are always on but light and save their session often; workers come and go, with a cold start of seconds to a minute.
-- Example titles only; the core knows one concept, the agent. Both managers are copies of one role, and titles differ only by agents.md, always-on or ephemeral, and routes.
+- Agents are split by capability, not job title (R9): a general worker, plus an agent only where something differs, like the browser worker's image. Know-how such as code review, testing or system design comes from skills in the commons.
 
-The core has two concepts: the agent and the required manager role (R22). People reach agents through channel adapters, and channel config decides which agent gets a message. Every message travels on the pub/sub bus, where every job has a mailbox and tasks carry reply\_to and a git branch. Each role is deployed once from the base image plus its agent folder, and KEDA scales its copies on queue depth between a min and max set in values.yaml. Where a finished result goes next is set by routes in project.yaml (R21). Workers are example job titles that differ only by agents.md and routes. The manager is a required core role with built-in powers: planning, scope leases, merging, criteria checks and receiving failures. There is no CEO tier: managers are the top level, always on but light, and each channel points straight at one; managers message each other as peers. Each agent's session is kept in a session store (R32). State lives in the shared workspace and git branches, under a platform-enforced budget.
+The core has two concepts: the agent and the required manager role (R22). People reach agents through channel adapters, and channel config decides which agent gets a message. Every message travels on the pub/sub bus, where every job has a mailbox and tasks carry reply\_to and a git branch. Each role is deployed once from the base image plus its agent folder, and KEDA scales its copies on queue depth between a min and max set in values.yaml. Where a finished result goes next is set by routes in project.yaml (R21). Agents are split by what they need, not by job title, and take their know-how from skills (R9). The manager is a required core role with built-in powers: planning, scope leases, merging, criteria checks and receiving failures. There is no CEO tier: managers are the top level, always on but light, and each channel points straight at one; managers message each other as peers. Each agent's session is kept in a session store (R32). State lives in the shared workspace and git branches, under a platform-enforced budget.
 
 ## 2. An agent is a folder
 
@@ -54,12 +56,12 @@ flowchart TB
         direction TB
         runner["Runner (in the base image)<br/>Owns the bus, git and routing<br/>The agent never touches the bus"]
         harness["Harness (agent loop around the model)<br/>Adapter: folder + task in, outcome out<br/>Default: the Claude Agent SDK"]
-        folder["Agent folder<br/>soul.md: identity<br/>agents.md: workflow<br/>skills, MCPs, any extra files"]
+        folder["Agent folder + commons plugins<br/>soul.md: identity<br/>agents.md: goal and what done means<br/>skills and MCPs from the commons"]
         s1["1. Subscribe to the role's topic and wait"]
         s2["2. Pull one task (atomic: no other copy gets it)"]
-        s3["3. Clone repos fresh, branch, context, mailbox"]
+        s3["3. Clone repos fresh, branch, context, commons, mailbox"]
         s4["4. Start the harness: folder + task as prompt"]
-        s5["5. Work: read and write code, run tests<br/>Asks others via a send message tool"]
+        s5["5. Work: read and write code, run tests<br/>Loads skills when the task calls for them"]
         s6["6. Report tool: outcome and summary<br/>done or blocked"]
         s7["7. Commit and push the branch"]
         s8["8. Look up the outcome in routes (R21)<br/>Send the next task with branch and reply_to"]
@@ -79,7 +81,7 @@ flowchart TB
 
 Harness alternatives: OpenAI Agents SDK, LangGraph. Where a result goes next is set by routes in config (R21), not agents.md.
 
-Every agent is a folder with soul.md, agents.md, skills, MCPs and any extra files, run by one base image. Inside the container, the runner owns the bus, git and routing, and the harness runs the agent loop around the model. Where a result goes next comes from routes in config (R21), not from agents.md.
+Every agent is a folder with soul.md and agents.md, run by one base image, plus the commons plugins it uses for skills and MCPs. Inside the container, the runner owns the bus, git and routing, and the harness runs the agent loop around the model. Where a result goes next comes from routes in config (R21), not from agents.md.
 
 ## 3. Example: software request
 
@@ -87,31 +89,25 @@ Every agent is a folder with soul.md, agents.md, skills, MCPs and any extra file
 flowchart TB
     person(["Person"])
     channel["Build channel<br/>Slack, routed to a manager"]
-    app["Manager copy, scope: app<br/>Entry manager for the build channel<br/>Always on but light; plans the ask"]
-    arch["System architect (max 1 copy)<br/>Designs services, endpoints, infra<br/>and the code structure rules"]
+    app["Manager copy, scope: app<br/>Entry manager for the build channel<br/>Plans the ask; makes small changes itself"]
+    design["Worker: design<br/>uses the system-design skill"]
     backend["Manager copy, scope: backend<br/>Same manager role, always on<br/>Took the backend scope by task"]
-    devApp["Developer"]
-    qaApp["QA"]
-    devBackend["Developer"]
-    qaBackend["QA"]
-    revApp["Reviewer (many copies)<br/>Checks against the architect's rules"]
-    revBackend["Reviewer (many copies)<br/>Checks against the architect's rules"]
+    buildApp["Workers: build the app<br/>one per piece, own files"]
+    buildBackend["Workers: build the backend<br/>one per piece, own files"]
+    reviewBackend["Worker: review<br/>uses the code-review skill<br/>only where a review is worth it"]
 
     person <--> channel
     channel -->|"names its entry manager (R31)"| app
-    app <-->|"design"| arch
+    app <-->|"design task"| design
     app <-->|"scope task, then peer messages"| backend
-    app --> devApp & qaApp
-    backend --> devBackend & qaBackend
-    devApp & qaApp --> revApp
-    devBackend & qaBackend --> revBackend
-    revApp --> app
-    revBackend --> backend
+    app <--> buildApp
+    backend <--> buildBackend
+    backend <--> reviewBackend
 ```
 
-Developer and QA run in parallel. Review results go back through the manager; fixes reuse the same git branch. Example roles only: each title is an agent folder. No CEO tier: managers are the top level; workers come and go. The entry manager splits a big ask across services. OPEN: how peer managers coordinate.
+Workers on one scope run in parallel on separate files of the same team branch. Results go back to the manager that assigned them, and fixes reuse the same branch. A review is a success criterion only where a second reader is worth the cost (R33). Each manager decides whether to do a piece itself or hand it off (R22). The entry manager splits a big ask across services. OPEN: how peer managers coordinate.
 
-Example roles, except the manager, which is a required core role (R22): each title is an agent folder, and its agents.md and routes define its job. The build channel points straight at the mobile app manager, its entry manager. The system architect runs as a single copy and its design routes back to that manager, which plans the ask and sends the backend scope as a task to the manager role, where another copy takes it and works with it as a peer. Each manager runs developer and QA in parallel, then a reviewer. Both managers are always on but light; workers come and go.
+The manager is a required core role (R22); the workers are copies of one general worker role, and the skills they load (system design, code review, testing) make the difference, not job titles (R9). The build channel points straight at the app manager, its entry manager. It asks a worker for a design first, plans the ask and sends the backend scope as a task to the manager role, where another copy takes it and works with it as a peer. Both managers are always on but light; workers come and go.
 
 ## 4. How agents cross-communicate
 
@@ -120,13 +116,13 @@ flowchart TB
     people(["People"])
     adapters["Channel adapters<br/>Slack, Jira, others"]
     bus[["Pub/sub bus (fixed core)<br/>Small signals only; the work lives in the shared workspace"]]
-    support["Support agent"]
-    dev["Developer"]
-    mgr["Manager"]
+    support["Support manager"]
+    mgr["Another manager"]
+    worker["Worker"]
     any["Any other agent"]
     people <--> adapters
     adapters <-->|"to and from any agent"| bus
-    bus <--> support & dev & mgr & any
+    bus <--> support & mgr & worker & any
 ```
 
 Any agent can message any agent or a person; optional relationships in project.yaml can limit it (R24).
@@ -135,7 +131,7 @@ Example chain:
 
 ```mermaid
 flowchart LR
-    human1["Human"] --> support1["Support agent"] --> dev1["Developer<br/>runs diagnostics"] --> support2["Support agent"] --> human2["Human"]
+    human1["Human"] --> support1["Support manager"] --> worker1["Worker<br/>runs diagnostics"] --> support2["Support manager"] --> human2["Human"]
 ```
 
 Replies find their way back: every job has a mailbox, and every task carries reply\_to.
@@ -161,12 +157,12 @@ flowchart TB
     leadB <--> workersB
 ```
 
-- Every box is an ordinary agent folder.
-- Down: hand off a piece of the work. Up: done or blocked, to its own parent.
+- Every box is an ordinary agent folder: the manager boxes are copies of the one manager role, owning scopes of different sizes.
+- Down: hand off a piece of the work, when that pays; a manager can also do small work itself. Up: done or blocked, to its own parent.
 - Each manager keeps one plan for its piece. Each scope's plan lives at `context/<request>/<scope>/plan.md`, written only by its manager.
-- How deep to split (50 agents or thousands) is behavior in the top manager's agents.md, not core.
+- How deep to split (50 agents or thousands) is behavior in the top manager's agents.md, not core, within the limits in project.yaml.
 
-Each manager is an ordinary agent folder that breaks its piece down and hands it off, starting agents (including managers) as needed. Results flow back up with each manager checking its team, and blockers go up only as far as needed.
+Each manager is an ordinary agent folder that breaks its piece down and hands it off when that pays, starting agents (including managers) as needed. Results flow back up with each manager checking its team, and blockers go up only as far as needed.
 
 ## 6. Example happy path: a dating app request
 
@@ -174,59 +170,54 @@ Each manager is an ordinary agent folder that breaks its piece down and hands it
 sequenceDiagram
     participant P as Matias<br/>build channel
     participant A as Manager copy<br/>scope: app
-    participant R as Architect<br/>1 copy
+    participant W as Workers<br/>copies, with skills
     participant B as Manager copy<br/>scope: backend
-    participant D as Developer<br/>copies
-    participant Q as QA<br/>copies
-    participant V as Reviewer<br/>many copies
     P->>A: 1. build a dating app
-    A->>R: 2. design services, endpoints, infra, code rules
-    R->>A: 3. done: design
+    A->>W: 2. design services, endpoints, infra, code rules (system-design skill)
+    W->>A: 3. done: design
     Note over A,B: App manager plans it and assigns the backend scope
     A->>B: 4. task to manager role: own backend
     par in parallel
-        B->>D: 5. code
+        B->>W: 5. code, one worker per piece
     and
-        B->>Q: 5. tests
+        B->>W: 5. tests (testing skill)
     end
-    D->>B: 6. done: code
-    Q->>B: 6. done: tests
-    B->>V: 7. review against the architect's rules
+    W->>B: 6. done: code and tests
+    B->>W: 7. review the shared API (code-review skill)
     rect rgba(47, 111, 223, 0.12)
-        V->>B: 8. changes requested
-        B->>D: 9. fix on the same git branch
+        W->>B: 8. changes requested
+        B->>W: 9. fix on the same git branch
     end
-    D->>B: 10. fix done
-    B->>V: 11. review again
-    V->>B: 12. approved
-    B->>A: 13. backend done
-    A->>P: 14. app ready
+    W->>B: 10. fix done
+    B->>B: 11. check_criteria: tests pass, review approved
+    B->>A: 12. backend done, merged
+    A->>P: 13. app ready
 ```
 
-Example roles only. Every arrow is one bus message. Both manager lanes are copies of one always-on role. Review results go through the manager, and fixes reuse the same git branch. Highlighted: the review fix loop. The app manager runs steps 5 to 12 with its own workers in parallel (not drawn).
+Example only. Every arrow between lanes is one bus message. Both manager lanes are copies of one always-on role, and the worker lane is copies of the general worker role, each using the skill its task calls for. The backend manager asks for a review because its API is shared; a small, well-tested change would skip it. Highlighted: the review fix loop. The app manager runs its own workers in parallel (not drawn).
 
-Example only: Matias posts in the build channel asking for a swipe-style dating app where every profile is an AI bot. The mobile app manager gets a design from the architect, plans the ask and assigns the backend scope to another copy of the manager role. Each manager runs code, tests and review, and the backend manager reports back to its peer.
+Example only: Matias posts in the build channel asking for a swipe-style dating app where every profile is an AI bot. The app manager gets a design from a worker, plans the ask and assigns the backend scope to another copy of the manager role. Each manager has its pieces built and checked against its success criteria, and the backend manager reports back to its peer.
 
 ## 7. Shared workspace (R23)
 
 ```mermaid
 flowchart TB
-    mgr["Manager<br/>creates branch and team page"]
+    mgr["Manager<br/>creates branch and team page<br/>may commit small changes itself"]
     page["Team page: the plan file<br/>branch, spec links<br/>who is on it, status / PRs<br/>joining agents read it first<br/>lives in the manager's plan:<br/>context/#lt;req#gt;/#lt;scope#gt;/plan.md"]
-    devA["Developer A<br/>own files"]
-    devB["Developer B<br/>own files"]
-    branch[["Team branch req-42/payments<br/>devs commit directly, each on own files"]]
-    qa["QA<br/>tests the branch"]
-    reviewers["Reviewers<br/>many copies"]
+    workerA["Worker A<br/>own files"]
+    workerB["Worker B<br/>own files"]
+    branch[["Team branch req-42/payments<br/>workers commit directly, each on own files"]]
+    check["Workers that test or review<br/>pull the branch"]
     merge["Merge to main<br/>the scope's manager merges<br/>once the criteria pass"]
     mgr -->|"creates"| page
-    mgr -->|"tasks carry the branch"| devA & devB
-    devA & devB -->|"commit"| branch
+    mgr -->|"tasks carry the branch"| workerA & workerB
+    workerA & workerB -->|"commit"| branch
+    mgr -->|"small changes"| branch
     page -.->|"links"| branch
-    branch -->|"pull to test and review"| qa & reviewers
+    branch -->|"pull to test and review"| check
     branch -->|"merge"| merge
 ```
 
-Adjacent work is split up front: the architect sets the structure, the manager assigns files, and whoever finishes second rebases.
+Adjacent work is split up front: the manager assigns files (from a design, when there is one), and whoever finishes second rebases.
 
-Chosen direction for R23: each assignment gets one team branch and one team page. The manager creates both, every task message carries the branch, and QA and reviewers pull the same branch devs commit to. The scope's manager merges team branches (R23). The team page is the manager's plan file, and devs commit directly to the team branch, each on separate files.
+Chosen direction for R23: each assignment gets one team branch and one team page. The manager creates both, every task message carries the branch, and workers that test or review pull the same branch the others commit to. The scope's manager merges team branches (R23). The team page is the manager's plan file, and workers commit directly to the team branch, each on separate files.

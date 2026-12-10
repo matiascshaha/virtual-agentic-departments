@@ -4,9 +4,9 @@
 
 Dec 6, 2026 · @Matias Perichon
 
-Architecture diagrams: [Virtual Department: Architecture Diagrams (provisional)](https://claude.ai/artifact/KzX6QVKGE3cAhGD1yRiT6U)
+Architecture diagrams: [Virtual Department: Architecture Diagrams (provisional)](architecture-diagrams.md)
 
-Requirements: [Virtual Department: Requirements](https://claude.ai/artifact/SK4hY8PJS9qh9PNBWVKkeT)
+Requirements: [Virtual Department: Requirements](requirements.md)
 
 This explains each part of the system component diagram (section 1 of the diagrams Doc), in the same order. It covers only what has been decided or drawn so far. Anything undecided is marked **OPEN**.
 
@@ -32,7 +32,7 @@ Sessions: the runner uploads the Agent SDK session file to the NATS object store
 
 ## People
 
-**What it does:** People make requests and answer questions through a channel. Each channel points at a manager, its entry point; only managers are channel entry points (R31). A department can have several managers, so there is no single front door, and any agent can reply to a person. For example, a person asks the support manager, the support manager asks a developer to run diagnostics, the developer replies to the support manager, and the support manager replies to the person. Any agent can talk to any agent or person by default. Optional relationships in project.yaml can limit this (R24).
+**What it does:** People make requests and answer questions through a channel. Each channel points at a manager, its entry point; only managers are channel entry points (R31). A department can have several managers, so there is no single front door, and any agent can reply to a person. For example, a person asks the support manager, the support manager asks a worker to run diagnostics, the worker replies to the support manager, and the support manager replies to the person. Any agent can talk to any agent or person by default. Optional relationships in project.yaml can limit this (R24).
 
 **In and out:** People send requests and answers through a channel adapter. Updates, questions and results come back through the same channel.
 
@@ -93,7 +93,7 @@ The core lets any agent message any other agent or a human over the bus. Any age
 
 **Subscriptions**
 
-- All copies of one role share a single subscription. For example, every UI designer copy shares one subscription on `agent.ui-designer.tasks`, so each task goes to exactly one of them. That is how the system runs work in parallel.
+- All copies of one role share a single subscription. For example, every worker copy shares one subscription on `agent.worker.tasks`, so each task goes to exactly one of them. That is how the system runs work in parallel.
 - Each adapter has its own subscription on `humans.outbox`. So the Slack and Jira adapters both see every message, and each decides whether it's theirs.
 
 **Message envelope**
@@ -107,7 +107,7 @@ Every message has the same shape:
   "request_id": "req-42",
   "task_id": "req-42/t2",
   "from": "manager",
-  "to": "ui-designer",
+  "to": "worker",
   "sent_at": "2026-12-05T19:50:00-05:00",
   "payload": { "input": "workspace/context/req-42/requirements.md" }
 }
@@ -131,7 +131,7 @@ A message from one agent to another is a `task.assigned` whose payload says `kin
 
 ## Managers
 
-**What it does:** Scale comes from a hierarchy of managers, for example managers and the workers below them. There is no CEO tier: managers are the top level, and each channel points straight at a manager (R31). For work that crosses services, managers message each other as peers. Managers differ only in the size of work they own. Each one is an ordinary agent folder whose agents.md says to break work down and hand it off. A manager goes ahead without waiting for a human to approve its plan.
+**What it does:** Scale comes from a hierarchy of managers, for example managers and the workers below them. There is no CEO tier: managers are the top level, and each channel points straight at a manager (R31). For work that crosses services, managers message each other as peers. Managers differ only in the size of work they own. Each one is an ordinary agent folder whose agents.md says how it plans and when handing work off pays. A manager can make small changes itself, on the team branch; delegating is its choice, never required (R22). A manager goes ahead without waiting for a human to approve its plan.
 
 **One generic manager role:** the user deploys a single `manager` role with always-on copies, and no copy knows its service up front. A manager sends a task to the manager role, for example "own payments: spec here, branch here". A free copy takes a lease on that scope and owns it for the request, with its session and plan keyed by `req-42/payments`. One copy can hold several scopes. If a copy dies, its lease expires and another copy takes over the scope, reloading its session and plan. The entry manager, the one the channel points at, splits a cross-service ask and sends each scope to the manager role. Managers on different scopes coordinate by messaging each other as peers.
 
@@ -150,7 +150,7 @@ The orchestration lives in each manager's own agents.md: the sequence, the depen
 
 **Plan per manager:** each manager keeps one plan per scope it owns, at context/\<req>/\<scope>/plan.md. It is the tracker, so there is no board. It lists the steps, who owns each one and its status, and only that manager writes it. Agents just do their task and publish `task.done` or `task.blocked` to their own manager. They never know who is next. The manager updates its plan and assigns the next steps. The plan file is also what a person reads to see progress, and what a restarted manager reads to pick up where it left off. It is also the team page (R23): it lists the team branch, the specs and who is on the team, and any agent that joins reads it first.
 
-**Done and safety limit:** the plan holds the success criteria for its scope, and the manager decides when they are met (R33). The criteria are a checklist: each item is a command that must pass (for example pytest) or a reviewer's approval. An optional safety limit (max rounds or a spend cap) makes the manager stop and report back with what's still failing.
+**Done and safety limit:** the plan holds the success criteria for its scope, and the manager decides when they are met (R33). The criteria are a checklist: each item is a command that must pass (for example pytest) or a review, added only when a second reader is worth its cost. There is no fixed review step. An optional safety limit (max rounds or a spend cap) makes the manager stop and report back with what's still failing.
 
 **Always-on manager runtime:** managers are always on but light. The runner keeps the manager running and waits on its inbox, and calls the model only when a message arrives, so an idle manager costs little. The manager saves its session to the session store (below) regularly, and after a crash or restart it reloads that session and carries on. Workers come and go: their copies start for tasks and scale to zero when idle (R1, R20).
 
@@ -207,13 +207,13 @@ Besides name, purpose and accepts, the soul.md header can set: `kind` (manager o
 
 ```yaml
 ---
-name: developer
-purpose: Implements a well-defined piece of code on the team branch, with tests.
-accepts: A coding task from a manager naming the repos and the success criteria.
+name: worker
+purpose: Takes one task from a manager to done on the team branch, using the skills that fit.
+accepts: A task from a manager with its goal, the repos, the files it owns and its success criteria.
 kind: worker
 model: claude-opus-5-5
-skills: [first-principles]
-plugins: []
+skills: []
+plugins: [web]
 repos: []
 max_budget_usd: 5
 timeout_minutes: 30
@@ -239,11 +239,15 @@ agent-commons/
   commons.yaml                      the commons' name and owner
   .claude-plugin/marketplace.json   generated catalog (Claude Code and Codex read it)
   plugins/
-    core/                           skills every agent gets
+    core/                           know-how every agent gets, as skills
       plugin.json                   Agent Plugins manifest: name, version, description
       skills/
         requirements-doc/SKILL.md   writes a requirements doc in our structure
+        code-review/SKILL.md        reviews a change and gives a verdict
+        testing/SKILL.md            writes and runs tests, reports failures
+        system-design/SKILL.md      designs the structure for parallel work
       .claude-plugin/plugin.json    generated for Claude Code
+    reasoning/                      opt-in: the first-principles recipe (R34)
     web/                            opt-in: read web pages
       plugin.json
       mcp.json                      Agent Plugins MCP servers (pinned, no secrets)
@@ -318,19 +322,14 @@ commons:                   # R10; shared skills and MCPs
   url: github.com/matiascshaha/agent-commons
   ref: stable
   plugins: [core]
-agents:
+agents:                    # split by capability, not job title (R9)
   - manager
-  - system-architect
-  - ui-designer
-  - backend-dev
-  - quality-engineer
-routes:                    # R21; no match = back to reply_to
-  - from: system-architect
-    on: done
-    to: manager
+  - worker
+  - browser-worker         # a worker whose image adds a browser, for UI tests
+routes: []                 # R21; no match = back to reply_to
 relationships:             # optional (R24); omit = anyone can message anyone
-  - agent: ui-designer
-    can_message: [manager, backend-dev]
+  - agent: browser-worker
+    can_message: [manager]
 limits:                    # R3
   max_depth: 3
   max_reports: 10
@@ -346,7 +345,7 @@ registry: us-docker.pkg.dev/my-proj/agents
 bus: nats://bus:4222
 copies:
   manager: { min: 1, max: 1 }
-  backend-dev: { min: 0, max: 1 }
+  worker: { min: 0, max: 3 }
 ```
 
 **In and out:** Managers read it to know which agents they can use and which repos exist. The repos it lists are cloned into `workspace/repos/`.

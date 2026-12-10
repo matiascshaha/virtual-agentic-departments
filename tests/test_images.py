@@ -1,0 +1,162 @@
+"""vd build and vd push (R17, R18), with Docker recorded instead of run.
+
+VD_DOCKER=1 also builds the template department with a real Docker daemon.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from conftest import git
+from typer.testing import CliRunner
+
+from vdept import images
+from vdept.cli import app
+from vdept.registry import REGISTRY_PATH, compile_registry, write_registry
+from vdept.validate import validate
+
+
+class Recorder:
+    """Stands in for docker: records each call, and what each build context held."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.contexts: list[dict[str, str]] = []
+
+    def __call__(self, args: list[str], cwd: Path | None) -> None:
+        self.calls.append(args)
+        if args[0] == "build":
+            self.contexts.append({str(p.relative_to(cwd)): p.read_text() for p in cwd.rglob("*") if p.is_file() and p.suffix != ".pyc"})
+
+
+def load(root: Path):
+    dept, issues = validate(root)
+    assert issues == []
+    write_registry(root, compile_registry(dept.project, dept.agents))
+    return dept
+
+
+def commit_all(root: Path) -> str:
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "-m", "dept")
+    return git(root, "rev-parse", "--short=12", "HEAD").strip()
+
+
+def test_version_is_the_git_commit_and_marks_local_changes(department):
+    (department / ".gitignore").write_text(".vdept/\n")
+    sha = commit_all(department)
+    assert images.image_version(department) == sha
+    (department / "agents" / "worker" / "agents.md").write_text("changed\n")
+    assert images.image_version(department) == f"{sha}-dirty"
+    assert images.image_version(department, "1.2.3") == "1.2.3"
+    with pytest.raises(images.ImageError, match="not a valid image tag"):
+        images.image_version(department, "bad tag")
+
+
+def test_version_needs_a_commit_or_a_flag(tmp_path):
+    with pytest.raises(images.ImageError, match="pass --version"):
+        images.image_version(tmp_path)
+
+
+def test_registry_comes_from_the_flag_or_the_environment(monkeypatch):
+    monkeypatch.delenv("VD_REGISTRY", raising=False)
+    assert images.resolve_registry(None) is None
+    assert images.resolve_registry("ghcr.io/me/") == "ghcr.io/me"
+    monkeypatch.setenv("VD_REGISTRY", "europe-docker.pkg.dev/p/r")
+    assert images.resolve_registry(None) == "europe-docker.pkg.dev/p/r"
+    with pytest.raises(images.ImageError):
+        images.resolve_registry("not a registry")
+
+
+def test_build_makes_the_base_then_one_image_per_agent(department):
+    dept = load(department)
+    docker = Recorder()
+    built = images.build(dept, "abc123", "ghcr.io/me", docker=docker, log=lambda _: None)
+
+    assert [(i.agent, i.local, i.remote) for i in built] == [
+        ("manager", "demo-manager:abc123", "ghcr.io/me/demo-manager:abc123"),
+        ("worker", "demo-worker:abc123", "ghcr.io/me/demo-worker:abc123"),
+    ]
+    base_call, *agent_calls = docker.calls
+    base = base_call[2]
+    assert base.startswith("vdept-base:")
+    base_ctx = docker.contexts[0]
+    assert "vdept/cli.py" in base_ctx and "USER agent" in base_ctx["Dockerfile"]
+    assert any(line.startswith("claude-agent-sdk==") for line in base_ctx["requirements.txt"].splitlines())
+
+    assert agent_calls[0] == [
+        "build",
+        "--build-arg",
+        f"BASE={base}",
+        "--tag",
+        "demo-manager:abc123",
+        "--tag",
+        "ghcr.io/me/demo-manager:abc123",
+        ".",
+    ]
+    manager_ctx = docker.contexts[1]
+    assert '"--role", "manager"' in manager_ctx["Dockerfile"]
+    assert {"dept/project.yaml", "dept/agents/manager/soul.md", "dept/agents/worker/soul.md", f"dept/{REGISTRY_PATH}"} <= set(manager_ctx)
+
+
+def test_the_base_tag_is_stable_for_the_same_library(department):
+    dept = load(department)
+    first, second = Recorder(), Recorder()
+    images.build(dept, "v1", docker=first, log=lambda _: None)
+    images.build(dept, "v2", docker=second, log=lambda _: None)
+    assert first.calls[0] == second.calls[0]
+
+
+def test_an_agent_dockerfile_builds_on_top_of_its_image(department):
+    (department / "agents" / "worker" / "Dockerfile").write_text("ARG BASE\nFROM ${BASE}\nUSER root\nRUN true\nUSER agent\n")
+    dept = load(department)
+    docker = Recorder()
+    images.build(dept, "v1", agents=["worker"], docker=docker, log=lambda _: None)
+    _, core, custom = docker.calls
+    assert core[-3:] == ["--tag", "demo-worker:v1-core", "."]
+    assert custom[:3] == ["build", "--build-arg", "BASE=demo-worker:v1-core"]
+    assert custom[3:5] == ["--tag", "demo-worker:v1"] and custom[-3] == "--file"
+    assert "dept/agents/worker/Dockerfile" not in docker.contexts[1]  # only the extra layer uses it
+
+
+def test_unknown_agent_is_refused(department):
+    with pytest.raises(images.ImageError, match="Unknown agents: nope"):
+        images.build(load(department), "v1", agents=["nope"], docker=Recorder(), log=lambda _: None)
+
+
+def test_push_tags_for_the_registry_then_pushes(department):
+    docker = Recorder()
+    images.push(load(department), "v1", "ghcr.io/me", agents=["worker"], docker=docker, log=lambda _: None)
+    assert docker.calls == [["tag", "demo-worker:v1", "ghcr.io/me/demo-worker:v1"], ["push", "ghcr.io/me/demo-worker:v1"]]
+
+
+def test_push_without_a_registry_fails(department, monkeypatch):
+    monkeypatch.delenv("VD_REGISTRY", raising=False)
+    result = CliRunner().invoke(app, ["push", "-p", str(department), "--version", "v1"])
+    assert result.exit_code == 1
+    assert "No registry set" in result.output
+
+
+def test_build_stops_on_validation_errors(department):
+    (department / "agents" / "worker" / "soul.md").unlink()
+    result = CliRunner().invoke(app, ["build", "-p", str(department), "--version", "v1"])
+    assert result.exit_code == 1
+    assert "error" in result.output
+
+
+@pytest.mark.skipif(
+    not os.environ.get("VD_DOCKER") or not shutil.which("docker"), reason="set VD_DOCKER=1 to build with a real Docker daemon"
+)
+def test_real_build(department):
+    dept = load(department)
+    images.build(dept, "test", agents=["worker"], log=lambda _: None)
+    out = subprocess.run(
+        ["docker", "run", "--rm", "demo-worker:test", "vd", "validate", "--path", "/dept"], capture_output=True, text=True, check=False
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "OK: 2 agents" in out.stdout

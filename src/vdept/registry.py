@@ -69,6 +69,7 @@ def compile_registry(project: Project, agents: dict[str, AgentSpec]) -> Registry
 def write_registry(root: Path, registry: Registry) -> Path:
     path = root / REGISTRY_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)  # the old copy is read-only, which stops a non-root user rewriting it
     path.write_text(json.dumps(registry.model_dump(by_alias=True), indent=2) + "\n")
     path.chmod(0o444)
     return path

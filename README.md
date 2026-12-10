@@ -24,7 +24,7 @@ The NATS server comes with the dev dependencies (`nats-server-bin`), so you don'
 
 ```sh
 uv sync                                 # install vd and the dev tools
-uv run vd init my-dept                  # a department with a manager and four sample workers
+uv run vd init my-dept                  # a department with a manager and one general worker
 cd my-dept
 # edit project.yaml: add your repos, the shared library and the context repo
 uv run vd validate                      # check every agent and reference
@@ -106,6 +106,30 @@ At each task start the runner resolves the ref, fetches that commit (cached) and
 plugins into the agent: their skills, and their MCP servers. `vd validate` checks that the
 commons and every named plugin exist.
 
+## Images (build and push)
+
+Each agent runs from its own image: the library's base image plus the department, started as
+that one role. `vd build` validates first, so any error stops it (R26).
+
+```sh
+uv run vd build                               # the base image, then <project>-<agent>:<version> for each agent
+uv run vd build --registry ghcr.io/you        # also tag them for your registry
+uv run vd push --registry ghcr.io/you         # push with your existing Docker login (or set VD_REGISTRY)
+```
+
+The version is the department's git commit (`-dirty` when its folder has uncommitted
+changes), so commit before you ship; `--version` overrides it. `--agent worker` builds or
+pushes only some agents. An agent that needs extra tools, such as a browser, adds a
+`Dockerfile` to its folder, built on top of its image:
+
+```dockerfile
+ARG BASE
+FROM ${BASE}
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends chromium
+USER agent
+```
+
 ## How a request flows
 
 1. `vd ask` puts the request on the entry manager's queue. A manager copy takes it by
@@ -137,6 +161,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `runner`, `manager`, `tools` | Worker and manager runners, and the agents' built-in tools |
 | `workspace`, `plan`, `sessions` | Git workspaces, plan files and criteria, session storage |
 | `cli`, `adapters/cli`, `status` | The `vd` command, the terminal channel and the status view |
+| `images` | The base image, one image per agent, build and push |
 | `commons` | The commons: the Agent Plugins format, checks, Claude Code's files, fetching |
 
 ## Tests

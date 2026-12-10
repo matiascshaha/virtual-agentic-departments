@@ -374,13 +374,33 @@ async def _run(root: Path, nats_url: str, roles: list[str] | None, copies: int, 
     await backend.close()
 
 
+def _nats_wait() -> float:
+    """How long to wait for NATS to come up: VD_NATS_WAIT seconds. 0 (the default) fails at once.
+
+    In a cluster the agents can start before NATS is ready; the chart sets this so they
+    wait instead of crashing and restarting.
+    """
+    try:
+        return max(0.0, float(os.environ.get("VD_NATS_WAIT") or 0))
+    except ValueError:
+        _fail(f"VD_NATS_WAIT must be a number of seconds, not {os.environ['VD_NATS_WAIT']!r}.")
+
+
 async def _connect(nats_url: str, names: Names):
     from .backends.nats import BackendUnavailable, nats_backend
 
-    try:
-        return await nats_backend(nats_url, names)
-    except BackendUnavailable as e:
-        _fail(str(e))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _nats_wait()
+    delay = 1.0
+    while True:
+        try:
+            return await nats_backend(nats_url, names)
+        except BackendUnavailable as e:
+            if loop.time() + delay > deadline:
+                _fail(str(e))
+            typer.echo(f"Waiting for NATS at {nats_url} ...", err=True)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 10.0)
 
 
 async def _bus(root: Path, nats_url: str):

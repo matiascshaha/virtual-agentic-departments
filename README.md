@@ -146,7 +146,8 @@ The chart has:
 - a Deployment per agent, running its image as that one role
 - a KEDA `ScaledObject` for each role whose `maxReplicas` is above `minReplicas`, scaling on
   its NATS queue (install KEDA once per cluster)
-- NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own)
+- NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own);
+  agents wait up to `nats.waitSeconds` (300) for it at startup instead of crashing
 - a setup job that creates the streams and role queues (`vd setup`) on every install and upgrade
 
 `values.yaml` holds the deployment settings: the registry, the image version and the copies

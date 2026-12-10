@@ -51,6 +51,9 @@ def test_version_is_the_git_commit_and_marks_local_changes(department):
     (department / ".gitignore").write_text(".vdept/\n")
     sha = commit_all(department)
     assert images.image_version(department) == sha
+    (department / "deploy" / "chart").mkdir(parents=True)
+    (department / "deploy" / "chart" / "values.yaml").write_text("project: demo\n")
+    assert images.image_version(department) == sha  # the generated chart is not in the images
     (department / "agents" / "worker" / "agents.md").write_text("changed\n")
     assert images.image_version(department) == f"{sha}-dirty"
     assert images.image_version(department, "1.2.3") == "1.2.3"

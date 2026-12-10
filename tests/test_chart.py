@@ -113,3 +113,6 @@ def test_helm_renders_the_chart(department):
     kinds = sorted((d["kind"], d["metadata"]["name"]) for d in docs)
     assert ("ScaledObject", "demo-worker") in kinds and ("ScaledObject", "demo-manager") not in kinds
     assert ("Deployment", "demo-manager") in kinds and ("StatefulSet", "demo-nats") in kinds
+    manager = next(d for d in docs if (d["kind"], d["metadata"]["name"]) == ("Deployment", "demo-manager"))
+    env = {e["name"]: e["value"] for e in manager["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env == {"VD_NATS": "nats://demo-nats:4222", "VD_NATS_WAIT": "300"}

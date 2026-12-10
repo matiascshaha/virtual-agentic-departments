@@ -76,6 +76,7 @@ def default_values(dept: Department, version: str, registry: str | None) -> dict
             "url": "",
             "monitoringEndpoint": "",
             "account": "$G",
+            "waitSeconds": 300,  # how long agents wait for NATS at startup (VD_NATS_WAIT)
         },
         "keda": {"enabled": True, "pollingInterval": 15, "lagThreshold": 1},
         "agents": agents,

@@ -12,7 +12,8 @@ needs extra tools adds a Dockerfile to its folder; it is built on top of the age
     USER agent
 
 Image names follow `<registry>/<project>-<agent>:<version>`. The version is the department's
-git commit, with `-dirty` when the department folder has uncommitted changes. The library
+git commit, with `-dirty` when what goes into the images (project.yaml, agents/, skills/) has
+uncommitted changes; the generated chart in deploy/ does not count. The library
 never handles registry credentials: push uses the user's existing Docker login.
 """
 
@@ -38,6 +39,7 @@ DIST = "virtual-department"
 TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 REGISTRY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:_/-]*[A-Za-z0-9]$")
 DEPT_DIR = "/dept"
+IMAGE_INPUTS = ("project.yaml", "agents", "skills")  # the department files copied into every agent image
 WORK_DIR = "/home/agent/work"
 
 BASE_DOCKERFILE = """\
@@ -118,7 +120,8 @@ def image_version(root: Path, override: str | None = None) -> str:
         raise ImageError(
             f"{root} is not in a git repo with a commit, so there is no commit to version images by. Commit it, or pass --version."
         )
-    dirty = git("status", "--porcelain", "--", ".").stdout.strip()
+    # Only what goes into the images counts: the generated chart in deploy/ does not make them dirty.
+    dirty = git("status", "--porcelain", "--", *IMAGE_INPUTS).stdout.strip()
     return head.stdout.strip() + ("-dirty" if dirty else "")
 
 

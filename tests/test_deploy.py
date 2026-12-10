@@ -155,3 +155,35 @@ def test_ship_stops_when_the_build_fails(department, cluster, monkeypatch):
     assert result.exit_code == 1
     assert "docker is not installed" in result.output
     assert cluster.helm() == []
+
+
+def test_agents_wait_for_nats_when_told_to(monkeypatch):
+    """In a cluster the agents can start before NATS: with VD_NATS_WAIT they retry instead of crashing."""
+    import asyncio
+
+    from vdept import cli
+    from vdept.backends import nats as nats_backend
+    from vdept.naming import Names
+
+    attempts = []
+
+    async def flaky(url, names):
+        attempts.append(url)
+        if len(attempts) < 3:
+            raise nats_backend.BackendUnavailable("Cannot reach NATS")
+        return "backend"
+
+    async def no_sleep(seconds):
+        return None
+
+    monkeypatch.setattr(nats_backend, "nats_backend", flaky)
+    monkeypatch.setattr(cli.asyncio, "sleep", no_sleep)
+    monkeypatch.setenv("VD_NATS_WAIT", "60")
+    assert asyncio.run(cli._connect("nats://bus:4222", Names("demo"))) == "backend"
+    assert len(attempts) == 3
+
+    attempts.clear()
+    monkeypatch.setenv("VD_NATS_WAIT", "0")
+    with pytest.raises(cli.typer.Exit):
+        asyncio.run(cli._connect("nats://bus:4222", Names("demo")))
+    assert len(attempts) == 1

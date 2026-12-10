@@ -233,25 +233,25 @@ async def test_agents_get_the_commons_plugins(department: Path, made: Path, remo
     add_mcp(made, {"fetch": {"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch==2025.4.7"]}}, plugin="web")
     assert commons.build(made)[1] == []
     publish(made, remote)
-    configure_commons(department, remote, ["core"], {"developer": ["web"]})
+    configure_commons(department, remote, ["core"], {"worker": ["web"]})
     seen: dict[str, list[str]] = {}
 
     async def manager(request, call):
         seen["manager"] = [p.name for p in request.plugins]
         if "A person sent a new request" in request.prompt:
-            await call("assign_task", role="developer", task="x")
+            await call("assign_task", role="worker", task="x")
             return "assigned"
         await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
         await call("finish", status="done", summary="ok")
         return "done"
 
-    async def developer(request, call):
-        seen["developer"] = [p.name for p in request.plugins]
+    async def worker(request, call):
+        seen["worker"] = [p.name for p in request.plugins]
         assert (request.plugins[0] / "skills/hello/SKILL.md").is_file()
         assert json.loads((request.plugins[1] / ".mcp.json").read_text())["mcpServers"]["fetch"]["command"] == "uvx"
         return await call("finish_task", status="done", summary="ok")
 
-    rt, _ = make_runtime(department, {"manager": manager, "developer": developer})
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker})
     stop = asyncio.Event()
     tasks = start(rt, stop)
     try:
@@ -264,24 +264,24 @@ async def test_agents_get_the_commons_plugins(department: Path, made: Path, remo
         stop.set()
         await asyncio.gather(*tasks, return_exceptions=True)
     assert is_final(env), env
-    assert seen == {"manager": ["core"], "developer": ["core", "web"]}
+    assert seen == {"manager": ["core"], "worker": ["core", "web"]}
 
 
 async def test_a_missing_plugin_fails_the_task_with_a_clear_reason(department: Path, made: Path, remote: Path):
     publish(made, remote)
-    configure_commons(department, remote, ["core"], {"developer": ["browser"]})
+    configure_commons(department, remote, ["core"], {"worker": ["browser"]})
 
     async def manager(request, call):
         if "A person sent a new request" in request.prompt:
-            await call("assign_task", role="developer", task="x")
+            await call("assign_task", role="worker", task="x")
             return "assigned"
         await call("finish", status="blocked", summary=request.prompt.split("\n")[2])
         return "reported"
 
-    async def developer(request, call):
+    async def worker(request, call):
         raise AssertionError("must not run without its plugins")
 
-    rt, _ = make_runtime(department, {"manager": manager, "developer": developer})
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker})
     stop = asyncio.Event()
     tasks = start(rt, stop)
     try:
@@ -303,13 +303,13 @@ def test_validate_checks_the_commons(department: Path, made: Path, remote: Path)
     configure_commons(department, remote, ["core"])
     ok = runner.invoke(app, ["validate", "-p", str(department)])
     assert ok.exit_code == 0 and "commons stable at" in ok.output, ok.output
-    configure_commons(department, remote, ["core"], {"qa": ["browser"]})
+    configure_commons(department, remote, ["core"], {"worker": ["browser"]})
     bad = runner.invoke(app, ["validate", "-p", str(department)])
-    assert bad.exit_code == 1 and "agents/qa/soul.md plugins: the commons has no built plugin named browser" in bad.output
+    assert bad.exit_code == 1 and "agents/worker/soul.md plugins: the commons has no built plugin named browser" in bad.output
 
 
 def test_plugins_without_a_commons_are_an_error(department: Path):
-    soul = department / "agents/qa/soul.md"
+    soul = department / "agents/worker/soul.md"
     soul.write_text(soul.read_text().replace("\n---\n", "\nplugins: [browser]\n---\n", 1))
     result = CliRunner().invoke(app, ["validate", "-p", str(department)])
     assert result.exit_code == 1 and "lists plugins, but project.yaml has no commons" in result.output

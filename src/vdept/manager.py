@@ -22,7 +22,7 @@ from .plan import branch_name, plan_path, skeleton
 from .runner import backoff, checkout_repos, heartbeat
 from .runtime import JobRecord, Runtime, Turn, log, system_prompt
 from .tools import manager_tools
-from .workspace import Git, GitError, clone, git_env
+from .workspace import Git, GitError, clone, git_env, push_work, sync_team_branch
 
 ROOT_SCOPE = "main"
 
@@ -167,14 +167,15 @@ class JobWorker:
             shutil.rmtree(self.workspace, ignore_errors=True)
 
     async def prepare(self, record: JobRecord) -> None:
-        """Clone the context repo and the project's repos (a manager picks the repo per task)."""
+        """Clone the context repo, and the project's repos on the team branch (a manager picks
+        the repo per task, and may make small changes itself)."""
         rt = self.rt
         if self.workspace.exists():
             shutil.rmtree(self.workspace)
         self.workspace.mkdir(parents=True)
         context_name = rt.project.context_repo
         code_repos = [r.name for r in rt.project.repos if r.name != context_name]
-        self.repos = await checkout_repos(rt, code_repos, self.workspace / "repos", self.agent.name, None, None)
+        self.repos = await checkout_repos(rt, code_repos, self.workspace / "repos", self.agent.name, record.branch, record.base_branch)
         if context_name:
             self.context = await clone(rt.project.repo(context_name), self.workspace / "context", self.agent.name)
             path = plan_path(self.context.path, self.job)
@@ -191,6 +192,29 @@ class JobWorker:
             result = await self.context.push(base)
             if not result.ok:
                 log.warning("%s: could not push the plan: %s", self.job, result.output.strip()[-300:])
+
+    def _base(self, record: JobRecord, name: str) -> str:
+        return record.base_branch or self.rt.project.repo(name).branch
+
+    async def sync_repos(self, record: JobRecord, when: str) -> None:
+        """Before a turn: the repos on the team branch with everyone's pushes."""
+        for name, git in self.repos.items():
+            try:
+                note = await sync_team_branch(git, record.branch, self._base(record, name), f"{self.job}: work left from an earlier turn")
+            except GitError as e:
+                note = str(e)
+            if note:
+                log.warning("%s: %s %s: %s", self.job, when, name, note)
+
+    async def push_repos(self, record: JobRecord) -> None:
+        """After a turn: push any change the manager made itself."""
+        for name, git in self.repos.items():
+            try:
+                note = await push_work(git, record.branch, self._base(record, name), f"{self.job}: manager's own change")
+            except GitError as e:
+                note = str(e)
+            if note:
+                log.warning("%s: %s: %s", self.job, name, note)
 
     async def refresh_context(self) -> None:
         if self.context is None:
@@ -212,6 +236,7 @@ class JobWorker:
             await delivery.ack()
             return True
         await self.refresh_context()
+        await self.sync_repos(record, "before")
         turn = Turn(
             rt=rt, agent=self.agent, job=self.job, env=env, workspace=self.workspace, repos=self.repos, context=self.context, record=record
         )
@@ -241,6 +266,7 @@ class JobWorker:
             await self.save_context(f"{self.job}: plan update after {env.type} from {env.from_}")
         except GitError as e:
             log.warning("%s: %s", key, e)
+        await self.push_repos(record)
 
         if result.is_error:
             attempts = delivery.num_delivered
@@ -357,6 +383,7 @@ class JobWorker:
             )
         if self.repos:
             where.append(
-                "Repos (read-only for you; workers commit to the team branch): " + ", ".join(f"repos/{n}" for n in self.repos) + "."
+                f"Repos, checked out on the team branch {record.branch}: " + ", ".join(f"repos/{n}" for n in self.repos) + ". "
+                "Changes you commit there are pushed at the end of your turn."
             )
         return head + "\n\n" + "\n".join(where)

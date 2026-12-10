@@ -6,6 +6,7 @@ VD_DOCKER=1 also builds the template department with a real Docker daemon.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -50,15 +51,30 @@ def commit_all(root: Path) -> str:
 def test_version_is_the_git_commit_and_marks_local_changes(department):
     (department / ".gitignore").write_text(".vdept/\n")
     sha = commit_all(department)
-    assert images.image_version(department) == sha
+    lib = images.library_tag()
+    assert re.fullmatch(r"vd[0-9][A-Za-z0-9_.-]*-[0-9a-f]{8}", lib)
+    assert images.image_version(department) == f"{sha}-{lib}"
     (department / "deploy" / "chart").mkdir(parents=True)
     (department / "deploy" / "chart" / "values.yaml").write_text("project: demo\n")
-    assert images.image_version(department) == sha  # the generated chart is not in the images
+    assert images.image_version(department) == f"{sha}-{lib}"  # the generated chart is not in the images
     (department / "agents" / "worker" / "agents.md").write_text("changed\n")
-    assert images.image_version(department) == f"{sha}-dirty"
+    assert images.image_version(department) == f"{sha}-dirty-{lib}"
     assert images.image_version(department, "1.2.3") == "1.2.3"
     with pytest.raises(images.ImageError, match="not a valid image tag"):
         images.image_version(department, "bad tag")
+
+
+def test_a_library_change_gives_a_new_version(department, monkeypatch):
+    """Upgrading or editing the library must change the tag, or the cluster keeps the old images."""
+    (department / ".gitignore").write_text(".vdept/\n")
+    commit_all(department)
+    before = images.image_version(department)
+    images.library_tag.cache_clear()
+    monkeypatch.setattr(images, "BASE_DOCKERFILE", images.BASE_DOCKERFILE + "# changed\n")
+    try:
+        assert images.image_version(department) != before
+    finally:
+        images.library_tag.cache_clear()
 
 
 def test_version_needs_a_commit_or_a_flag(tmp_path):

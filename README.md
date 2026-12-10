@@ -118,7 +118,10 @@ uv run vd push --registry ghcr.io/you         # push with your existing Docker l
 ```
 
 The version is the department's git commit (`-dirty` when its folder has uncommitted
-changes), so commit before you ship; `--version` overrides it. `--agent worker` builds or
+changes) followed by the library version and a hash of the library, for example
+`3f9a1c2b7d4e-vd0.1.0-8c1e2f4a`. Upgrading the library therefore gives new tags, and the
+cluster pulls the new code even when the department has not changed. Commit before you ship;
+`--version` replaces the whole version. `--agent worker` builds or
 pushes only some agents. An agent that needs extra tools, such as a browser, adds a
 `Dockerfile` to its folder, built on top of its image:
 

@@ -239,15 +239,15 @@ agent-commons/
   commons.yaml                      the commons' name and owner
   .claude-plugin/marketplace.json   generated catalog (Claude Code and Codex read it)
   plugins/
-    core/                           know-how every agent gets, as skills
+    code-review/                    one plugin per job; reviews a change and gives a verdict
+      README.md                     what it does and when to use it
       plugin.json                   Agent Plugins manifest: name, version, description
-      skills/
-        requirements-doc/SKILL.md   writes a requirements doc in our structure
-        code-review/SKILL.md        reviews a change and gives a verdict
-        testing/SKILL.md            writes and runs tests, reports failures
-        system-design/SKILL.md      designs the structure for parallel work
+      skills/code-review/SKILL.md   a single-skill plugin names the skill after itself
       .claude-plugin/plugin.json    generated for Claude Code
-    reasoning/                      opt-in: the first-principles recipe (R34)
+    requirements-doc/               writes a requirements doc in our structure
+    testing/                        writes and runs tests, reports failures
+    system-design/                  designs the structure for parallel work
+    first-principles/               opt-in: the first-principles recipe (R34)
     web/                            opt-in: read web pages
       plugin.json
       mcp.json                      Agent Plugins MCP servers (pinned, no secrets)
@@ -255,7 +255,7 @@ agent-commons/
       .mcp.json                     generated for Claude Code
 ```
 
-A plugin is a bundle of skills and MCP servers that agents take as one unit. Each skill is a folder with a SKILL.md, in the open Agent Skills format. Each MCP server is pinned to an exact package version (for example `uvx some-mcp==1.2.3`) or is a server URL the owner runs. Secrets never go in the commons, as the standard requires: an MCP server that needs a credential gets it from the environment of the agent that runs it.
+A plugin is a bundle of skills and MCP servers for one job, which agents take as one unit. The commons follows the shape of Anthropic's official plugin marketplace (anthropics/claude-plugins-official): one small plugin per job, named in kebab-case after it, each with a README, so an agent lists exactly what it needs and no plugin grows into a grab bag. Plugin names are permanent, because departments refer to them; a new job gets a new plugin. Each skill is a folder with a SKILL.md, in the open Agent Skills format. Each MCP server is pinned to an exact package version (for example `uvx some-mcp==1.2.3`) or is a server URL the owner runs. Secrets never go in the commons, as the standard requires: an MCP server that needs a credential gets it from the environment of the agent that runs it.
 
 **Commands:** `vd commons init` creates a commons. `vd commons build` regenerates the catalog and Claude's files. `vd commons check` runs in CI and fails if a generated file is out of date, a plugin or skill breaks the standard, an MCP server is not pinned to an exact version, or a value looks like a secret.
 
@@ -265,7 +265,7 @@ A plugin is a bundle of skills and MCP servers that agents take as one unit. Eac
 commons:
   url: github.com/matiascshaha/agent-commons
   ref: stable          # a tag to follow, or an exact commit to pin
-  plugins: [core]      # every agent gets these
+  plugins: [requirements-doc, system-design, code-review, testing]   # every agent gets these
 ```
 
 At each task start the runner resolves the ref to a commit, fetches that commit (cached per commit), and gives the agent the plugin folders through the Agent SDK's plugins option. A tag is resolved again on every task, so agents see a new release on their next task; an exact commit never changes. Rollback means moving the tag back or pinning an earlier commit. The department's own `skills/` folder works as before: the skills an agent lists there are written into its instructions, so it always follows them, while commons skills are loaded when the agent needs them.
@@ -321,7 +321,7 @@ context_repo: context      # R14
 commons:                   # R10; shared skills and MCPs
   url: github.com/matiascshaha/agent-commons
   ref: stable
-  plugins: [core]
+  plugins: [requirements-doc, system-design, code-review, testing]
 agents:                    # split by capability, not job title (R9)
   - manager
   - worker

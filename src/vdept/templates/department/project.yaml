@@ -13,10 +13,12 @@ repos: []
 # context_repo: context
 
 # Shared skills and MCP servers every agent loads (R10). `vd commons init` creates one.
+# The commons has one plugin per job; list the ones every agent needs here, and an agent's
+# soul.md adds its own (for example `plugins: [web]`).
 # commons:
 #   url: github.com/you/agent-commons
 #   ref: stable          # a tag to follow, or an exact commit to pin
-#   plugins: [core]      # every agent gets these; an agent's soul.md can add more
+#   plugins: [requirements-doc, system-design, code-review, testing]
 
 # Agents are split by what they need, not by job title: know-how such as code review,
 # testing or system design comes from skills (the commons). Add another agent only when

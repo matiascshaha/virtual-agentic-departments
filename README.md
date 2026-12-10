@@ -85,19 +85,21 @@ whatever AI provider it runs on (R10). It follows the open
 it as is; `vd commons build` generates the files Claude Code needs.
 
 ```sh
-uv run vd commons init my-commons --owner me   # a commons with a core plugin
+uv run vd commons init my-commons --owner me   # a commons with one example plugin
 uv run vd commons build -p my-commons          # regenerate the catalog and Claude Code's files
 uv run vd commons check -p my-commons          # for CI: the standard, exact pins, no secrets
 ```
 
-A department points at it in `project.yaml`, and an agent's `soul.md` can add plugins with
-`plugins: [web]`:
+The commons has one small plugin per job (`requirements-doc`, `code-review`, `testing`,
+`system-design`, `first-principles`, `web`), like Anthropic's official plugin marketplace. A
+department lists the ones every agent needs in `project.yaml`, and an agent's `soul.md` adds
+its own with `plugins: [web]`:
 
 ```yaml
 commons:
   url: github.com/you/agent-commons
   ref: stable          # a tag to follow, or an exact commit to pin
-  plugins: [core]      # every agent gets these
+  plugins: [requirements-doc, system-design, code-review, testing]   # every agent gets these
 ```
 
 At each task start the runner resolves the ref, fetches that commit (cached) and loads the

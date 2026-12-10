@@ -462,11 +462,11 @@ def init(root: Path, name: str, owner: str) -> None:
         raise FileExistsError(f"{root / 'commons.yaml'} already exists")
     if not NAME_RE.match(name):
         raise ValueError(f"commons name {name!r} must be lowercase letters, digits and single hyphens")
-    plugin = root / "plugins" / "core"
+    plugin = root / "plugins" / "hello"
     (plugin / "skills" / "hello").mkdir(parents=True, exist_ok=True)
     (root / "commons.yaml").write_text(yaml.safe_dump({"name": name, "owner": owner}, sort_keys=False))
     (plugin / "plugin.json").write_text(
-        _dump({"$schema": PLUGIN_SCHEMA, "name": "core", "version": "0.1.0", "description": "Skills and MCP servers every agent gets."})
+        _dump({"$schema": PLUGIN_SCHEMA, "name": "hello", "version": "0.1.0", "description": "An example plugin: say hello."})
     )
     (plugin / "skills" / "hello" / "SKILL.md").write_text(
         "---\nname: hello\ndescription: Say hello and list the skills and tools you have. Use when someone asks what you can do.\n---\n\n"
@@ -475,7 +475,8 @@ def init(root: Path, name: str, owner: str) -> None:
     (plugin / "mcp.json").write_text(_dump({"$schema": MCP_SCHEMA, "mcpServers": {}}))
     (root / "README.md").write_text(
         f"# {name}\n\nShared skills and MCP servers, in the open Agent Plugins format.\n"
-        "Edit plugin.json, skills/ and mcp.json, then run `vd commons build` and commit.\n"
+        "Add one plugin per job under plugins/, edit plugin.json, skills/ and mcp.json, then run\n"
+        "`vd commons build` and commit.\n"
     )
     build(root)
 

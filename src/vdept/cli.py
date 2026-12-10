@@ -101,7 +101,7 @@ def commons_init(
     name: str = typer.Option(None, help="Commons name; defaults to the folder name."),
     owner: str = typer.Option(..., help="Who owns it: a person or team name."),
 ) -> None:
-    """Create a commons: one core plugin with an example skill, in the Agent Plugins format."""
+    """Create a commons: one example plugin with a skill, in the Agent Plugins format."""
     from . import commons
 
     path = path.resolve()
@@ -111,7 +111,7 @@ def commons_init(
     except (FileExistsError, ValueError) as e:
         _fail(str(e))
     typer.echo(f"Created commons {name or path.name!r} in {path}")
-    typer.echo("Next: add skills under plugins/core/skills/, then `vd commons build` and commit.")
+    typer.echo("Next: add a plugin per job under plugins/, then `vd commons build` and commit.")
 
 
 @commons_app.command("build")

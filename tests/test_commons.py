@@ -23,7 +23,7 @@ def write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=2))
 
 
-def add_mcp(root: Path, servers: dict, plugin: str = "core") -> None:
+def add_mcp(root: Path, servers: dict, plugin: str = "hello") -> None:
     write_json(root / "plugins" / plugin / "mcp.json", {"$schema": commons.MCP_SCHEMA, "mcpServers": servers})
 
 
@@ -43,10 +43,10 @@ def test_init_builds_a_valid_commons(made: Path):
     assert commons.check(made) == []
     market = json.loads((made / ".claude-plugin/marketplace.json").read_text())
     assert market["name"] == "agent-commons" and market["owner"] == {"name": "Matias"}
-    assert market["plugins"] == [{"name": "core", "source": "./plugins/core", "description": "Skills and MCP servers every agent gets."}]
-    claude = json.loads((made / "plugins/core/.claude-plugin/plugin.json").read_text())
-    assert claude == {"name": "core", "version": "0.1.0", "description": "Skills and MCP servers every agent gets."}
-    assert json.loads((made / "plugins/core/.mcp.json").read_text()) == {"mcpServers": {}}
+    assert market["plugins"] == [{"name": "hello", "source": "./plugins/hello", "description": "An example plugin: say hello."}]
+    claude = json.loads((made / "plugins/hello/.claude-plugin/plugin.json").read_text())
+    assert claude == {"name": "hello", "version": "0.1.0", "description": "An example plugin: say hello."}
+    assert json.loads((made / "plugins/hello/.mcp.json").read_text()) == {"mcpServers": {}}
 
 
 def test_claude_mcp_translation(made: Path):
@@ -60,8 +60,8 @@ def test_claude_mcp_translation(made: Path):
         },
     )
     changed, problems = commons.build(made)
-    assert problems == [] and changed == ["plugins/core/.mcp.json"]
-    servers = json.loads((made / "plugins/core/.mcp.json").read_text())["mcpServers"]
+    assert problems == [] and changed == ["plugins/hello/.mcp.json"]
+    servers = json.loads((made / "plugins/hello/.mcp.json").read_text())["mcpServers"]
     root_env = {"PLUGIN_ROOT": "${CLAUDE_PLUGIN_ROOT}", "PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}"}
     assert servers["local"] == {
         "type": "stdio",
@@ -77,9 +77,9 @@ def test_claude_mcp_translation(made: Path):
 
 
 def test_check_finds_stale_generated_files(made: Path):
-    manifest = json.loads((made / "plugins/core/plugin.json").read_text())
-    write_json(made / "plugins/core/plugin.json", {**manifest, "version": "0.2.0"})
-    assert "plugins/core/.claude-plugin/plugin.json: out of date" in messages(commons.check(made))
+    manifest = json.loads((made / "plugins/hello/plugin.json").read_text())
+    write_json(made / "plugins/hello/plugin.json", {**manifest, "version": "0.2.0"})
+    assert "plugins/hello/.claude-plugin/plugin.json: out of date" in messages(commons.check(made))
     commons.build(made)
     assert commons.check(made) == []
 
@@ -133,10 +133,10 @@ def test_manifest_and_skill_rules(made: Path):
         made / "plugins/other/plugin.json",
         {"$schema": "https://example.com/x", "name": "wrong", "colour": "red", "author": {"handle": "x"}},
     )
-    skill = made / "plugins/core/skills/mismatch/SKILL.md"
+    skill = made / "plugins/hello/skills/mismatch/SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: something-else\n---\nDo it.\n")
-    (made / "plugins/core/skills/empty").mkdir()
+    (made / "plugins/hello/skills/empty").mkdir()
     text = messages(commons.check(made))
     assert "plugins/Bad_Name/plugin.json: name must be" in text
     assert "plugins/other/plugin.json: $schema must be" in text
@@ -151,10 +151,10 @@ def test_manifest_and_skill_rules(made: Path):
 
 def test_build_writes_nothing_when_the_commons_is_broken(made: Path):
     add_mcp(made, {"s": {"type": "stdio", "command": "npx", "args": ["some-mcp"]}})
-    before = (made / "plugins/core/.mcp.json").read_text()
+    before = (made / "plugins/hello/.mcp.json").read_text()
     changed, problems = commons.build(made)
     assert changed == [] and problems
-    assert (made / "plugins/core/.mcp.json").read_text() == before
+    assert (made / "plugins/hello/.mcp.json").read_text() == before
 
 
 def test_cli_commands(tmp_path: Path):
@@ -167,7 +167,7 @@ def test_cli_commands(tmp_path: Path):
     failed = runner.invoke(app, ["commons", "check", "-p", str(target)])
     assert failed.exit_code == 1 and "out of date" in failed.output
     built = runner.invoke(app, ["commons", "build", "-p", str(target)])
-    assert built.exit_code == 0 and "plugins/core/.mcp.json" in built.output
+    assert built.exit_code == 0 and "plugins/hello/.mcp.json" in built.output
     assert runner.invoke(app, ["commons", "check", "-p", str(target)]).exit_code == 0
 
 
@@ -199,23 +199,23 @@ async def test_resolve_and_fetch_follow_the_tag(made: Path, remote: Path, tmp_pa
     assert await commons.resolve(str(remote), "stable") == first
     assert await commons.resolve(str(remote), first) == first
     root = await commons.fetch(str(remote), first, tmp_path / "cache")
-    assert (root / "plugins/core/skills/hello/SKILL.md").is_file()
-    assert commons.plugin_paths(root, ["core"]) == [root / "plugins/core"]
+    assert (root / "plugins/hello/skills/hello/SKILL.md").is_file()
+    assert commons.plugin_paths(root, ["hello"]) == [root / "plugins/hello"]
 
-    skill = made / "plugins/core/skills/review/SKILL.md"
+    skill = made / "plugins/hello/skills/review/SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: review\ndescription: Review a change.\n---\nReview it.\n")
     second = publish(made, remote)
     assert second != first
     assert await commons.resolve(str(remote), "stable") == second  # following the tag picks up the release
     newer = await commons.fetch(str(remote), second, tmp_path / "cache")
-    assert (newer / "plugins/core/skills/review/SKILL.md").is_file()
-    assert (root / "plugins/core/skills/hello/SKILL.md").is_file() and not (root / "plugins/core/skills/review").exists()
+    assert (newer / "plugins/hello/skills/review/SKILL.md").is_file()
+    assert (root / "plugins/hello/skills/hello/SKILL.md").is_file() and not (root / "plugins/hello/skills/review").exists()
 
     with pytest.raises(commons.CommonsError, match="no tag or branch named 'nope'"):
         await commons.resolve(str(remote), "nope")
     with pytest.raises(commons.CommonsError, match="no built plugin named web"):
-        commons.plugin_paths(newer, ["core", "web"])
+        commons.plugin_paths(newer, ["hello", "web"])
 
 
 def configure_commons(department: Path, remote: Path, plugins: list[str], agent_plugins: dict[str, list[str]] | None = None) -> None:
@@ -233,7 +233,7 @@ async def test_agents_get_the_commons_plugins(department: Path, made: Path, remo
     add_mcp(made, {"fetch": {"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch==2025.4.7"]}}, plugin="web")
     assert commons.build(made)[1] == []
     publish(made, remote)
-    configure_commons(department, remote, ["core"], {"worker": ["web"]})
+    configure_commons(department, remote, ["hello"], {"worker": ["web"]})
     seen: dict[str, list[str]] = {}
 
     async def manager(request, call):
@@ -264,12 +264,12 @@ async def test_agents_get_the_commons_plugins(department: Path, made: Path, remo
         stop.set()
         await asyncio.gather(*tasks, return_exceptions=True)
     assert is_final(env), env
-    assert seen == {"manager": ["core"], "worker": ["core", "web"]}
+    assert seen == {"manager": ["hello"], "worker": ["hello", "web"]}
 
 
 async def test_a_missing_plugin_fails_the_task_with_a_clear_reason(department: Path, made: Path, remote: Path):
     publish(made, remote)
-    configure_commons(department, remote, ["core"], {"worker": ["browser"]})
+    configure_commons(department, remote, ["hello"], {"worker": ["browser"]})
 
     async def manager(request, call):
         if "A person sent a new request" in request.prompt:
@@ -300,10 +300,10 @@ async def test_a_missing_plugin_fails_the_task_with_a_clear_reason(department: P
 def test_validate_checks_the_commons(department: Path, made: Path, remote: Path):
     publish(made, remote)
     runner = CliRunner()
-    configure_commons(department, remote, ["core"])
+    configure_commons(department, remote, ["hello"])
     ok = runner.invoke(app, ["validate", "-p", str(department)])
     assert ok.exit_code == 0 and "commons stable at" in ok.output, ok.output
-    configure_commons(department, remote, ["core"], {"worker": ["browser"]})
+    configure_commons(department, remote, ["hello"], {"worker": ["browser"]})
     bad = runner.invoke(app, ["validate", "-p", str(department)])
     assert bad.exit_code == 1 and "agents/worker/soul.md plugins: the commons has no built plugin named browser" in bad.output
 
@@ -318,5 +318,5 @@ def test_plugins_without_a_commons_are_an_error(department: Path):
 def test_claude_grants_name_skills_and_mcp_servers(made: Path):
     add_mcp(made, {"page-reader": {"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch==2026.11.4"]}})
     commons.build(made)
-    # Names as Claude Code reports them: skill "core:hello", tool "mcp__plugin_core_page-reader__fetch".
-    assert commons.claude_grants(made / "plugins/core") == (["core:hello"], ["mcp__plugin_core_page-reader"])
+    # Names as Claude Code reports them: skill "hello:hello", tool "mcp__plugin_hello_page-reader__fetch".
+    assert commons.claude_grants(made / "plugins/hello") == (["hello:hello"], ["mcp__plugin_hello_page-reader"])

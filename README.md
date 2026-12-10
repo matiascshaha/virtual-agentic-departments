@@ -130,6 +130,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium
 USER agent
 ```
 
+## Deploy to Kubernetes (generate)
+
+`vd generate` writes one Helm chart for the whole department to `deploy/chart` (R16). It
+validates first. Kubernetes is the only target; for local runs use kind or minikube.
+
+```sh
+uv run vd generate --registry ghcr.io/you     # Chart.yaml, templates/ and values.yaml
+kubectl create secret generic my-dept-secrets \
+  --from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=...
+helm upgrade --install my-dept deploy/chart
+```
+
+The chart has:
+- a Deployment per agent, running its image as that one role
+- a KEDA `ScaledObject` for each role whose `maxReplicas` is above `minReplicas`, scaling on
+  its NATS queue (install KEDA once per cluster)
+- NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own)
+- a setup job that creates the streams and role queues (`vd setup`) on every install and upgrade
+
+`values.yaml` holds the deployment settings: the registry, the image version and the copies
+and resources per role. Managers default to one always-on copy; other roles to 0 to 3
+copies. Edit it freely: running `vd generate` again keeps your values and refreshes only the
+agents, their queues and the image version. `vd build` and `vd push` read the registry from
+it too. Channel adapters (Slack) are not in the chart yet.
+
 ## How a request flows
 
 1. `vd ask` puts the request on the entry manager's queue. A manager copy takes it by
@@ -161,7 +186,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `runner`, `manager`, `tools` | Worker and manager runners, and the agents' built-in tools |
 | `workspace`, `plan`, `sessions` | Git workspaces, plan files and criteria, session storage |
 | `cli`, `adapters/cli`, `status` | The `vd` command, the terminal channel and the status view |
-| `images` | The base image, one image per agent, build and push |
+| `images`, `chart` | The base image, one image per agent, build and push; the Helm chart |
 | `commons` | The commons: the Agent Plugins format, checks, Claude Code's files, fetching |
 
 ## Tests

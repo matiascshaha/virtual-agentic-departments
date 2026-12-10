@@ -1,0 +1,115 @@
+"""vd generate (R16, R18, R20) and vd setup.
+
+Helm itself is not needed: these check the chart's files and values. VD_HELM=1 also runs
+`helm lint` and `helm template` when helm is installed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import subprocess
+
+import nats
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from vdept import chart
+from vdept.cli import app
+from vdept.validate import validate
+
+
+def generate(department, *args: str):
+    result = CliRunner().invoke(app, ["generate", "-p", str(department), "--version", "v1", *args])
+    assert result.exit_code == 0, result.output
+    out = department / "deploy" / "chart"
+    return out, yaml.safe_load((out / "values.yaml").read_text()), result.output
+
+
+def test_generate_writes_one_chart_for_the_department(department):
+    out, values, output = generate(department, "--registry", "ghcr.io/me")
+    assert {p.name for p in (out / "templates").iterdir()} == {"_helpers.tpl", "agents.yaml", "nats.yaml", "setup-job.yaml"}
+    meta = yaml.safe_load((out / "Chart.yaml").read_text())
+    assert (meta["name"], meta["appVersion"]) == ("demo", "v1")
+    assert values["image"] == {"registry": "ghcr.io/me", "version": "v1", "pullPolicy": "IfNotPresent", "pullSecrets": []}
+    assert values["project"] == "demo"
+    assert values["nats"]["enabled"] is True
+    assert "helm upgrade --install demo" in output
+    assert "slack" in output  # the template's channel is not deployed yet, and generate says so
+
+
+def test_managers_stay_on_and_workers_scale_from_zero(department):
+    _, values, _ = generate(department)
+    manager, worker = values["agents"]["manager"], values["agents"]["worker"]
+    assert (manager["kind"], manager["minReplicas"], manager["maxReplicas"]) == ("manager", 1, 1)
+    assert (worker["kind"], worker["minReplicas"], worker["maxReplicas"]) == ("worker", 0, 3)
+    assert worker["queues"] == [{"stream": "VD_DEMO_WORK", "consumer": "role-worker"}]
+    assert [q["consumer"] for q in manager["queues"]] == ["requests-manager", "role-manager"]
+    assert worker["cooldownSeconds"] == worker["terminationGracePeriodSeconds"] == 30 * 60
+
+
+def test_regenerating_keeps_user_values_and_follows_the_department(department):
+    out, values, _ = generate(department, "--registry", "ghcr.io/me")
+    values["agents"]["worker"]["maxReplicas"] = 10
+    values["agents"]["worker"]["resources"] = {"limits": {"memory": "2Gi"}}
+    values["nats"] = {**values["nats"], "enabled": False, "url": "nats://bus:4222"}
+    values["agents"]["gone"] = {"kind": "worker"}
+    (out / "values.yaml").write_text(yaml.safe_dump(values))
+
+    _, again, _ = generate(department, "--version", "v2")
+    assert again["image"]["version"] == "v2"
+    assert again["image"]["registry"] == "ghcr.io/me"
+    assert again["agents"]["worker"]["maxReplicas"] == 10
+    assert again["agents"]["worker"]["resources"] == {"limits": {"memory": "2Gi"}}
+    assert again["nats"]["url"] == "nats://bus:4222" and again["nats"]["enabled"] is False
+    assert set(again["agents"]) == {"manager", "worker"}
+
+
+def test_build_and_push_read_the_registry_from_values(department, monkeypatch):
+    monkeypatch.delenv("VD_REGISTRY", raising=False)
+    generate(department, "--registry", "ghcr.io/me")
+    assert chart.registry_from_values(department) == "ghcr.io/me"
+
+
+def test_generate_stops_on_validation_errors(department):
+    (department / "agents" / "worker" / "soul.md").unlink()
+    result = CliRunner().invoke(app, ["generate", "-p", str(department), "--version", "v1"])
+    assert result.exit_code == 1
+    assert not (department / "deploy").exists()
+
+
+def test_queues_match_what_runners_pull(department):
+    dept, _ = validate(department)
+    names = chart.Names("demo")
+    worker = chart.queues(names, "worker", False)
+    assert [(q.subject, q.consumer) for q in worker] == [(names.tasks("worker"), names.role_consumer("worker"))]
+    assert dept.agents["manager"].is_manager
+
+
+def test_setup_creates_the_role_queues(department, nats_url):
+    result = CliRunner().invoke(app, ["setup", "-p", str(department), "--nats", nats_url])
+    assert result.exit_code == 0, result.output
+
+    async def names() -> set[str]:
+        nc = await nats.connect(nats_url)
+        found = {c.name for c in await nc.jsm().consumers_info("VD_DEMO_WORK")}
+        await nc.close()
+        return found
+
+    consumers = asyncio.run(names())
+    assert consumers == {"requests-manager", "role-manager", "role-worker"}
+    again = CliRunner().invoke(app, ["setup", "-p", str(department), "--nats", nats_url])
+    assert again.exit_code == 0, again.output
+
+
+@pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
+def test_helm_renders_the_chart(department):
+    out, _, _ = generate(department, "--registry", "ghcr.io/me")
+    subprocess.run(["helm", "lint", str(out)], check=True)
+    rendered = subprocess.run(["helm", "template", "demo", str(out)], check=True, capture_output=True, text=True).stdout
+    docs = [d for d in yaml.safe_load_all(rendered) if d]
+    kinds = sorted((d["kind"], d["metadata"]["name"]) for d in docs)
+    assert ("ScaledObject", "demo-worker") in kinds and ("ScaledObject", "demo-manager") not in kinds
+    assert ("Deployment", "demo-manager") in kinds and ("StatefulSet", "demo-nats") in kinds

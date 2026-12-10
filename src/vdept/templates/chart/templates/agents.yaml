@@ -1,0 +1,77 @@
+{{- range $name, $a := .Values.agents }}
+{{- $scaled := and $.Values.keda.enabled (gt (int $a.maxReplicas) (int $a.minReplicas)) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $.Values.project }}-{{ $name }}
+  labels:
+    {{- include "vd.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $.Values.project }}-{{ $name }}
+    vdept/agent: {{ $name }}
+    vdept/kind: {{ $a.kind }}
+spec:
+  {{- if not $scaled }}
+  replicas: {{ $a.minReplicas }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $.Values.project }}-{{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "vd.labels" $ | nindent 8 }}
+        app.kubernetes.io/name: {{ $.Values.project }}-{{ $name }}
+        vdept/agent: {{ $name }}
+        vdept/kind: {{ $a.kind }}
+    spec:
+      # A copy that is asked to stop gets this long to finish its task; an unfinished task is retried.
+      terminationGracePeriodSeconds: {{ $a.terminationGracePeriodSeconds }}
+      {{- with $.Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      containers:
+        - name: agent
+          image: {{ include "vd.image" (list $ $name) | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          env:
+            {{- include "vd.env" $ | nindent 12 }}
+          envFrom:
+            - secretRef:
+                name: {{ $.Values.secrets.name }}
+                optional: true
+          {{- with $a.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- if $scaled }}
+---
+# Copies of {{ $name }} follow the tasks waiting in its queue (R18, R20). Needs KEDA in the cluster.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $.Values.project }}-{{ $name }}
+  labels:
+    {{- include "vd.labels" $ | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: {{ $.Values.project }}-{{ $name }}
+  minReplicaCount: {{ $a.minReplicas }}
+  maxReplicaCount: {{ $a.maxReplicas }}
+  pollingInterval: {{ $.Values.keda.pollingInterval }}
+  cooldownPeriod: {{ $a.cooldownSeconds }}
+  triggers:
+    {{- range $a.queues }}
+    - type: nats-jetstream
+      metadata:
+        natsServerMonitoringEndpoint: {{ include "vd.natsMonitoring" $ | quote }}
+        account: {{ $.Values.nats.account | quote }}
+        stream: {{ .stream | quote }}
+        consumer: {{ .consumer | quote }}
+        lagThreshold: {{ $.Values.keda.lagThreshold | quote }}
+    {{- end }}
+{{- end }}
+{{- end }}

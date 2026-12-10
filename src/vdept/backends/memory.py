@@ -75,6 +75,9 @@ class MemoryBus:
     async def setup(self) -> None:
         return None
 
+    async def ensure_consumer(self, subject: str, durable: str) -> None:
+        return None  # in memory, a queue exists from its first pull
+
     async def _wake(self) -> None:
         async with self._cond:
             self._cond.notify_all()

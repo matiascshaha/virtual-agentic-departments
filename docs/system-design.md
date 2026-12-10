@@ -24,7 +24,7 @@ The library is written in Python, runs agents with the Claude Agent SDK and uses
 | Agent harness | Claude Agent SDK (claude-agent-sdk) | Built-in file, shell and git tools, MCP and skills; built-in agent tools run as in-process tools |
 | Default model | claude-opus-5-5 | Set per agent (R4); claude-sonnet-5-5 and claude-haiku-5-5 are cheaper options |
 | Git | git CLI in the runner; gh CLI for PRs | Agents already know these tools |
-| Helm chart output | Jinja2 templates, Helm 3, KEDA NATS JetStream scaler | Scales each role on its queue depth (R18) |
+| Helm chart output | Fixed Helm 3 templates shipped with the library, plus a values.yaml generated per department; KEDA NATS JetStream scaler | Scales each role on its queue depth (R18). No Jinja2: the templates range over the generated values, so nothing is rendered twice |
 | Slack adapter | Slack Bolt, Socket Mode | No public URL needed, works on kind |
 | Local development | `vd dev-server` (NATS from the nats-server-bin package, no Docker needed), or NATS in Docker | Phase 1 runs without Kubernetes |
 
@@ -369,6 +369,7 @@ copies:
 | `generate` | Renders one Helm chart for the whole department into files. This is the canonical step: people can inspect the chart or apply it their own way, for example with Argo CD. |
 | `deploy` | Applies the chart to the cluster with Helm. It's a convenience only. |
 | `ship` | Runs `build`, `push` and `deploy` together. |
+| `setup` | Creates every stream, bucket and role queue on the bus. The chart runs it as a job on every install and upgrade, so KEDA can watch a role's queue before its first copy starts. |
 | `status` | Shows what is running, from the events topic: started, done, blocked, failed and cost (see Observability). |
 
 The steps are separate because CI pipelines usually build and push on every merge, but deploy on approval. build (images) and generate (deploy files) stay separate commands. The user sets only two things: the registry and the cluster.

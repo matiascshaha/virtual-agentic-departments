@@ -1,6 +1,6 @@
 # Virtual Department: Architecture Diagrams (provisional)
 
-> A copy of the [Claude Doc](https://claude.ai/artifact/KzX6QVKGE3cAhGD1yRiT6U), which is the source of truth: edit there, and this file is refreshed from it. The drawings are redrawn here in Mermaid, which GitHub renders. See also [Requirements](requirements.md), [System design](system-design.md) and [Architecture diagrams](architecture-diagrams.md).
+> This file is the source of truth: change the docs here, through pull requests. The diagrams are Mermaid, which GitHub renders. The [Claude Doc](https://claude.ai/artifact/KzX6QVKGE3cAhGD1yRiT6U) it started from is no longer updated. See also [Requirements](requirements.md), [System design](system-design.md) and [Architecture diagrams](architecture-diagrams.md).
 
 Dec 5, 2026 · @Matias Perichon
 

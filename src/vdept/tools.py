@@ -16,7 +16,7 @@ from .naming import JobKey, token
 from .plan import Criterion, branch_name, parse_criteria, plan_path
 from .routing import HUMAN, can_message
 from .runtime import Outcome, Turn
-from .workspace import Git, run
+from .workspace import Git, run, sync_team_branch
 
 OUTPUT_TAIL = 3000
 
@@ -320,12 +320,14 @@ def _update_plan(turn: Turn) -> ToolSpec:
     )
 
 
-async def _prepare_repo(git: Git, branch: str) -> str | None:
-    await git("fetch", "-q", "origin", check=False)
-    if await git.remote_branch_exists(branch):
-        await git("checkout", "-q", "-B", branch, f"origin/{branch}")
-        return None
-    return f"team branch {branch} does not exist on the remote yet"
+async def _prepare_repo(git: Git, branch: str, base: str, agent: str) -> str | None:
+    """Push the agent's own work on the branch, then check out the branch as everyone pushed it."""
+    note = await sync_team_branch(git, branch, base, f"{agent}: work before checking the criteria")
+    if note:
+        return note
+    if not await git.remote_branch_exists(branch):
+        return f"team branch {branch} does not exist on the remote yet: nobody has pushed work to it"
+    return None
 
 
 async def check_criteria(turn: Turn) -> tuple[bool, str]:
@@ -353,7 +355,8 @@ async def _check_one(turn: Turn, c: Criterion, branch: str, prepared: dict[str, 
     if git is None:
         return False, f"repo {repo_name!r} is not in this workspace"
     if repo_name not in prepared:
-        prepared[repo_name] = await _prepare_repo(git, branch)
+        base = (turn.record.base_branch if turn.record else None) or turn.rt.project.repo(repo_name).branch
+        prepared[repo_name] = await _prepare_repo(git, branch, base, turn.agent.name)
     if prepared[repo_name]:
         return False, prepared[repo_name]
     result = await run(c.command or "true", git.path, timeout=1800)
@@ -391,7 +394,7 @@ def _merge(turn: Turn) -> ToolSpec:
         merged = await git("merge", "--no-ff", "-m", f"Merge {branch} ({turn.address})", f"origin/{branch}", check=False)
         if not merged.ok:
             await git("merge", "--abort", check=False)
-            raise ToolError(f"{branch} does not merge cleanly into {base}; ask its developer to rebase:\n{_tail(merged.output)}")
+            raise ToolError(f"{branch} does not merge cleanly into {base}; rebase it onto the base first, or ask whoever changed it to:\n{_tail(merged.output)}")
         pushed = await git("push", "-q", "origin", base, check=False)
         if pushed.ok:
             return f"Merged {branch} into {base} and pushed."

@@ -18,24 +18,25 @@ repos: []
 #   ref: stable          # a tag to follow, or an exact commit to pin
 #   plugins: [core]      # every agent gets these; an agent's soul.md can add more
 
+# Agents are split by what they need, not by job title: know-how such as code review,
+# testing or system design comes from skills (the commons). Add another agent only when
+# it needs something a worker does not have: other tools in its image (a browser, say),
+# other access, or another model.
 agents:
   - manager
-  - system-architect
-  - developer
-  - qa
-  - reviewer
+  - worker
 
 # Where a finished result goes next (R21). With no matching rule it goes back to the
-# job that assigned the task.
-routes:
-  - from: system-architect
-    on: done
-    to: manager
+# job that assigned the task, which is usually what you want.
+routes: []
+#  - from: worker
+#    on: done
+#    to: manager
 
 # Optional limits on who may message whom (R24). Leave out and anyone can message anyone.
 # relationships:
-#   - agent: developer
-#     can_message: [manager, system-architect, qa, reviewer]
+#   - agent: worker
+#     can_message: [manager]
 
 limits:
   max_depth: 3      # levels of managers

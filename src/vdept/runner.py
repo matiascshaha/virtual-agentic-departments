@@ -23,7 +23,7 @@ from .naming import JobKey, token
 from .routing import resolve_route
 from .runtime import Outcome, Runtime, Turn, log, system_prompt
 from .tools import worker_tools
-from .workspace import Git, GitError, clone, git_env
+from .workspace import Git, GitError, clone, git_env, push_work
 
 FINAL_ERRORS = ("budget",)  # errors a retry would only repeat
 
@@ -162,16 +162,10 @@ class WorkerRunner:
     async def push_leftovers(self, repos: dict[str, Git], env: Envelope, job: JobKey) -> str:
         notes = []
         for name, git in repos.items():
-            await git.commit_all(f"{job.agent}: {env.task_id} (work left uncommitted at the end of the task)")
-            # Compare with the team branch if it exists, else with the base: a repo the worker
-            # did not change gets no team branch.
             base = env.payload.get("base_branch") or self.rt.project.repo(name).branch
-            upstream = env.branch if await git.remote_branch_exists(env.branch) else base
-            ahead = await git("rev-list", "--count", f"origin/{upstream}..HEAD", check=False)
-            if not ahead.ok or ahead.output.strip() not in ("", "0"):
-                pushed = await git.push(env.branch)
-                if not pushed.ok:
-                    notes.append(f"Could not push {name} to {env.branch}: {pushed.output.strip()[-500:]}")
+            note = await push_work(git, env.branch, base, f"{job.agent}: {env.task_id} (work left uncommitted at the end of the task)")
+            if note:
+                notes.append(f"{name}: {note}")
         return "\n".join(notes)
 
     def prompt(self, env: Envelope, job: JobKey, repos: dict[str, Git]) -> str:

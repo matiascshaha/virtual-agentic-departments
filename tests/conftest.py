@@ -63,6 +63,17 @@ def department(tmp_path: Path) -> Path:
     return root
 
 
+def add_agent(root: Path, name: str, purpose: str = "A second kind of worker, for tests.") -> None:
+    """Add a worker agent folder and list it in project.yaml."""
+    folder = root / "agents" / name
+    folder.mkdir(parents=True)
+    (folder / "soul.md").write_text(f"---\nname: {name}\npurpose: {purpose}\naccepts: A task.\n---\n\nYou do tasks.\n")
+    (folder / "agents.md").write_text("Do the task.\n")
+    project = yaml.safe_load((root / "project.yaml").read_text())
+    project["agents"].append(name)
+    (root / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
+
+
 @pytest.fixture
 def remotes(department: Path) -> Path:
     return department.parent / "remotes"

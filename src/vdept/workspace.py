@@ -112,6 +112,35 @@ class Git:
         return await self("push", "-q", "-u", "origin", branch, check=False)
 
 
+async def push_work(git: Git, branch: str, base: str, message: str) -> str | None:
+    """Commit anything left on the team branch and push it if the remote lacks it.
+
+    Returns a note when the push failed. A repo the agent did not change gets no team branch,
+    and a repo that is not on the team branch (after a merge, say) is left alone.
+    """
+    current = await git("rev-parse", "--abbrev-ref", "HEAD", check=False)
+    if current.output.strip() != branch:
+        return None
+    await git.commit_all(message)
+    upstream = branch if await git.remote_branch_exists(branch) else base
+    ahead = await git("rev-list", "--count", f"origin/{upstream}..HEAD", check=False)
+    if ahead.ok and ahead.output.strip() in ("", "0"):
+        return None
+    pushed = await git.push(branch)
+    return None if pushed.ok else f"could not push to {branch}: {pushed.output.strip()[-500:]}"
+
+
+async def sync_team_branch(git: Git, branch: str, base: str, message: str) -> str | None:
+    """Push our own work, then put the repo on the team branch as the remote has it, with
+    everyone's pushes. Returns a note, and leaves the repo as it is, when our push failed."""
+    note = await push_work(git, branch, base, message)
+    if note:
+        return note
+    await git("fetch", "-q", "origin", check=False)
+    await git.checkout_team_branch(branch, base)
+    return None
+
+
 async def clone(repo: Repo, dest: Path, agent: str) -> Git:
     if dest.exists():
         shutil.rmtree(dest)

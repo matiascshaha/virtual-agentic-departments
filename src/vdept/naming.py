@@ -25,7 +25,7 @@ class JobKey:
 
     request_id: str
     scope: str
-    agent: str  # role, or role plus a worker label such as developer.checkout
+    agent: str  # role, or role plus a worker label such as worker.checkout
 
     def __str__(self) -> str:
         return f"{self.request_id}/{self.scope}/{self.agent}"

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import yaml
+from conftest import add_agent
 
 from vdept.config import load_project
 from vdept.plan import parse_criteria
@@ -24,17 +25,17 @@ def errors(root: Path) -> str:
 def test_template_department_is_valid(department):
     dept, issues = validate(department)
     assert issues == []
-    assert set(dept.agents) == {"manager", "system-architect", "developer", "qa", "reviewer"}
+    assert set(dept.agents) == {"manager", "worker"}
     assert dept.agents["manager"].is_manager
-    assert dept.agents["manager"].header.skills == ["first-principles"]
+    assert dept.agents["manager"].header.skills == []  # know-how comes from commons skills
 
 
 def test_yaml_on_key_is_read_as_on(department):
     (department / "project.yaml").write_text(
-        (department / "project.yaml").read_text().replace("routes: []", "routes:\n- from: developer\n  on: done\n  to: qa")
+        (department / "project.yaml").read_text().replace("routes: []", "routes:\n- from: worker\n  on: done\n  to: manager")
     )
     project = load_project(department)
-    assert project.routes[0].on == "done" and project.routes[0].to == "qa"
+    assert project.routes[0].on == "done" and project.routes[0].to == "manager"
 
 
 def test_missing_manager_stops_validation(department):
@@ -46,10 +47,10 @@ def test_missing_manager_stops_validation(department):
 def test_references_must_exist(department):
     edit_project(
         department,
-        routes=[{"from": "developer", "on": "done", "to": "nobody"}],
-        relationships=[{"agent": "developer", "can_message": ["ghost"]}],
+        routes=[{"from": "worker", "on": "done", "to": "nobody"}],
+        relationships=[{"agent": "worker", "can_message": ["ghost"]}],
         shared_library="missing",
-        channels=[{"adapter": "slack", "target": "developer"}],
+        channels=[{"adapter": "slack", "target": "worker"}],
     )
     text = errors(department)
     assert "to 'nobody' is not a listed agent" in text
@@ -59,17 +60,17 @@ def test_references_must_exist(department):
 
 
 def test_agent_name_must_match_folder_and_repos_exist(department):
-    soul = department / "agents" / "qa" / "soul.md"
-    soul.write_text(soul.read_text().replace("name: qa", "name: tester\nrepos: [frontend]"))
+    soul = department / "agents" / "worker" / "soul.md"
+    soul.write_text(soul.read_text().replace("name: worker", "name: tester\nrepos: [frontend]"))
     text = errors(department)
     assert "must match the folder name" in text
     assert "repo 'frontend' is not in project.yaml" in text
 
 
 def test_unlisted_folder_and_missing_folder(department):
-    edit_project(department, agents=["manager", "developer", "qa", "reviewer", "ghost"])
+    edit_project(department, agents=["manager", "ghost"])
     text = errors(department)
-    assert "agents/system-architect: folder exists but the agent is not listed" in text
+    assert "agents/worker: folder exists but the agent is not listed" in text
     assert "agent 'ghost' is listed but agents/ghost/ does not exist" in text
 
 
@@ -83,14 +84,15 @@ def test_routes_are_deterministic_first_match():
 
 
 def test_relationships_limit_only_listed_agents(department):
-    edit_project(department, relationships=[{"agent": "developer", "can_message": ["manager", "human"]}])
+    add_agent(department, "browser-worker")
+    edit_project(department, relationships=[{"agent": "worker", "can_message": ["manager", "human"]}])
     dept, _ = validate(department)
     reg = compile_registry(dept.project, dept.agents)
-    assert can_message(reg, "developer", "manager")
-    assert can_message(reg, "developer", "human")
-    assert not can_message(reg, "developer", "qa")
-    assert can_message(reg, "qa", "developer")  # no entry: unrestricted
-    assert not can_message(reg, "qa", "ghost")
+    assert can_message(reg, "worker", "manager")
+    assert can_message(reg, "worker", "human")
+    assert not can_message(reg, "worker", "browser-worker")
+    assert can_message(reg, "browser-worker", "worker")  # no entry: unrestricted
+    assert not can_message(reg, "browser-worker", "ghost")
 
 
 def test_parse_criteria():

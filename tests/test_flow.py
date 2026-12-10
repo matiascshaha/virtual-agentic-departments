@@ -74,13 +74,13 @@ PLAN = """# Plan
 
 | # | Step | Owner | Status |
 | --- | --- | --- | --- |
-| 1 | hello.txt | developer.hello | {dev} |
-| 2 | review | reviewer | {rev} |
+| 1 | hello.txt | worker.hello | {dev} |
+| 2 | review | worker.review | {rev} |
 
 ## Success criteria
 
 - [ ] run backend: test -f hello.txt
-- [{tick}] review: reviewer approves hello.txt
+- [{tick}] review: hello.txt is approved
 """
 
 
@@ -91,12 +91,14 @@ def manager_script(log: list[str]):
             log.append(await call("update_plan", markdown=PLAN.format(dev="assigned", rev="todo", tick=" ")))
             log.append(await call("check_criteria"))
             log.append(await call("finish", status="done", summary="too early"))  # refused: criteria unmet
-            log.append(await call("assign_task", role="developer", task="Add hello.txt", repos=["backend"], worker="hello"))
+            log.append(await call("assign_task", role="worker", task="Add hello.txt", repos=["backend"], worker="hello"))
             return "planned"
-        if "developer reports done" in p:
-            log.append(await call("assign_task", role="reviewer", task="Review hello.txt on the team branch", repos=["backend"]))
+        if "reports done" in p and "/worker.hello" in p:
+            log.append(
+                await call("assign_task", role="worker", task="Review hello.txt on the team branch", repos=["backend"], worker="review")
+            )
             return "sent to review"
-        if "reviewer reports done" in p:
+        if "reports done" in p and "/worker.review" in p:
             log.append(await call("update_plan", markdown=PLAN.format(dev="done", rev="done", tick="x")))
             log.append(await call("merge", repo="backend"))
             log.append(await call("finish", status="done", summary="hello.txt is on main"))
@@ -106,19 +108,19 @@ def manager_script(log: list[str]):
     return script
 
 
-async def developer(request, call):
-    (request.cwd / "repos" / "backend" / "hello.txt").write_text("hello\n")
+async def worker(request, call):
+    """One general worker: the task says whether to build or to review."""
+    hello = request.cwd / "repos" / "backend" / "hello.txt"
+    if "Review hello.txt" in request.prompt:
+        assert hello.exists(), "the reviewing worker sees the team branch"
+        return await call("finish_task", status="done", summary="approved")
+    hello.write_text("hello\n")
     return await call("finish_task", status="done", summary="added hello.txt")
-
-
-async def reviewer(request, call):
-    assert (request.cwd / "repos" / "backend" / "hello.txt").exists(), "reviewer sees the team branch"
-    return await call("finish_task", status="done", summary="approved")
 
 
 async def test_request_planned_built_reviewed_merged(department, remotes):
     log: list[str] = []
-    rt, harness = make_runtime(department, {"manager": manager_script(log), "developer": developer, "reviewer": reviewer})
+    rt, harness = make_runtime(department, {"manager": manager_script(log), "worker": worker})
     async with running(rt):
         req = await send_request(rt.backend.bus, rt.names, "manager", "Add a hello file")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
@@ -128,7 +130,7 @@ async def test_request_planned_built_reviewed_merged(department, remotes):
     assert is_final(final), [e.type for e in seen]
     assert final.payload["summary"] == "hello.txt is on main"
     assert log[1].startswith("Not all criteria are met"), log[1]
-    assert "[FAIL] run backend: test -f hello.txt" in log[1] and "[FAIL] reviewer approves hello.txt" in log[1], log[1]
+    assert "[FAIL] run backend: test -f hello.txt" in log[1] and "[FAIL] hello.txt is approved" in log[1], log[1]
     assert log[2].startswith("ERROR: You cannot finish as done"), log[2]
     assert "Merged" in log[-2], log[-2]
 
@@ -140,13 +142,13 @@ async def test_request_planned_built_reviewed_merged(department, remotes):
     assert plan is not None and "- [x] review" in plan
 
     agents = [a for a, _ in harness.calls]
-    assert agents == ["manager", "developer", "manager", "reviewer", "manager"]
+    assert agents == ["manager", "worker", "manager", "worker", "manager"]
     record = await rt.get_record(f"{req}/main/manager")
-    assert record.status == "closed" and record.reports == ["developer.hello", "reviewer"]
+    assert record.status == "closed" and record.reports == ["worker.hello", "worker.review"]
 
     evs = await events(rt)
     done = [(e.agent, e.type) for e in evs if e.type in ("done", "failed", "blocked")]
-    assert done == [("developer", "done"), ("reviewer", "done"), ("manager", "done")]
+    assert done == [("worker", "done"), ("worker", "done"), ("manager", "done")]
     assert sum(e.cost_usd for e in evs) > 0
 
 
@@ -159,20 +161,20 @@ async def test_failing_worker_is_retried_then_reported_blocked(department):
 
     async def manager(request, call):
         if "A person sent a new request" in request.prompt:
-            await call("assign_task", role="developer", task="anything", repos=["backend"])
+            await call("assign_task", role="worker", task="anything", repos=["backend"])
             return "assigned"
-        assert "developer reports blocked" in request.prompt
+        assert "worker reports blocked" in request.prompt
         assert "Failure details: tried 4 attempt(s)" in request.prompt
-        await call("finish", status="blocked", summary="developer keeps failing")
+        await call("finish", status="blocked", summary="the worker keeps failing")
         return "escalated"
 
-    rt, _ = make_runtime(department, {"manager": manager, "developer": flaky})
+    rt, _ = make_runtime(department, {"manager": manager, "worker": flaky})
     async with running(rt):
         req = await send_request(rt.backend.bus, rt.names, "manager", "x")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
-    assert seen[-1].type == "task.blocked" and seen[-1].payload["summary"] == "developer keeps failing"
+    assert seen[-1].type == "task.blocked" and seen[-1].payload["summary"] == "the worker keeps failing"
     assert len(attempts) == 4  # the first try and 3 retries (soul.md default)
-    assert any(e.type == "failed" and e.agent == "developer" for e in await events(rt))
+    assert any(e.type == "failed" and e.agent == "worker" for e in await events(rt))
 
 
 async def test_budget_errors_are_not_retried(department):
@@ -184,12 +186,12 @@ async def test_budget_errors_are_not_retried(department):
 
     async def manager(request, call):
         if "A person sent a new request" in request.prompt:
-            await call("assign_task", role="developer", task="anything")
+            await call("assign_task", role="worker", task="anything")
             return "assigned"
         await call("finish", status="blocked", summary=request.prompt.split("\n")[2])
         return "escalated"
 
-    rt, _ = make_runtime(department, {"manager": manager, "developer": broke})
+    rt, _ = make_runtime(department, {"manager": manager, "worker": broke})
     async with running(rt):
         req = await send_request(rt.backend.bus, rt.names, "manager", "x")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
@@ -229,31 +231,31 @@ async def test_manager_job_taken_over_after_its_copy_dies(department):
 
 async def test_relationships_limit_who_may_message_whom(department):
     project = yaml.safe_load((department / "project.yaml").read_text())
-    project["relationships"] = [{"agent": "developer", "can_message": ["manager"]}]
+    project["relationships"] = [{"agent": "worker", "can_message": ["manager"]}]
     (department / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
     replies = []
 
     async def dev(request, call):
-        replies.append(await call("send_message", to="qa", text="please test"))
+        replies.append(await call("send_message", to="worker", text="please test"))
         replies.append(await call("send_message", to="human", text="hi"))
         replies.append(await call("send_message", to=request.prompt.split("Your manager's job address: ")[1].rstrip(".\n"), text="fyi"))
         return await call("finish_task", status="done", summary="ok")
 
     async def manager(request, call):
         if "A person sent a new request" in request.prompt:
-            await call("assign_task", role="developer", task="x")
+            await call("assign_task", role="worker", task="x")
             return "assigned"
-        if "Message from developer" in request.prompt:
+        if "Message from worker" in request.prompt:
             return "noted"
         await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
         await call("finish", status="done", summary="ok")
         return "done"
 
-    rt, _ = make_runtime(department, {"manager": manager, "developer": dev})
+    rt, _ = make_runtime(department, {"manager": manager, "worker": dev})
     async with running(rt):
         req = await send_request(rt.backend.bus, rt.names, "manager", "x")
         await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
-    assert replies[0].startswith("ERROR: you may not message qa")
+    assert replies[0].startswith("ERROR: you may not message worker")
     assert replies[1].startswith("ERROR: you may not message people")
     assert replies[2].startswith("Sent to")
 
@@ -291,7 +293,7 @@ async def test_scope_delegation_respects_max_depth(department):
 def test_registry_written_read_only(department: Path):
     make_runtime(department, {})
     path = department / ".vdept" / "registry.json"
-    assert set(json.loads(path.read_text())["agents"]) == {"manager", "system-architect", "developer", "qa", "reviewer"}
+    assert set(json.loads(path.read_text())["agents"]) == {"manager", "worker"}
     assert path.stat().st_mode & 0o222 == 0
 
 
@@ -301,7 +303,7 @@ async def test_full_flow_over_nats(department, remotes, nats_url):
 
     backend = await nats_backend(nats_url, Names("demo"))
     log: list[str] = []
-    rt, harness = make_runtime(department, {"manager": manager_script(log), "developer": developer, "reviewer": reviewer}, backend=backend)
+    rt, harness = make_runtime(department, {"manager": manager_script(log), "worker": worker}, backend=backend)
     try:
         async with running(rt):
             req = await send_request(rt.backend.bus, rt.names, "manager", "Add a hello file")
@@ -309,6 +311,65 @@ async def test_full_flow_over_nats(department, remotes, nats_url):
             await wait_closed(rt, f"{req}/main/manager")
         assert is_final(seen[-1]), [e.type for e in seen]
         assert read_remote_file(remotes / "backend.git", "main", "hello.txt") == "hello\n"
-        assert [a for a, _ in harness.calls] == ["manager", "developer", "manager", "reviewer", "manager"]
+        assert [a for a, _ in harness.calls] == ["manager", "worker", "manager", "worker", "manager"]
     finally:
         await backend.close()
+
+
+async def test_manager_does_small_work_itself(department, remotes):
+    """Delegation is optional: a manager can change the code on the team branch, check and merge it."""
+    log: list[str] = []
+
+    async def manager(request, call):
+        assert "Repos, checked out on the team branch" in request.prompt
+        log.append(await call("update_plan", markdown="## Success criteria\n\n- [ ] run backend: grep -q fixed NOTES.md\n"))
+        (request.cwd / "repos" / "backend" / "NOTES.md").write_text("fixed\n")  # left uncommitted on purpose
+        log.append(await call("check_criteria"))
+        log.append(await call("merge", repo="backend"))
+        log.append(await call("finish", status="done", summary="fixed it myself"))
+        return "done"
+
+    async def worker(request, call):
+        raise AssertionError("no worker is needed for this")
+
+    rt, harness = make_runtime(department, {"manager": manager, "worker": worker})
+    async with running(rt):
+        req = await send_request(rt.backend.bus, rt.names, "manager", "Add a notes file")
+        seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
+        await wait_closed(rt, f"{req}/main/manager")
+    assert is_final(seen[-1]) and seen[-1].payload["summary"] == "fixed it myself", log
+    assert log[1].startswith("All criteria met."), log[1]
+    assert "Merged" in log[2], log[2]
+    assert read_remote_file(remotes / "backend.git", "main", "NOTES.md") == "fixed\n"
+    assert read_remote_file(remotes / "backend.git", f"{req}/main", "NOTES.md") == "fixed\n"
+    assert [a for a, _ in harness.calls] == ["manager"]
+
+
+async def test_manager_picks_up_workers_pushes_on_its_next_turn(department, remotes):
+    """The manager's repos follow the team branch, so a worker's push is there on the next turn."""
+    seen_on_branch = []
+
+    async def manager(request, call):
+        p = request.prompt
+        backend = request.cwd / "repos" / "backend"
+        if "A person sent a new request" in p:
+            await call("assign_task", role="worker", task="Write data.txt", repos=["backend"])
+            return "assigned"
+        seen_on_branch.append((backend / "data.txt").exists())
+        (backend / "data.txt").write_text((backend / "data.txt").read_text() + "edited by the manager\n")
+        await call("update_plan", markdown="## Success criteria\n\n- [ ] run backend: grep -q manager data.txt\n")
+        await call("merge", repo="backend")
+        await call("finish", status="done", summary="worker and manager both changed it")
+        return "done"
+
+    async def worker(request, call):
+        (request.cwd / "repos" / "backend" / "data.txt").write_text("from the worker\n")
+        return await call("finish_task", status="done", summary="wrote data.txt")
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker})
+    async with running(rt):
+        req = await send_request(rt.backend.bus, rt.names, "manager", "x")
+        seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
+    assert is_final(seen[-1]), seen[-1].payload
+    assert seen_on_branch == [True]
+    assert read_remote_file(remotes / "backend.git", "main", "data.txt") == "from the worker\nedited by the manager\n"

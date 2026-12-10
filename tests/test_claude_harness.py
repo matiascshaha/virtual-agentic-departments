@@ -28,13 +28,13 @@ async def test_tool_errors_reach_the_model_as_error_results():
 
 @pytest.mark.skipif(os.environ.get("VD_LIVE") != "1", reason="live model test: set VD_LIVE=1 (spends real money)")
 async def test_live_worker_task(department, remotes):
-    """One real developer task, cheaply capped: the manager is scripted, the developer is Claude."""
+    """One real worker task, cheaply capped: the manager is scripted, the worker is Claude."""
 
     async def manager(request, call):
         if "A person sent a new request" in request.prompt:
             await call(
                 "assign_task",
-                role="developer",
+                role="worker",
                 task="Create a file named hello.txt containing exactly the word hello, then finish the task.",
                 repos=["backend"],
             )
@@ -48,12 +48,12 @@ async def test_live_worker_task(department, remotes):
 
     class Mixed:
         async def run(self, request):
-            return await (harness if request.agent.name == "developer" else scripted).run(request)
+            return await (harness if request.agent.name == "worker" else scripted).run(request)
 
     rt.harness = Mixed()
-    rt.agents["developer"].header.max_budget_usd = 1.0
+    rt.agents["worker"].header.max_budget_usd = 1.0
     stop = asyncio.Event()
-    tasks = start(rt, stop, ["manager", "developer"])
+    tasks = start(rt, stop, ["manager", "worker"])
     try:
         req = await send_request(rt.backend.bus, rt.names, "manager", "hello file")
         async with asyncio.timeout(600):
@@ -63,6 +63,6 @@ async def test_live_worker_task(department, remotes):
     finally:
         stop.set()
         await asyncio.gather(*tasks, return_exceptions=True)
-    assert "developer reports done" in env.payload["summary"], env.payload["summary"]
+    assert "worker reports done" in env.payload["summary"], env.payload["summary"]
     assert (read_remote_file(remotes / "backend.git", f"{req}/main", "hello.txt") or "").strip() == "hello"
-    assert await rt.sessions.exists(JobKey(req, "main", "developer").session_id)  # the session was stored for resume
+    assert await rt.sessions.exists(JobKey(req, "main", "worker").session_id)  # the session was stored for resume

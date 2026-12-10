@@ -394,7 +394,9 @@ def _merge(turn: Turn) -> ToolSpec:
         merged = await git("merge", "--no-ff", "-m", f"Merge {branch} ({turn.address})", f"origin/{branch}", check=False)
         if not merged.ok:
             await git("merge", "--abort", check=False)
-            raise ToolError(f"{branch} does not merge cleanly into {base}; rebase it onto the base first, or ask whoever changed it to:\n{_tail(merged.output)}")
+            raise ToolError(
+                f"{branch} does not merge cleanly into {base}; rebase it onto the base first, or ask whoever changed it to:\n{_tail(merged.output)}"
+            )
         pushed = await git("push", "-q", "origin", base, check=False)
         if pushed.ok:
             return f"Merged {branch} into {base} and pushed."

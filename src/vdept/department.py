@@ -1,0 +1,43 @@
+"""Load a department and run its agents in one process (local runs, and each pod's entrypoint)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from .backends.base import Backend
+from .harness.base import Harness
+from .manager import ManagerRunner
+from .registry import compile_registry, write_registry
+from .runner import WorkerRunner
+from .runtime import Runtime
+from .validate import Issue, validate
+
+
+class InvalidDepartment(Exception):
+    def __init__(self, issues: list[Issue]):
+        self.issues = issues
+        super().__init__("\n".join(str(i) for i in issues))
+
+
+def load_runtime(root: Path, backend: Backend, harness: Harness, workdir: Path, **kwargs) -> Runtime:
+    """Validate the department (R26), compile its registry (R28) and build the runtime."""
+    dept, issues = validate(root)
+    if dept is None:
+        raise InvalidDepartment(issues)
+    registry = compile_registry(dept.project, dept.agents)
+    write_registry(root, registry)
+    return Runtime(
+        root=root, project=dept.project, agents=dept.agents, registry=registry, backend=backend, harness=harness, workdir=workdir, **kwargs
+    )
+
+
+def start(rt: Runtime, stop: asyncio.Event, roles: list[str] | None = None, copies: int = 1) -> list[asyncio.Task]:
+    """Start ``copies`` runners for each role (all roles by default)."""
+    tasks = []
+    for name in roles or list(rt.agents):
+        agent = rt.agents[name]
+        for _ in range(copies):
+            runner = ManagerRunner(rt, agent) if agent.is_manager else WorkerRunner(rt, agent)
+            tasks.append(asyncio.create_task(runner.run_forever(stop), name=f"{name}-runner"))
+    return tasks

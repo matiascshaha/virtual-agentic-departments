@@ -1,0 +1,41 @@
+# project.yaml: the team (R13). Deployment settings go in the Helm values.yaml.
+project: __PROJECT__
+
+repos: []
+#  - name: backend
+#    url: github.com/you/backend
+#  - name: shared                # the shared library (R37)
+#    url: github.com/you/shared
+#  - name: context               # plans, specs and designs (R14)
+#    url: github.com/you/context
+
+# shared_library: shared
+# context_repo: context
+
+agents:
+  - manager
+  - system-architect
+  - developer
+  - qa
+  - reviewer
+
+# Where a finished result goes next (R21). With no matching rule it goes back to the
+# job that assigned the task.
+routes:
+  - from: system-architect
+    on: done
+    to: manager
+
+# Optional limits on who may message whom (R24). Leave out and anyone can message anyone.
+# relationships:
+#   - agent: developer
+#     can_message: [manager, system-architect, qa, reviewer]
+
+limits:
+  max_depth: 3      # levels of managers
+  max_reports: 10   # direct reports per manager
+
+channels:
+  - adapter: slack
+    target: manager
+    credentials: slack-token   # a Kubernetes secret

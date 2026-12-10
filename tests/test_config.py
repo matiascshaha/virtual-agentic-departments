@@ -1,0 +1,117 @@
+from pathlib import Path
+
+import yaml
+
+from vdept.config import load_project
+from vdept.plan import parse_criteria
+from vdept.registry import compile_registry
+from vdept.routing import can_message, resolve_route
+from vdept.validate import validate
+
+
+def edit_project(root: Path, **changes) -> None:
+    data = yaml.safe_load((root / "project.yaml").read_text())
+    data.update(changes)
+    (root / "project.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
+
+
+def errors(root: Path) -> str:
+    dept, issues = validate(root)
+    assert dept is None
+    return "\n".join(str(i) for i in issues)
+
+
+def test_template_department_is_valid(department):
+    dept, issues = validate(department)
+    assert issues == []
+    assert set(dept.agents) == {"manager", "system-architect", "developer", "qa", "reviewer"}
+    assert dept.agents["manager"].is_manager
+    assert dept.agents["manager"].header.skills == ["first-principles"]
+
+
+def test_yaml_on_key_is_read_as_on(department):
+    (department / "project.yaml").write_text(
+        (department / "project.yaml").read_text().replace("routes: []", "routes:\n- from: developer\n  on: done\n  to: qa")
+    )
+    project = load_project(department)
+    assert project.routes[0].on == "done" and project.routes[0].to == "qa"
+
+
+def test_missing_manager_stops_validation(department):
+    soul = department / "agents" / "manager" / "soul.md"
+    soul.write_text(soul.read_text().replace("kind: manager\n", ""))
+    assert "no manager role" in errors(department)
+
+
+def test_references_must_exist(department):
+    edit_project(
+        department,
+        routes=[{"from": "developer", "on": "done", "to": "nobody"}],
+        relationships=[{"agent": "developer", "can_message": ["ghost"]}],
+        shared_library="missing",
+        channels=[{"adapter": "slack", "target": "developer"}],
+    )
+    text = errors(department)
+    assert "to 'nobody' is not a listed agent" in text
+    assert "can_message target 'ghost'" in text
+    assert "shared_library 'missing' is not one of the repos" in text
+    assert "must be a manager" in text
+
+
+def test_agent_name_must_match_folder_and_repos_exist(department):
+    soul = department / "agents" / "qa" / "soul.md"
+    soul.write_text(soul.read_text().replace("name: qa", "name: tester\nrepos: [frontend]"))
+    text = errors(department)
+    assert "must match the folder name" in text
+    assert "repo 'frontend' is not in project.yaml" in text
+
+
+def test_unlisted_folder_and_missing_folder(department):
+    edit_project(department, agents=["manager", "developer", "qa", "reviewer", "ghost"])
+    text = errors(department)
+    assert "agents/system-architect: folder exists but the agent is not listed" in text
+    assert "agent 'ghost' is listed but agents/ghost/ does not exist" in text
+
+
+def test_routes_are_deterministic_first_match():
+    from vdept.config import Route
+
+    routes = [Route(**{"from": "developer", "on": "done", "to": "qa"}), Route(**{"from": "developer", "on": "done", "to": "reviewer"})]
+    assert resolve_route(routes, "developer", "done") == "qa"
+    assert resolve_route(routes, "developer", "blocked") is None
+    assert resolve_route(routes, "qa", "done") is None
+
+
+def test_relationships_limit_only_listed_agents(department):
+    edit_project(department, relationships=[{"agent": "developer", "can_message": ["manager", "human"]}])
+    dept, _ = validate(department)
+    reg = compile_registry(dept.project, dept.agents)
+    assert can_message(reg, "developer", "manager")
+    assert can_message(reg, "developer", "human")
+    assert not can_message(reg, "developer", "qa")
+    assert can_message(reg, "qa", "developer")  # no entry: unrestricted
+    assert not can_message(reg, "qa", "ghost")
+
+
+def test_parse_criteria():
+    plan = """# Plan
+
+## Steps
+- [ ] run: not a criterion, wrong section
+
+## Success criteria
+- [ ] run backend: pytest -q
+- [x] run: `npm test`
+- [ ] review: reviewer approves
+- [X] Product owner signs off
+
+## Notes
+- [ ] run: ignored
+"""
+    c = parse_criteria(plan)
+    assert [(x.kind, x.repo, x.command, x.checked) for x in c] == [
+        ("run", "backend", "pytest -q", False),
+        ("run", None, "npm test", True),
+        ("review", None, None, False),
+        ("review", None, None, True),
+    ]

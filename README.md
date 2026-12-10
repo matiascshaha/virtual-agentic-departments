@@ -1,0 +1,115 @@
+# Virtual Department
+
+A department of AI agents that plans, builds, reviews and ships software together.
+Always-on **managers** own a piece of a request, plan it, split it and see it through.
+Short-lived **workers** (system architect, developer, QA, reviewer, or your own roles)
+pick up tasks, work on a shared team branch and report back. The agents talk over a
+message bus, share work through git, and each runs under a dollar cap.
+
+This is **milestone 1: the local core**. The full department runs on one machine against
+a NATS server. Deployment to Kubernetes (Helm and KEDA) and the Slack channel come next.
+
+## Requirements
+
+- Python 3.12 and [uv](https://docs.astral.sh/uv/)
+- git (and the `gh` CLI if your repos protect their default branch)
+- Claude credentials for the agents: set `ANTHROPIC_API_KEY`
+
+The NATS server comes with the dev dependencies (`nats-server-bin`), so you don't need Docker.
+
+## Quick start
+
+```sh
+uv sync                                 # install vd and the dev tools
+uv run vd init my-dept                  # a department with a manager and four sample workers
+cd my-dept
+# edit project.yaml: add your repos, the shared library and the context repo
+uv run vd validate                      # check every agent and reference
+uv run vd dev-server                    # terminal 1: NATS with JetStream on localhost:4222
+uv run vd run                           # terminal 2: run every agent
+uv run vd ask "Add a /health endpoint to the backend"   # terminal 3: send a request and watch it
+```
+
+When an agent asks you a question, `vd ask` prints the command to answer it:
+
+```sh
+uv run vd reply req-1a2b3c4d5e/main/manager "Yes, return the build version too"
+uv run vd status                        # what started, finished, got blocked or failed, and the cost
+```
+
+`vd run --role developer --copies 3` runs only some roles, or several copies of a role.
+Copies of a role split its queue between them. Use `--nats URL` or `VD_NATS` to reach
+a NATS server somewhere else.
+
+## A department
+
+```
+my-dept/
+  project.yaml            the team: repos, agents, routes, relationships, limits, channels
+  agents/<name>/soul.md   who the agent is (a YAML header, then the persona)
+  agents/<name>/agents.md how it works (its workflow)
+  skills/<name>/SKILL.md  skills agents can include
+```
+
+The header in `soul.md`:
+
+```yaml
+---
+name: developer
+purpose: Implements a well-defined piece of code on the team branch, with tests.
+accepts: A coding task from a manager naming the repos and the success criteria.
+kind: worker              # or manager
+model: claude-opus-5-5
+skills: [first-principles]
+repos: []                 # repos it always gets, on top of the ones a task names
+max_budget_usd: 5         # hard dollar cap per task
+timeout_minutes: 30
+retries: 3
+---
+```
+
+Main `project.yaml` keys: `repos`, `shared_library` (the repo for code more than one
+service uses), `context_repo` (where plans and specs live), `agents`, `routes` (where a
+result goes next), `relationships` (who may message whom; leave it out and anyone can
+message anyone), `limits` (`max_depth` levels of managers, `max_reports` per manager)
+and `channels`.
+
+## How a request flows
+
+1. `vd ask` puts the request on the entry manager's queue. A manager copy takes it by
+   taking a lease on the job `<request>/main/manager`.
+2. The manager writes its plan to `context/<request>/main/plan.md` in the context repo,
+   with a `## Success criteria` checklist:
+   ```
+   - [ ] run backend: pytest -q
+   - [ ] review: reviewer approves the API
+   ```
+3. It assigns tasks to workers (`assign_task`) or hands a sub-scope to another manager
+   copy (`delegate_scope`). Workers clone the repos fresh onto the team branch
+   `<request>/<scope>`, do the work, push and report back. Each job has its own mailbox.
+4. When `check_criteria` passes, the manager merges the team branch and reports done:
+   to its parent manager, or to you.
+
+If a manager copy dies, its lease expires and another copy takes the job over. It picks
+up the plan from git and the conversation from the session store. A failed task is
+retried with backoff. After the last retry, it goes back to the manager with what was tried.
+
+## Code layout
+
+| Module | What it does |
+| --- | --- |
+| `config`, `validate`, `registry` | Load and check a department, and compile the agent registry |
+| `envelope`, `naming`, `routing` | Messages, subject names, routes and relationships |
+| `backends/` | The bus, leases, job registry and session store: NATS, or in memory for tests |
+| `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
+| `runner`, `manager`, `tools` | Worker and manager runners, and the agents' built-in tools |
+| `workspace`, `plan`, `sessions` | Git workspaces, plan files and criteria, session storage |
+| `cli`, `adapters/cli`, `status` | The `vd` command, the terminal channel and the status view |
+
+## Tests
+
+```sh
+uv run pytest                           # in-memory and real-NATS tests, with scripted agents
+VD_LIVE=1 uv run pytest tests/test_claude_harness.py   # one real Claude task (costs money)
+uv run ruff check src tests && uv run ruff format --check src tests
+```

@@ -1,0 +1,78 @@
+"""Claude Agent SDK harness: built-in file, shell and git tools, MCP and skills, with the
+department's built-in tools served in-process.
+
+Each task runs with a hard dollar cap (max_budget_usd) and a timeout. Sessions go to the
+session store and are resumed on the next task for the same job.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from claude_agent_sdk import (
+    ClaudeAgentOptions,
+    ClaudeSDKError,
+    ResultMessage,
+    create_sdk_mcp_server,
+    query,
+    tool,
+)
+
+from ..sessions import BlobSessionStore
+from .base import HarnessRequest, HarnessResult, ToolError, ToolSpec
+
+SERVER = "vdept"
+BUILTIN_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "TodoWrite"]
+
+
+def _sdk_tool(spec: ToolSpec):
+    async def handler(args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            text = await spec.handler(args)
+        except ToolError as e:
+            return {"content": [{"type": "text", "text": str(e)}], "is_error": True}
+        return {"content": [{"type": "text", "text": text}]}
+
+    return tool(spec.name, spec.description, spec.schema)(handler)
+
+
+class ClaudeHarness:
+    def __init__(self, session_store: BlobSessionStore):
+        self.session_store = session_store
+
+    async def run(self, request: HarnessRequest) -> HarnessResult:
+        header = request.agent.header
+        server = create_sdk_mcp_server(SERVER, tools=[_sdk_tool(t) for t in request.tools])
+        options = ClaudeAgentOptions(
+            system_prompt=request.system_prompt,
+            model=header.model,
+            effort=header.effort,
+            cwd=str(request.cwd),
+            mcp_servers={SERVER: server},
+            allowed_tools=BUILTIN_TOOLS + [f"mcp__{SERVER}__{t.name}" for t in request.tools],
+            permission_mode="dontAsk",
+            max_budget_usd=request.max_budget_usd,
+            session_store=self.session_store,
+            resume=request.session_id if request.resume else None,
+            session_id=None if request.resume else request.session_id,
+            setting_sources=[],
+            env=request.env,
+        )
+        result: ResultMessage | None = None
+        try:
+            async with asyncio.timeout(request.timeout_s):
+                async for message in query(prompt=request.prompt, options=options):
+                    if isinstance(message, ResultMessage):
+                        result = message
+        except TimeoutError:
+            return HarnessResult(text="", is_error=True, error=f"timed out after {request.timeout_s:.0f}s")
+        except ClaudeSDKError as e:
+            return HarnessResult(text="", is_error=True, error=f"{type(e).__name__}: {e}")
+        if result is None:
+            return HarnessResult(text="", is_error=True, error="the agent ended without a result")
+        cost = result.total_cost_usd or 0.0
+        if result.is_error:
+            detail = "; ".join(result.errors or []) or result.subtype
+            return HarnessResult(text=result.result or "", cost_usd=cost, is_error=True, error=detail)
+        return HarnessResult(text=result.result or "", cost_usd=cost)

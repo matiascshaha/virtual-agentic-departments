@@ -1,0 +1,63 @@
+"""The harness runs the agent loop around the model. The runner owns the bus, git and routing.
+
+The Claude Agent SDK harness ships first; the scripted harness drives tests without a model.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from ..config import AgentSpec
+
+
+class ToolError(Exception):
+    """Raised by a tool handler to refuse a call; the agent sees the message as an error."""
+
+
+ToolHandler = Callable[[dict[str, Any]], Awaitable[str]]
+
+
+@dataclass
+class ToolSpec:
+    name: str
+    description: str
+    schema: dict[str, Any]
+    handler: ToolHandler
+
+
+@dataclass
+class HarnessRequest:
+    agent: AgentSpec
+    system_prompt: str
+    prompt: str
+    cwd: Path
+    session_id: str
+    resume: bool
+    tools: list[ToolSpec]
+    max_budget_usd: float
+    timeout_s: float
+    env: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class HarnessResult:
+    text: str
+    cost_usd: float = 0.0
+    is_error: bool = False
+    error: str | None = None
+
+
+class Harness(Protocol):
+    async def run(self, request: HarnessRequest) -> HarnessResult: ...
+
+
+def schema(properties: dict[str, dict[str, Any]], required: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required if required is not None else list(properties),
+        "additionalProperties": False,
+    }

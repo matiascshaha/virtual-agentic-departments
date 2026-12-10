@@ -1,0 +1,212 @@
+"""The vd command line: init, validate, run, ask, reply, status, dev-server."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+from importlib import resources
+from pathlib import Path
+
+import typer
+
+from .adapters import cli as channel
+from .config import NAME_RE, ConfigError, load_project
+from .naming import Names
+
+app = typer.Typer(no_args_is_help=True, add_completion=False, help="Virtual Department: run a department of agents.")
+
+DEFAULT_NATS = os.environ.get("VD_NATS", "nats://localhost:4222")
+PathArg = typer.Option(Path("."), "--path", "-p", help="Department folder (holds project.yaml).")
+NatsOpt = typer.Option(DEFAULT_NATS, "--nats", help="NATS server URL (or set VD_NATS).")
+
+
+def _fail(message: str) -> None:
+    typer.secho(message, fg="red", err=True)
+    raise typer.Exit(1)
+
+
+@app.command()
+def init(
+    path: Path = typer.Argument(Path("."), help="Folder to create the department in."),
+    project: str = typer.Option(None, help="Project name; defaults to the folder name."),
+) -> None:
+    """Create a department skeleton: project.yaml, a manager and sample workers (R30)."""
+    path = path.resolve()
+    name = project or path.name
+    if not NAME_RE.match(name):
+        _fail(f"Project name {name!r} must be lowercase letters, digits and dashes. Pass --project.")
+    if (path / "project.yaml").exists():
+        _fail(f"{path / 'project.yaml'} already exists.")
+    template = resources.files("vdept") / "templates" / "department"
+    with resources.as_file(template) as src:
+        shutil.copytree(src, path, dirs_exist_ok=True)
+    project_file = path / "project.yaml"
+    project_file.write_text(project_file.read_text().replace("__PROJECT__", name))
+    (path / ".gitignore").write_text(".vdept/\n")
+    typer.echo(f"Created department {name!r} in {path}")
+    typer.echo("Next: add your repos to project.yaml, then run `vd validate`.")
+
+
+@app.command("validate")
+def validate_cmd(path: Path = PathArg) -> None:
+    """Check every agent folder and reference before shipping (R26)."""
+    from .registry import compile_registry, write_registry
+    from .validate import validate
+
+    dept, issues = validate(path.resolve())
+    if dept is None:
+        for issue in issues:
+            typer.secho(f"error  {issue}", fg="red")
+        _fail(f"{len(issues)} error(s).")
+    registry = compile_registry(dept.project, dept.agents)
+    write_registry(dept.root, registry)
+    managers = ", ".join(registry.managers())
+    typer.secho(f"OK: {len(dept.agents)} agents ({managers} as manager), {len(dept.project.repos)} repos.", fg="green")
+
+
+@app.command()
+def run(
+    path: Path = PathArg,
+    nats_url: str = NatsOpt,
+    role: list[str] = typer.Option(None, "--role", "-r", help="Run only these roles (repeatable). Default: all."),
+    copies: int = typer.Option(1, help="Copies of each role in this process."),
+    workdir: Path = typer.Option(None, help="Where task workspaces go. Default: a temp folder."),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+) -> None:
+    """Run the department's agents against a NATS server, until Ctrl-C."""
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    asyncio.run(_run(path.resolve(), nats_url, role or None, copies, workdir))
+
+
+async def _run(root: Path, nats_url: str, roles: list[str] | None, copies: int, workdir: Path | None) -> None:
+    from .department import InvalidDepartment, load_runtime, start
+    from .harness.claude import ClaudeHarness
+    from .sessions import BlobSessionStore
+
+    try:
+        project = load_project(root)
+    except ConfigError as e:
+        _fail(str(e))
+    backend = await _connect(nats_url, Names(project.project))
+    work = workdir or Path(tempfile.mkdtemp(prefix="vdept-"))
+    try:
+        rt = load_runtime(root, backend, ClaudeHarness(BlobSessionStore(backend.blobs)), work)
+    except InvalidDepartment as e:
+        await backend.close()
+        _fail(f"Validation failed:\n{e}")
+    unknown = [r for r in roles or [] if r not in rt.agents]
+    if unknown:
+        await backend.close()
+        _fail(f"Unknown roles: {', '.join(unknown)}")
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+    tasks = start(rt, stop, roles, copies)
+    typer.echo(f"Running {', '.join(roles or rt.agents)} ({copies} copy each) on {nats_url}. Workspaces in {work}. Ctrl-C to stop.")
+    await stop.wait()
+    typer.echo("Stopping: open scopes stay in the job registry and resume on the next run.")
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    await backend.close()
+
+
+async def _connect(nats_url: str, names: Names):
+    from .backends.nats import BackendUnavailable, nats_backend
+
+    try:
+        return await nats_backend(nats_url, names)
+    except BackendUnavailable as e:
+        _fail(str(e))
+
+
+async def _bus(root: Path, nats_url: str):
+    try:
+        project = load_project(root)
+    except ConfigError as e:
+        _fail(str(e))
+    names = Names(project.project)
+    return project, names, await _connect(nats_url, names)
+
+
+@app.command()
+def ask(
+    text: str = typer.Argument(..., help="What you want built or done."),
+    path: Path = PathArg,
+    nats_url: str = NatsOpt,
+    target: str = typer.Option(None, help="The manager to send it to. Default: the first channel's target."),
+    wait: bool = typer.Option(True, help="Stay and print updates until the request is done."),
+) -> None:
+    """Send a request to the department, as a channel message (the terminal channel)."""
+
+    async def main() -> None:
+        project, names, backend = await _bus(path.resolve(), nats_url)
+        manager = target or (project.channels[0].target if project.channels else "manager")
+        stream = channel.outbox(backend.bus, names)
+        request_id = await channel.send_request(backend.bus, names, manager, text)
+        typer.echo(f"Sent {request_id} to {manager}.")
+        if wait:
+            with contextlib.suppress(KeyboardInterrupt, asyncio.CancelledError):
+                async for env in stream:
+                    if env.request_id != request_id:
+                        continue
+                    typer.echo("\n" + channel.render(env))
+                    if channel.is_final(env):
+                        break
+        await backend.close()
+
+    asyncio.run(main())
+
+
+@app.command()
+def reply(
+    job: str = typer.Argument(..., help="The job address shown with the question."),
+    text: str = typer.Argument(...),
+    path: Path = PathArg,
+    nats_url: str = NatsOpt,
+) -> None:
+    """Answer a question an agent asked you."""
+
+    async def main() -> None:
+        _, names, backend = await _bus(path.resolve(), nats_url)
+        await channel.send_answer(backend.bus, names, job, text)
+        typer.echo(f"Answer sent to {job}.")
+        await backend.close()
+
+    asyncio.run(main())
+
+
+@app.command()
+def status(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
+    """Show what is running: started, done, blocked, failed and cost (R36)."""
+    from .status import render, snapshot
+
+    async def main() -> None:
+        _, names, backend = await _bus(path.resolve(), nats_url)
+        typer.echo(render(await snapshot(backend.bus, names)))
+        await backend.close()
+
+    asyncio.run(main())
+
+
+@app.command("dev-server")
+def dev_server(port: int = typer.Option(4222), store: Path = typer.Option(Path(".vdept/nats"), help="JetStream storage folder.")) -> None:
+    """Start a local NATS server with JetStream, for local runs without Docker."""
+    binary = shutil.which("nats-server")
+    if binary is None:
+        _fail("nats-server is not installed. Install it with `pip install nats-server-bin`, or run NATS in Docker.")
+    store.mkdir(parents=True, exist_ok=True)
+    typer.echo(f"NATS with JetStream on nats://localhost:{port} (storage: {store}). Ctrl-C to stop.")
+    with contextlib.suppress(KeyboardInterrupt):
+        subprocess.run([binary, "-js", "-p", str(port), "-sd", str(store)], check=False)
+
+
+if __name__ == "__main__":
+    app()

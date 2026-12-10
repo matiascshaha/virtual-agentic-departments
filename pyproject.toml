@@ -1,0 +1,49 @@
+[project]
+name = "virtual-department"
+version = "0.1.0"
+description = "A virtual department: persistent manager agents and ephemeral workers on a pub/sub bus"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "claude-agent-sdk>=0.2.190",
+    "nats-py>=2.17.0",
+    "pydantic>=2.14.4",
+    "pyyaml>=6.0.4",
+    "typer>=0.29.3",
+]
+
+[project.scripts]
+vd = "vdept.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "vdept"
+
+[dependency-groups]
+dev = [
+    "nats-server-bin>=2.15.3",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+ignore = [
+    "E501",
+    "B008",      # typer.Option() defaults are the Typer idiom
+    "ASYNC109",  # pull(timeout=...) is the bus API, not a stand-in for asyncio.timeout
+    "ASYNC240",  # small local path checks; no need for a thread
+]

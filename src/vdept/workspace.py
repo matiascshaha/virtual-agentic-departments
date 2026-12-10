@@ -1,0 +1,125 @@
+"""The shared workspace (R14, R15, R23).
+
+workspace/repos/ holds the repos an agent needs, cloned fresh for each task, on the team
+branch for the assignment. workspace/context/ is the context repo, which holds each
+scope's plan. There is no shared volume: git, on the code host, is how work is shared.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import Repo
+
+
+class GitError(Exception):
+    pass
+
+
+@dataclass
+class CommandResult:
+    code: int
+    output: str
+
+    @property
+    def ok(self) -> bool:
+        return self.code == 0
+
+
+async def run(args: list[str] | str, cwd: Path, env: dict[str, str] | None = None, timeout: float = 600) -> CommandResult:
+    full_env = {**os.environ, **(env or {})}
+    if isinstance(args, str):
+        proc = await asyncio.create_subprocess_shell(
+            args, cwd=cwd, env=full_env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+        )
+    else:
+        proc = await asyncio.create_subprocess_exec(
+            *args, cwd=cwd, env=full_env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+        )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return CommandResult(124, f"timed out after {timeout:.0f}s")
+    return CommandResult(proc.returncode or 0, out.decode(errors="replace"))
+
+
+def repo_url(url: str) -> str:
+    """github.com/owner/name -> https://github.com/owner/name.git; anything else unchanged."""
+    if re.match(r"^[\w.-]+\.[a-z]{2,}/[\w.-]+/[\w.-]+$", url) and not url.startswith(("/", ".")):
+        return f"https://{url}" + ("" if url.endswith(".git") else ".git")
+    return url
+
+
+def git_env(agent: str) -> dict[str, str]:
+    return {
+        "GIT_AUTHOR_NAME": agent,
+        "GIT_AUTHOR_EMAIL": f"{agent}@vdept.local",
+        "GIT_COMMITTER_NAME": agent,
+        "GIT_COMMITTER_EMAIL": f"{agent}@vdept.local",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+
+
+class Git:
+    def __init__(self, path: Path, agent: str):
+        self.path, self.env = path, git_env(agent)
+
+    async def __call__(self, *args: str, check: bool = True) -> CommandResult:
+        result = await run(["git", *args], self.path, self.env)
+        if check and not result.ok:
+            raise GitError(f"git {' '.join(args)} failed in {self.path}:\n{result.output.strip()}")
+        return result
+
+    async def remote_branch_exists(self, branch: str) -> bool:
+        result = await self("ls-remote", "--heads", "origin", branch, check=False)
+        return bool(result.output.strip())
+
+    async def checkout_team_branch(self, branch: str, base: str) -> None:
+        """Check out the team branch, creating it from ``base`` when it does not exist yet."""
+        if await self.remote_branch_exists(branch):
+            await self("checkout", "-B", branch, f"origin/{branch}")
+        else:
+            start = f"origin/{base}" if await self.remote_branch_exists(base) else "HEAD"
+            await self("checkout", "-B", branch, start)
+
+    async def has_changes(self) -> bool:
+        return bool((await self("status", "--porcelain")).output.strip())
+
+    async def commit_all(self, message: str) -> bool:
+        if not await self.has_changes():
+            return False
+        await self("add", "-A")
+        await self("commit", "-q", "-m", message)
+        return True
+
+    async def push(self, branch: str) -> CommandResult:
+        """Push, rebasing once on a rejected push (whoever finishes second rebases)."""
+        result = await self("push", "-q", "-u", "origin", branch, check=False)
+        if result.ok:
+            return result
+        if await self.remote_branch_exists(branch):
+            rebase = await self("pull", "-q", "--rebase", "origin", branch, check=False)
+            if not rebase.ok:
+                await self("rebase", "--abort", check=False)
+                return rebase
+        return await self("push", "-q", "-u", "origin", branch, check=False)
+
+
+async def clone(repo: Repo, dest: Path, agent: str) -> Git:
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    result = await run(["git", "clone", "-q", repo_url(repo.url), str(dest)], dest.parent, git_env(agent))
+    if not result.ok:
+        raise GitError(f"cloning {repo.name} from {repo.url} failed:\n{result.output.strip()}")
+    git = Git(dest, agent)
+    await git("config", "user.name", agent)
+    await git("config", "user.email", f"{agent}@vdept.local")
+    return git

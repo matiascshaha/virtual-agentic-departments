@@ -1,0 +1,9 @@
+# compose.yaml, plus your Claude plan token in the department's container (-T plan=true).
+# It is passed by name here because Inspect logs the environment, input and files of every
+# command it runs in the sandbox, and would save the token in the eval log.
+services:
+  default:
+    extends: {file: compose.yaml, service: default}
+    environment: [CLAUDE_CODE_OAUTH_TOKEN]
+  nats:
+    extends: {file: compose.yaml, service: nats}

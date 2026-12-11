@@ -7,7 +7,7 @@ RUN apt-get update \
 COPY pyproject.toml README.md /opt/vdept-src/
 COPY src /opt/vdept-src/src
 RUN pip install --no-cache-dir /opt/vdept-src pytest ruff
-COPY evals/environment/setup_trial.py evals/environment/channel.py /opt/evals/
+COPY evals/environment/*.py /opt/evals/
 ENV PYTHONUNBUFFERED=1
 # The Claude Code CLI refuses to skip permission prompts as root, so agents run as a user.
 RUN useradd --create-home --uid 1000 agent \

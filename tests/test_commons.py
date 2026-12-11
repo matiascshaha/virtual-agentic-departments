@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -25,14 +24,6 @@ def write_json(path: Path, data: dict) -> None:
 
 def add_mcp(root: Path, servers: dict, plugin: str = "hello") -> None:
     write_json(root / "plugins" / plugin / "mcp.json", {"$schema": commons.MCP_SCHEMA, "mcpServers": servers})
-
-
-@pytest.fixture
-def made(tmp_path: Path) -> Path:
-    root = tmp_path / "agent-commons"
-    root.mkdir()
-    commons.init(root, "agent-commons", "Matias")
-    return root
 
 
 def messages(problems) -> str:
@@ -184,14 +175,6 @@ def publish(made: Path, remote: Path) -> str:
     git(made, "tag", "-f", "stable")
     git(made, "push", "-q", "-f", "origin", "main", "stable")
     return git(made, "rev-parse", "HEAD").strip()
-
-
-@pytest.fixture
-def remote(tmp_path: Path) -> Path:
-    bare = tmp_path / "remotes" / "agent-commons.git"
-    bare.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main"], cwd=bare, check=True)
-    return bare
 
 
 async def test_resolve_and_fetch_follow_the_tag(made: Path, remote: Path, tmp_path: Path):

@@ -268,11 +268,24 @@ commons:
   plugins: [requirements-doc, system-design, code-review, testing]   # every agent gets these
 ```
 
-At each task start the runner resolves the ref to a commit, fetches that commit (cached per commit), and gives the agent the plugin folders through the Agent SDK's plugins option. A tag is resolved again on every task, so agents see a new release on their next task; an exact commit never changes. Rollback means moving the tag back or pinning an earlier commit. The department's own `skills/` folder works as before: the skills an agent lists there are written into its instructions, so it always follows them, while commons skills are loaded when the agent needs them.
+**Loading: baked into the image at build time (decided Dec 11).** `vd build` resolves the ref to one commit, copies the plugins each agent uses into that agent's image (`/opt/vdept-commons/plugins/<plugin>`), records the commit as image labels (`vdept.commons.url`, `vdept.commons.ref`, `vdept.commons.commit`) and pre-installs the plugins' pinned `uvx` MCP servers, so they start with no download. In a cluster the runner gives the agent those baked folders through the Agent SDK's plugins option; nothing is fetched at task start. A local `vd run` has no baked copy, so it still resolves the ref at each task start and fetches that commit (cached per commit). A new commons release reaches a cluster with the next `vd build` and deploy; rollback means deploying an earlier image, or moving the tag back or pinning an earlier commit and rebuilding.
 
-**Safety:** agents read the commons but cannot push to it: the runner fetches it with a read-only credential, and it is not one of the agent's work repos. An MCP runs inside its agent's own container, with only that agent's access and secrets. validate checks that the commons and ref exist and that every plugin an agent names is there.
+Why build time, not task start:
 
-**In and out:** the runner reads the commons at task start. People change it through pull requests to the commons repo, and departments move to a new version by moving the tag or the pin.
+- **Reproducible:** an image runs exactly the commons commit it was built and tested with, and its labels say which. A moved tag cannot change a running department between tasks.
+- **No GitHub dependency at runtime:** a GitHub outage, a rate limit or a deleted tag cannot stop agents, and pods need no outbound access to the commons host or to PyPI for the MCP servers.
+- **No tokens in pods:** a private commons needs a read credential only on the machine that builds, never in the cluster.
+
+Alternatives considered:
+
+- **Claude Code plugin seed (`CLAUDE_CODE_PLUGIN_SEED_DIR`).** Anthropic documents it for containers that can't clone at runtime: install a marketplace into a seed folder at build time and enable plugins through `enabledPlugins` settings. It fits Claude Code reading settings. Our runner already passes exact plugin folders per agent through the SDK's plugins option, which needs no marketplace install, no settings file and no `claude` CLI step at build time, and keeps per-agent selection in `soul.md`. Revisit if agents ever need the marketplace itself, such as plugin dependencies.
+- **Skills served over MCP.** An MCP server that hands out skills fits skills that differ per user or need live data, because the server can answer per caller. Our commons skills are the same for every agent, and the Agent SDK has no support for loading skills from an MCP server today, so this is deferred.
+
+The department's own `skills/` folder works as before: the skills an agent lists there are written into its instructions, so it always follows them, while commons skills are loaded when the agent needs them.
+
+**Safety:** agents read the commons but cannot push to it: in a cluster it is a read-only copy in the image, and locally the runner fetches it with a read-only credential; it is never one of the agent's work repos. An MCP runs inside its agent's own container, with only that agent's access and secrets. validate checks that the commons and ref exist and that every plugin an agent names is there.
+
+**In and out:** `vd build` reads the commons and bakes it into the images; a local `vd run` reads it at task start. People change it through pull requests to the commons repo, and departments move to a new version by moving the tag or the pin.
 
 ## Shared workspace
 

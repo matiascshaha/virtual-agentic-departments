@@ -12,9 +12,10 @@ from pathlib import Path
 
 import pytest
 from conftest import git
+from test_commons import add_mcp, configure_commons, publish, write_json
 from typer.testing import CliRunner
 
-from vdept import images
+from vdept import commons, images
 from vdept.cli import app
 from vdept.registry import REGISTRY_PATH, compile_registry, write_registry
 from vdept.validate import validate
@@ -160,3 +161,74 @@ def test_real_build(department):
     )
     assert out.returncode == 0, out.stdout + out.stderr
     assert "OK: 2 agents" in out.stdout
+
+
+# The commons, baked into the images (R10)
+
+
+def web_plugin(made: Path) -> None:
+    write_json(made / "plugins/web/plugin.json", {"$schema": commons.PLUGIN_SCHEMA, "name": "web", "description": "Read web pages."})
+    add_mcp(made, {"fetch": {"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch==2026.11.4"]}}, plugin="web")
+    assert commons.build(made)[1] == []
+
+
+def test_build_bakes_each_agents_plugins_at_one_commit(department, made, remote):
+    web_plugin(made)
+    sha = publish(made, remote)
+    configure_commons(department, remote, ["hello"], {"worker": ["web"]})
+    docker = Recorder()
+    images.build(load(department), "v1", docker=docker, log=lambda _: None)
+
+    manager_ctx, worker_ctx = docker.contexts[1], docker.contexts[2]
+    assert "commons/plugins/hello/skills/hello/SKILL.md" in manager_ctx
+    assert not any(p.startswith("commons/plugins/web/") for p in manager_ctx)
+    assert "commons/plugins/web/.mcp.json" in worker_ctx and "commons/plugins/hello/.claude-plugin/plugin.json" in worker_ctx
+    assert worker_ctx["commons/commit"].strip() == sha
+    dockerfile = worker_ctx["Dockerfile"]
+    assert f'vdept.commons.commit="{sha}"' in dockerfile and 'vdept.commons.ref="stable"' in dockerfile
+    assert f"ENV VD_COMMONS_DIR={images.COMMONS_DIR}" in dockerfile
+    assert "RUN uvx --from mcp-server-fetch==2026.11.4 python -c pass" in dockerfile
+    assert "uvx" not in manager_ctx["Dockerfile"]
+    assert dockerfile.index("VD_COMMONS_DIR") < dockerfile.index("CMD ")
+
+
+def test_build_without_a_commons_bakes_nothing(department):
+    docker = Recorder()
+    images.build(load(department), "v1", docker=docker, log=lambda _: None)
+    assert not any(p.startswith("commons/") for p in docker.contexts[1])
+    assert "VD_COMMONS_DIR" not in docker.contexts[1]["Dockerfile"]
+
+
+def test_a_missing_plugin_stops_the_build(department, made, remote):
+    publish(made, remote)
+    configure_commons(department, remote, ["hello"], {"worker": ["web"]})
+    with pytest.raises(images.ImageError, match="agents/worker: the commons has no built plugin named web"):
+        images.build(load(department), "v1", docker=Recorder(), log=lambda _: None)
+
+
+def test_uvx_packages_reads_both_forms(tmp_path):
+    write_json(
+        tmp_path / ".mcp.json",
+        {
+            "mcpServers": {
+                "a": {"command": "uvx", "args": ["pkg-a==1.0"]},
+                "b": {"command": "uvx", "args": ["--from", "pkg-b==2.0", "b-server", "--flag"]},
+                "c": {"command": "npx", "args": ["-y", "pkg-c@1.0"]},
+                "d": {"type": "http", "url": "https://example.com/mcp"},
+            }
+        },
+    )
+    assert images.uvx_packages(tmp_path) == ["pkg-a==1.0", "pkg-b==2.0"]
+
+
+async def test_a_built_image_uses_its_baked_plugins_without_fetching(department, made, remote, tmp_path):
+    from conftest import make_runtime
+
+    publish(made, remote)
+    configure_commons(department, remote, ["hello"])
+    baked = tmp_path / "baked"
+    shutil.copytree(made / "plugins/hello", baked / "plugins/hello")
+    shutil.rmtree(remote)  # the commons repo is gone: only the baked copy can serve it
+    rt, _ = make_runtime(department, {})
+    rt.commons_dir = baked
+    assert await rt.commons_plugins(rt.agents["worker"]) == [baked / "plugins/hello"]

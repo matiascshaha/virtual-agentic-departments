@@ -102,9 +102,13 @@ commons:
   plugins: [requirements-doc, system-design, code-review, testing]   # every agent gets these
 ```
 
-At each task start the runner resolves the ref, fetches that commit (cached) and loads the
-plugins into the agent: their skills, and their MCP servers. `vd validate` checks that the
-commons and every named plugin exist.
+`vd build` resolves the ref to one commit and bakes the plugins each agent uses into its
+image, with the commit as an image label (`vdept.commons.commit`) and their pinned `uvx` MCP
+servers pre-installed. Deployed agents never fetch the commons: no GitHub access or token in
+the cluster, and every run uses the commit the image was built with. A local `vd run` has no
+image, so it resolves the ref at each task start and fetches that commit (cached). Either way
+the agent gets the plugins' skills and MCP servers. `vd validate` checks that the commons and
+every named plugin exist.
 
 ## Images (build and push)
 

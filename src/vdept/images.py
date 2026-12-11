@@ -11,6 +11,11 @@ needs extra tools adds a Dockerfile to its folder; it is built on top of the age
     RUN apt-get update && apt-get install -y --no-install-recommends chromium
     USER agent
 
+When the department uses a commons (R10), `vd build` resolves its ref to one commit and
+copies the plugins each agent uses into that agent's image, with the commit as a label, and
+pre-installs their pinned `uvx` MCP servers. Agents in a cluster then never reach GitHub for
+the commons, need no token for it, and run exactly the commit they were built with.
+
 Image names follow `<registry>/<project>-<agent>:<version>`. The version is the department's
 git commit, with `-dirty` when the department folder has uncommitted changes. The library
 never handles registry credentials: push uses the user's existing Docker login.
@@ -18,10 +23,13 @@ never handles registry credentials: push uses the user's existing Docker login.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import importlib.metadata
+import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +39,7 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
+from . import commons
 from .registry import REGISTRY_PATH
 from .validate import Department
 
@@ -38,6 +47,8 @@ DIST = "virtual-department"
 TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 REGISTRY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:_/-]*[A-Za-z0-9]$")
 DEPT_DIR = "/dept"
+COMMONS_DIR = "/opt/vdept-commons"
+UV_VERSION = "0.11.32"  # uvx runs the commons' MCP servers
 WORK_DIR = "/home/agent/work"
 
 BASE_DOCKERFILE = """\
@@ -47,7 +58,7 @@ RUN apt-get update \\
  && apt-get install -y --no-install-recommends git gh ca-certificates openssh-client \\
  && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt /opt/vdept/requirements.txt
-RUN pip install --no-cache-dir -r /opt/vdept/requirements.txt
+RUN pip install --no-cache-dir -r /opt/vdept/requirements.txt uv=={uv}
 COPY vdept /opt/vdept/vdept
 ENV PYTHONPATH=/opt/vdept PYTHONUNBUFFERED=1
 RUN printf '#!/bin/sh\\nexec python -m vdept.cli "$@"\\n' > /usr/local/bin/vd && chmod +x /usr/local/bin/vd
@@ -65,6 +76,13 @@ COPY --chown=agent dept/ {dept}/
 ENV VD_AGENT={agent}
 WORKDIR {dept}
 CMD ["vd", "run", "--path", "{dept}", "--role", "{agent}", "--workdir", "{work}"]
+"""
+
+COMMONS_DOCKERFILE = """\
+# The commons plugins this agent uses, baked in at {commit} (R10): nothing is fetched at runtime.
+LABEL vdept.commons.url="{url}" vdept.commons.ref="{ref}" vdept.commons.commit="{commit}"
+COPY --chown=agent commons/ {commons}/
+ENV VD_COMMONS_DIR={commons}
 """
 
 
@@ -160,19 +178,90 @@ def base_context() -> Iterator[tuple[Path, str]]:
     """A build context for the base image, and its tag: vdept-base:<library version>-<content hash>."""
     with tempfile.TemporaryDirectory(prefix="vdept-base-") as tmp:
         ctx = Path(tmp)
-        (ctx / "Dockerfile").write_text(BASE_DOCKERFILE)
+        (ctx / "Dockerfile").write_text(BASE_DOCKERFILE.format(uv=UV_VERSION))
         (ctx / "requirements.txt").write_text("\n".join(_pinned_requirements()) + "\n")
         _copy_package(ctx / "vdept")
         tag = f"vdept-base:{importlib.metadata.version(DIST)}-{_tree_digest(ctx / 'Dockerfile', ctx / 'requirements.txt', ctx / 'vdept')}"
         yield ctx, tag
 
 
+@dataclass(frozen=True)
+class BakedCommons:
+    """The commons, resolved to one commit for a build."""
+
+    url: str
+    ref: str
+    commit: str
+    root: Path  # a fetched copy at that commit
+
+    def plugins_for(self, dept: Department, agent: str) -> list[str]:
+        ref = dept.project.commons
+        return list(dict.fromkeys([*(ref.plugins if ref else []), *dept.agents[agent].header.plugins]))
+
+
+def resolve_commons(dept: Department, cache: Path | None = None) -> BakedCommons | None:
+    """Resolve the department's commons ref to a commit and fetch it, once per build."""
+    ref = dept.project.commons
+    if ref is None:
+        return None
+    cache = cache or Path(tempfile.gettempdir()) / "vdept-commons"
+
+    async def fetch() -> tuple[str, Path]:
+        sha = await commons.resolve(ref.url, ref.ref)
+        return sha, await commons.fetch(ref.url, sha, cache)
+
+    try:
+        sha, root = asyncio.run(fetch())
+    except commons.CommonsError as e:
+        raise ImageError(str(e)) from e
+    return BakedCommons(ref.url, ref.ref, sha, root)
+
+
+def uvx_packages(plugin: Path) -> list[str]:
+    """The pinned packages of a plugin's `uvx` MCP servers (`uvx pkg==1.2.3` or `uvx --from pkg==1.2.3 cmd`)."""
+    mcp_file = plugin / ".mcp.json"
+    if not mcp_file.is_file():
+        return []
+    packages = []
+    for server in json.loads(mcp_file.read_text()).get("mcpServers", {}).values():
+        if not isinstance(server, dict) or server.get("command") != "uvx":
+            continue
+        args = [str(a) for a in server.get("args", [])]
+        spec = args[args.index("--from") + 1] if "--from" in args[:-1] else next((a for a in args if not a.startswith("-")), None)
+        if spec and "==" in spec:
+            packages.append(spec)
+    return packages
+
+
+def _agent_dockerfile(agent: str, baked: BakedCommons | None, plugins: list[Path]) -> str:
+    text = AGENT_DOCKERFILE.format(agent=agent, dept=DEPT_DIR, work=WORK_DIR)
+    if baked is None or not plugins:
+        return text
+    head, cmd = text.rsplit("CMD ", 1)
+    extra = COMMONS_DOCKERFILE.format(url=baked.url, ref=baked.ref, commit=baked.commit, commons=COMMONS_DIR)
+    packages = list(dict.fromkeys(p for plugin in plugins for p in uvx_packages(plugin)))
+    for package in packages:  # warm uv's cache, so the server starts with no download
+        extra += f"RUN uvx --from {shlex.quote(package)} python -c pass\n"
+    return head + extra + "CMD " + cmd
+
+
 @contextmanager
-def agent_context(dept: Department, agent: str) -> Iterator[Path]:
-    """A build context for one agent: its Dockerfile and the department (project.yaml, agents, skills, registry)."""
+def agent_context(dept: Department, agent: str, baked: BakedCommons | None = None) -> Iterator[Path]:
+    """A build context for one agent: its Dockerfile, the department (project.yaml, agents, skills,
+    registry) and the commons plugins it uses."""
     with tempfile.TemporaryDirectory(prefix=f"vdept-{agent}-") as tmp:
         ctx = Path(tmp)
-        (ctx / "Dockerfile").write_text(AGENT_DOCKERFILE.format(agent=agent, dept=DEPT_DIR, work=WORK_DIR))
+        plugins: list[Path] = []
+        if baked is not None:
+            try:
+                plugins = commons.plugin_paths(baked.root, baked.plugins_for(dept, agent))
+            except commons.CommonsError as e:
+                raise ImageError(f"agents/{agent}: {e}") from e
+            for plugin in plugins:
+                shutil.copytree(plugin, ctx / "commons" / "plugins" / plugin.name, ignore=shutil.ignore_patterns(".git"))
+            if plugins:
+                (ctx / "commons" / "commit").write_text(f"{baked.commit}\n")
+        (ctx / "Dockerfile").write_text(_agent_dockerfile(agent, baked, plugins))
         out = ctx / "dept"
         out.mkdir()
         shutil.copy2(dept.root / "project.yaml", out / "project.yaml")
@@ -195,10 +284,18 @@ def build(
     agents: list[str] | None = None,
     docker: Docker = run_docker,
     log: Callable[[str], None] = print,
+    baked: BakedCommons | None = None,
 ) -> list[AgentImage]:
-    """Build the base image, then each agent's image (and its own Dockerfile on top, if it has one)."""
+    """Build the base image, then each agent's image (and its own Dockerfile on top, if it has one).
+
+    `baked` is the commons resolved for this build; by default it is resolved here.
+    """
     names = _select(dept, agents)
     images = agent_images(dept.project.project, names, version, registry)
+    if baked is None:
+        baked = resolve_commons(dept)
+    if baked is not None:
+        log(f"Commons {baked.url} {baked.ref} at {baked.commit[:12]}")
     with base_context() as (ctx, base):
         log(f"Building {base}")
         docker(["build", "--tag", base, "."], ctx)
@@ -206,7 +303,7 @@ def build(
         tags = [image.local] + ([image.remote] if image.remote else [])
         custom = dept.root / "agents" / image.agent / "Dockerfile"
         log(f"Building {image.local}" + (" (with its own Dockerfile)" if custom.is_file() else ""))
-        with agent_context(dept, image.agent) as ctx:
+        with agent_context(dept, image.agent, baked) as ctx:
             first = f"{image.local}-core" if custom.is_file() else None
             tag_args = ["--tag", first] if first else [a for t in tags for a in ("--tag", t)]
             docker(["build", "--build-arg", f"BASE={base}", *tag_args, "."], ctx)

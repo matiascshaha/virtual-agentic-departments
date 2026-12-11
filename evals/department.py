@@ -10,17 +10,24 @@ the department starts from, the hidden tests, and a reference solution. One tria
 
     inspect eval evals/department.py -T agent=oracle --model mockllm/model   # check the tasks and graders, $0
     inspect eval evals/department.py -T agent=noop --model mockllm/model     # every task must fail
-    inspect eval evals/department.py -T agent=department                     # the real thing (your API key)
+    inspect eval evals/department.py -T agent=department -T agent_models=false --model mockllm/model  # plumbing, $0
+    inspect eval evals/department.py -T agent=department --model anthropic/claude-sonnet-5-5         # the real thing
 """
 
 from __future__ import annotations
 
+import json
 import shlex
+import time
 from pathlib import Path
 
+import anyio
 import yaml
 from inspect_ai import Epochs, Task, task
+from inspect_ai.agent import sandbox_agent_bridge
 from inspect_ai.dataset import MemoryDataset, Sample
+from inspect_ai.log import transcript
+from inspect_ai.model import ChatMessageSystem, ChatMessageUser, get_model
 from inspect_ai.scorer import Score, Target, mean, scorer
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.util import sandbox
@@ -31,12 +38,15 @@ GIT = "/srv/git"
 DEPT = "/srv/dept"
 NATS = "nats://nats:4222"
 CHECKOUT = "/tmp/grade"  # where the graders clone main
+OUTBOX = "/tmp/outbox.jsonl"  # what the department sent the person
+RUN_LOG = "/tmp/vd-run.log"
 
 
 @task
-def department(agent: str = "department", trials: int = 3, tasks: str | None = None) -> Task:
-    """agent: department, oracle or noop. trials: attempts per task. tasks: comma-separated task ids."""
-    solvers = {"department": run_department, "oracle": oracle, "noop": noop}
+def department(agent: str = "department", trials: int = 3, tasks: str | None = None, minutes: int = 30, agent_models: bool = True) -> Task:
+    """agent: department, oracle or noop. trials: attempts per task. tasks: comma-separated task ids.
+    minutes: how long the department gets per trial. agent_models: see run_department."""
+    solvers = {"department": lambda: run_department(minutes, agent_models), "oracle": oracle, "noop": noop}
     if agent not in solvers:
         raise ValueError(f"agent must be one of {', '.join(solvers)}")
     return Task(
@@ -102,6 +112,7 @@ def oracle() -> Solver:
             "cd /tmp/oracle && git add -A && git -c user.name=oracle -c user.email=oracle@evals commit -q -m 'Reference solution' "
             "&& git push -q origin main"
         )
+        state.metadata.update(outcome="done", questions=[])
         return state
 
     return solve
@@ -118,23 +129,76 @@ def noop() -> Solver:
 
 
 @solver
-def run_department(minutes: int = 30) -> Solver:
-    """The department as `vd` runs it: its agents on the bus, and the request sent like a person would.
+def run_department(minutes: int = 30, agent_models: bool = True) -> Solver:
+    """The department as `vd run` runs it, with the request sent and questions answered as a person would.
 
-    Not run yet. Still to come: a simulated person who answers the agents' questions, and the
-    agents' transcripts in the Inspect log.
+    Every Claude call the agents make goes through Inspect's sandbox agent bridge, so the log
+    holds them all, with tokens and timing. The API key stays on your machine. Each agent keeps
+    the model its soul.md names; with agent_models=False every call goes to the eval's --model
+    instead (mockllm/model for a $0 check of the plumbing). The person is the `person` model
+    role, by default the eval's --model.
     """
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:
-        await must(f"vd setup --path {DEPT} --nats {NATS}")
-        await must(f"nohup vd run --path {DEPT} --nats {NATS} --workdir /tmp/work > /tmp/vd-run.log 2>&1 &")
-        ok, output = await sh(f"vd ask {shlex.quote(state.input_text)} --path {DEPT} --nats {NATS}", timeout=minutes * 60)
-        state.metadata["department_output"] = output
-        _, state.metadata["department_status"] = await sh(f"vd status --path {DEPT} --nats {NATS}")
-        _, state.metadata["department_log"] = await sh("tail -c 20000 /tmp/vd-run.log")
+        async with sandbox_agent_bridge(model_resolver=_agent_model if agent_models else None) as bridge:
+            claude = f"ANTHROPIC_BASE_URL=http://localhost:{bridge.port} ANTHROPIC_API_KEY=via-inspect-bridge"
+            await must(f"vd setup --path {DEPT} --nats {NATS}")
+            await must(f"{claude} nohup vd run --path {DEPT} --nats {NATS} --workdir /tmp/work > {RUN_LOG} 2>&1 &")
+            request_id = await must(f"python /opt/evals/channel.py send {shlex.quote(state.input_text)}")
+            await must(f"nohup python /opt/evals/channel.py watch {request_id} > {OUTBOX} 2> /tmp/watch.log &")
+            outcome, questions = await converse(state, minutes)
+        state.metadata.update(outcome=outcome, questions=questions)
+        _, status = await sh(f"vd status --path {DEPT} --nats {NATS}")
+        _, run_log = await sh(f"tail -c 20000 {RUN_LOG}")
+        transcript().info(f"Outcome: {outcome}\n\n{status}", source="department")
+        transcript().info(run_log, source="vd run log (last 20 kB)")
         return state
 
     return solve
+
+
+def _agent_model(name: str) -> str | None:
+    """Send each agent's Claude calls to the model it asked for, not the eval's --model."""
+    name = name.removeprefix("anthropic/")
+    return f"anthropic/{name}" if name.startswith("claude") else None
+
+
+PERSON = """You asked a software department for this:
+
+{request}
+{facts}
+The department sent you the message below. Reply as that person, in one to three sentences.
+Answer only from what you know above; if it does not cover the question, say they can decide.
+Do not write code or do the work for them."""
+
+
+async def converse(state: TaskState, minutes: int) -> tuple[str, list[dict]]:
+    """Read what the department sends the person, answer its questions, and stop when the request
+    is done or blocked (or the time is up). Returns the outcome and the questions with their answers."""
+    spec = state.metadata["spec"]
+    facts = f"\nWhat you know:\n{spec['person']}\n" if spec.get("person") else ""
+    person = get_model(role="person")
+    questions: list[dict] = []
+    seen = 0
+    deadline = time.monotonic() + minutes * 60
+    while time.monotonic() < deadline:
+        await anyio.sleep(5)
+        _, text = await sh(f"cat {OUTBOX} 2>/dev/null")
+        lines = text.splitlines()
+        for line in lines[seen:]:
+            env = json.loads(line)
+            to_person = env["to"] == "human" and (env.get("scope") or "main") == "main"
+            if env["type"] == "human.question" and env["payload"].get("expects_reply"):
+                question = env["payload"]["text"]
+                reply = await person.generate(
+                    [ChatMessageSystem(content=PERSON.format(request=state.input_text, facts=facts)), ChatMessageUser(content=question)]
+                )
+                questions.append({"from": env["from"], "question": question, "answer": reply.completion})
+                await must(f"python /opt/evals/channel.py reply {shlex.quote(env['reply_to'])} {shlex.quote(reply.completion)}")
+            elif env["type"] in ("task.done", "task.blocked") and to_person:
+                return env["type"].removeprefix("task."), questions
+        seen = len(lines)
+    return "timeout", questions
 
 
 # --- graders -----------------------------------------------------------------------------
@@ -165,6 +229,12 @@ async def state_check(grader: dict, state: TaskState, folder: Path):
         head = await must(f"git -C {GIT}/app.git rev-parse main")
         merged = head != state.metadata["start"]
         yield "merged", merged == expect["merged"], f"main {'moved to ' + head[:8] if merged else 'is unchanged'}"
+    if "outcome" in expect:
+        outcome = state.metadata.get("outcome")
+        yield "outcome", outcome == expect["outcome"], f"the request ended {outcome}"
+    if "asked_person" in expect:
+        asked = len(state.metadata.get("questions", []))
+        yield "asked_person", (asked > 0) == expect["asked_person"], f"{asked} question(s) to the person"
 
 
 async def static_analysis(grader: dict, state: TaskState, folder: Path):

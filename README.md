@@ -9,8 +9,9 @@ message bus, share work through git, and each runs under a dollar cap.
 Design docs: [Requirements](docs/requirements.md), [System design](docs/system-design.md) and
 [Architecture diagrams](docs/architecture-diagrams.md).
 
-This is **milestone 1: the local core**. The full department runs on one machine against
-a NATS server. Deployment to Kubernetes (Helm and KEDA) and the Slack channel come next.
+The full department runs on one machine against a NATS server (milestone 1), and deploys
+to Kubernetes with Helm and KEDA (milestone 2). The Slack channel and the Terraform samples
+come next.
 
 ## Requirements
 

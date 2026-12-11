@@ -25,6 +25,12 @@ from .base import HarnessRequest, HarnessResult, ToolError, ToolSpec
 
 SERVER = "vdept"
 BUILTIN_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "TodoWrite"]
+WEB_TOOLS = ["WebFetch", "WebSearch"]  # built into the SDK; an agent opts in with `web: true`
+
+
+def allowed_tools(request: HarnessRequest, plugin_servers: list[str]) -> list[str]:
+    web = WEB_TOOLS if request.agent.header.web else []
+    return BUILTIN_TOOLS + web + [f"mcp__{SERVER}__{t.name}" for t in request.tools] + plugin_servers
 
 
 def _sdk_tool(spec: ToolSpec):
@@ -57,7 +63,7 @@ class ClaudeHarness:
             effort=header.effort,
             cwd=str(request.cwd),
             mcp_servers={SERVER: server},
-            allowed_tools=BUILTIN_TOOLS + [f"mcp__{SERVER}__{t.name}" for t in request.tools] + plugin_servers,
+            allowed_tools=allowed_tools(request, plugin_servers),
             skills=plugin_skills if request.plugins else None,
             permission_mode="dontAsk",
             max_budget_usd=request.max_budget_usd,

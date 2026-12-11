@@ -69,6 +69,8 @@ class Runtime:
     renew_every: float = LEASE_RENEW_SECONDS
     poll_timeout: float = 1.0
     retry_base: float = 5.0  # first retry delay in seconds; doubles each attempt, capped at 60
+    # The commons plugins baked into this image by `vd build` (R10). Unset: fetch at task start.
+    commons_dir: Path | None = field(default_factory=lambda: Path(p) if (p := os.environ.get("VD_COMMONS_DIR")) else None)
 
     @property
     def names(self) -> Names:
@@ -96,6 +98,8 @@ class Runtime:
         names = list(dict.fromkeys([*(ref.plugins if ref else []), *agent.header.plugins]))
         if ref is None or not names:
             return []
+        if self.commons_dir is not None:  # in a built image: the plugins are already here
+            return commons.plugin_paths(self.commons_dir, names)
         sha = await commons.resolve(ref.url, ref.ref)
         root = await commons.fetch(ref.url, sha, self.workdir / "commons")
         return commons.plugin_paths(root, names)

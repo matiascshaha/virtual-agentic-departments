@@ -114,3 +114,23 @@ def nats_url(tmp_path: Path):
     yield f"nats://127.0.0.1:{port}"
     proc.terminate()
     proc.wait(5)
+
+
+@pytest.fixture
+def made(tmp_path: Path) -> Path:
+    """A fresh commons (R10), made with `vd commons init`."""
+    from vdept import commons
+
+    root = tmp_path / "agent-commons"
+    root.mkdir()
+    commons.init(root, "agent-commons", "Matias")
+    return root
+
+
+@pytest.fixture
+def remote(tmp_path: Path) -> Path:
+    """An empty bare repo to publish a commons to."""
+    bare = tmp_path / "remotes" / "agent-commons.git"
+    bare.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main"], cwd=bare, check=True)
+    return bare

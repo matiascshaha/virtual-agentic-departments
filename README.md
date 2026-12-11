@@ -65,6 +65,7 @@ kind: worker              # or manager
 model: claude-opus-5-5
 skills: [first-principles]
 repos: []                 # repos it always gets, on top of the ones a task names
+web: false                # true: allow the SDK's built-in WebFetch and WebSearch
 max_budget_usd: 5         # hard dollar cap per task
 timeout_minutes: 30
 retries: 3
@@ -91,9 +92,9 @@ uv run vd commons check -p my-commons          # for CI: the standard, exact pin
 ```
 
 The commons has one small plugin per job (`requirements-doc`, `code-review`, `testing`,
-`system-design`, `first-principles`, `web`), like Anthropic's official plugin marketplace. A
+`system-design`, `first-principles`), like Anthropic's official plugin marketplace. A
 department lists the ones every agent needs in `project.yaml`, and an agent's `soul.md` adds
-its own with `plugins: [web]`:
+its own with `plugins: [first-principles]`:
 
 ```yaml
 commons:
@@ -102,9 +103,16 @@ commons:
   plugins: [requirements-doc, system-design, code-review, testing]   # every agent gets these
 ```
 
-At each task start the runner resolves the ref, fetches that commit (cached) and loads the
-plugins into the agent: their skills, and their MCP servers. `vd validate` checks that the
-commons and every named plugin exist.
+`vd build` resolves the ref to one commit and bakes the plugins each agent uses into its
+image, with the commit as an image label (`vdept.commons.commit`) and their pinned `uvx` MCP
+servers pre-installed. Deployed agents never fetch the commons: no GitHub access or token in
+the cluster, and every run uses the commit the image was built with. A local `vd run` has no
+image, so it resolves the ref at each task start and fetches that commit (cached). Either way
+the agent gets the plugins' skills and MCP servers. `vd validate` checks that the commons and
+every named plugin exist.
+
+Web access is not a plugin: the Agent SDK has WebFetch and WebSearch built in. An agent that
+needs them opts in with `web: true` in its `soul.md`; agents without it get no web tools.
 
 ## Images (build and push)
 

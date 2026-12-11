@@ -14,7 +14,8 @@ repos: []
 
 # Shared skills and MCP servers every agent loads (R10). `vd commons init` creates one.
 # The commons has one plugin per job; list the ones every agent needs here, and an agent's
-# soul.md adds its own (for example `plugins: [web]`).
+# soul.md adds its own (for example `plugins: [first-principles]`). Web access is built in:
+# an agent opts in with `web: true` in its soul.md.
 # commons:
 #   url: github.com/you/agent-commons
 #   ref: stable          # a tag to follow, or an exact commit to pin

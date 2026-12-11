@@ -29,9 +29,16 @@ HEADER = """\
 # queues, the image version and the project name. Install KEDA once per cluster for
 # roles whose maxReplicas is above minReplicas.
 #
-# Secrets: create them once, for example
+# Secrets: the agents read ANTHROPIC_API_KEY (and GH_TOKEN) from the secret secrets.name.
+# Either create it once yourself:
 #   kubectl create secret generic {project}-secrets \\
 #     --from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=...
+# or have External Secrets fill it from a secret manager, and keep it in sync, with
+# secrets.external: `provider` is an External Secrets provider and `keys` maps each
+# variable to its name in the manager. For Google Cloud Secret Manager:
+#   external:
+#     provider: {{gcpsm: {{projectID: my-project}}}}
+#     keys: {{ANTHROPIC_API_KEY: anthropic-api-key}}
 """
 
 
@@ -68,7 +75,7 @@ def default_values(dept: Department, version: str, registry: str | None) -> dict
     return {
         "project": dept.project.project,
         "image": {"registry": registry or "", "version": version, "pullPolicy": "IfNotPresent", "pullSecrets": []},
-        "secrets": {"name": f"{dept.project.project}-secrets"},
+        "secrets": {"name": f"{dept.project.project}-secrets", "external": {"provider": {}, "keys": {}, "refreshInterval": "1h"}},
         "nats": {
             "enabled": True,
             "image": NATS_IMAGE,

@@ -21,8 +21,8 @@ from vdept.deploy import DeployError, Target
 class FakeCluster:
     """Answers kubectl the way a cluster would, and records every command."""
 
-    def __init__(self, keda: bool = True, secret: bool = True, reachable: bool = True):
-        self.keda, self.secret, self.reachable = keda, secret, reachable
+    def __init__(self, keda: bool = True, secret: bool = True, reachable: bool = True, eso: bool = True):
+        self.keda, self.secret, self.reachable, self.eso = keda, secret, reachable, eso
         self.calls: list[list[str]] = []
 
     def __call__(self, cmd):
@@ -34,6 +34,8 @@ class FakeCluster:
             return subprocess.CompletedProcess(cmd, 1, "", "connection refused")
         if deploy.KEDA_CRD in cmd:
             return subprocess.CompletedProcess(cmd, 0, f"customresourcedefinition/{deploy.KEDA_CRD}\n" if self.keda else "", "")
+        if deploy.ESO_CRD in cmd:
+            return subprocess.CompletedProcess(cmd, 0, f"customresourcedefinition/{deploy.ESO_CRD}\n" if self.eso else "", "")
         if "secret" in cmd:
             return subprocess.CompletedProcess(cmd, 0, "secret/demo-secrets\n" if self.secret else "", "")
         raise AssertionError(f"unexpected command {cmd}")
@@ -51,10 +53,13 @@ def cluster(monkeypatch):
     return fake
 
 
-def values(keda: bool = True, worker_max: int = 3) -> dict:
+GCP_SECRETS = {"provider": {"gcpsm": {"projectID": "my-project"}}, "keys": {"ANTHROPIC_API_KEY": "anthropic-api-key"}}
+
+
+def values(keda: bool = True, worker_max: int = 3, external: dict | None = None) -> dict:
     return {
         "keda": {"enabled": keda},
-        "secrets": {"name": "demo-secrets"},
+        "secrets": {"name": "demo-secrets", "external": external or {"provider": {}, "keys": {}}},
         "agents": {"manager": {"minReplicas": 1, "maxReplicas": 1}, "worker": {"minReplicas": 0, "maxReplicas": worker_max}},
     }
 
@@ -90,6 +95,15 @@ def test_preflight_warns_about_a_missing_secret_in_the_namespace(cluster):
     [warning] = deploy.preflight(values(), Target(namespace="agents"))
     assert "demo-secrets" in warning and "--namespace agents" in warning
     assert ["--namespace", "agents"] == cluster.calls[-1][1:3]
+
+
+def test_preflight_needs_external_secrets_to_fill_the_secret_from_a_manager(cluster):
+    cluster.secret = False  # External Secrets creates it after the install
+    assert deploy.preflight(values(external=GCP_SECRETS), Target()) == []
+    assert not any("secret" in c and deploy.ESO_CRD not in c for c in cluster.calls)
+    cluster.eso = False
+    with pytest.raises(DeployError, match="External Secrets"):
+        deploy.preflight(values(external=GCP_SECRETS), Target())
 
 
 def test_preflight_reports_an_unreachable_cluster(cluster):

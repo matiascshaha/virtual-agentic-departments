@@ -26,3 +26,21 @@ output "sessions_bucket" {
   description = "For the session store (R32), once the library has one."
   value       = google_storage_bucket.sessions.name
 }
+
+output "add_secret_values" {
+  description = "Run each once to store a secret's value. It asks without echoing, so the value stays out of your shell history."
+  value = {
+    for variable, id in var.secrets : variable =>
+    "read -rs \"?${variable}: \" V && printf %s \"$V\" | gcloud secrets versions add ${id} --project ${var.project_id} --data-file=- ; unset V"
+  }
+}
+
+output "secrets_values" {
+  description = "Put under `secrets:` in the department's deploy/chart/values.yaml, so the chart fills its secret from Secret Manager."
+  value = yamlencode({
+    external = {
+      provider = { gcpsm = { projectID = var.project_id } }
+      keys     = var.secrets
+    }
+  })
+}

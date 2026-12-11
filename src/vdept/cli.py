@@ -48,7 +48,7 @@ def init(
         shutil.copytree(src, path, dirs_exist_ok=True)
     project_file = path / "project.yaml"
     project_file.write_text(project_file.read_text().replace("__PROJECT__", name))
-    (path / ".gitignore").write_text(".vdept/\n")
+    (path / ".gitignore").write_text(".vdept/\n.env\n")
     typer.echo(f"Created department {name!r} in {path}")
     typer.echo("Next: add your repos to project.yaml, then run `vd validate`.")
 

@@ -185,6 +185,43 @@ Before installing, `vd deploy` stops if a role can scale but KEDA is not in the 
 (and prints the command to install it), and warns if the `<project>-secrets` secret is
 missing. The Helm release is named after the project.
 
+## Secrets
+
+The agents read `ANTHROPIC_API_KEY` (and `GH_TOKEN`) from their environment. That is all the
+library asks for: where you keep the keys is up to you.
+
+**On your machine**, set the variable however you like. Two ways that keep the key out of your
+shell history:
+
+```sh
+# a .env file with ANTHROPIC_API_KEY=... (`vd init` puts .env in .gitignore)
+uv run --env-file .env vd run
+
+# or the macOS Keychain: store it once (it asks for the key), then read it into a run
+security add-generic-password -a "$USER" -s anthropic-api-key -w
+ANTHROPIC_API_KEY=$(security find-generic-password -s anthropic-api-key -w) uv run vd run
+```
+
+**In a cluster**, the agents read the Kubernetes secret `<project>-secrets`. Either create it
+yourself with `kubectl create secret`, as above, or have
+[External Secrets](https://external-secrets.io) fill it from a secret manager and keep it in
+sync. It works with AWS, Google Cloud, Azure, Vault and others. Turn it on in
+`deploy/chart/values.yaml`, here with Google Cloud Secret Manager as the example:
+
+```yaml
+secrets:
+  name: my-dept-secrets
+  external:
+    provider: {gcpsm: {projectID: my-project}}   # any External Secrets provider
+    keys: {ANTHROPIC_API_KEY: anthropic-api-key}  # variable: its name in the secret manager
+    refreshInterval: 1h
+```
+
+External Secrets must be installed in the cluster, with read access to those secrets; the
+[GCP Terraform sample](samples/terraform/gcp/) does both. `vd deploy` stops if `keys` is set
+but External Secrets is missing. A changed key is copied in within `refreshInterval`, and the
+agents pick it up when their pods next start.
+
 ## How a request flows
 
 1. `vd ask` puts the request on the entry manager's queue. A manager copy takes it by

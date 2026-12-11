@@ -11,6 +11,7 @@ changes. `vd ship` puts the department on it with Helm, which you do whenever an
 | Images | Artifact Registry (one repo) | ECR (one repository per agent) |
 | Session bucket (R32) | GCS | S3 |
 | Autoscaler | KEDA (Helm) | KEDA (Helm) |
+| Agents' keys | Secret Manager, copied in by External Secrets (Helm) | a secret you create with `kubectl` |
 | Message bus | NATS inside the cluster, from the department's chart | the same |
 
 Neither sample creates a managed message bus yet. The library has only the NATS bus, so both
@@ -45,8 +46,20 @@ eval "$(terraform output -raw get_credentials)"   # on AWS: update_kubeconfig
 eval "$(terraform output -raw docker_login)"
 ```
 
-Store the agents' Claude key in the cluster, once. It asks for the key without echoing it,
-so it stays out of your shell history:
+**On GCP**, the sample makes an empty Secret Manager secret for each of the agents' keys
+(`secrets` in `terraform.tfvars`) and installs External Secrets with read access to them.
+Add each value once. Then put the `secrets_values` block under `secrets:` in the
+department's `deploy/chart/values.yaml`:
+
+```sh
+terraform output add_secret_values    # one command per key; each asks for the value without echoing it
+terraform output -raw secrets_values  # the block for values.yaml
+```
+
+Terraform never sees the values, so they are not in its state.
+
+**On AWS**, store the agents' Claude key in the cluster, once. It asks for the key without
+echoing it, so it stays out of your shell history:
 
 ```sh
 kubectl create namespace <project>

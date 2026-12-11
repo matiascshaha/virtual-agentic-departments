@@ -211,6 +211,40 @@ def test_build_bakes_each_agents_plugins_at_one_commit(department, made, remote)
     assert dockerfile.index("VD_COMMONS_DIR") < dockerfile.index("CMD ")
 
 
+def test_moving_the_commons_tag_gives_a_new_version(department, made, remote):
+    """A commons that follows a tag must change the image version when the tag moves (R10, R17)."""
+    first = publish(made, remote)
+    configure_commons(department, remote, ["hello"])
+    (department / ".gitignore").write_text(".vdept/\n")
+    commit_all(department)
+    dept = load(department)
+    before = images.version_for(dept)
+    assert before == images.image_version(department, commons_commit=first)
+    assert before.endswith(f"-c{first[: images.COMMONS_SHA_LEN]}")
+
+    (made / "plugins" / "hello" / "README.md").write_text("A new release.\n")
+    second = publish(made, remote)  # moves the stable tag
+    after = images.version_for(dept)
+    assert after != before and after.endswith(f"-c{second[: images.COMMONS_SHA_LEN]}")
+
+    # A build names the commit it baked, without resolving the ref again; --version still wins.
+    baked = images.BakedCommons(str(remote), "stable", "f" * 40, made)
+    assert images.version_for(dept, baked=baked).endswith("-cffffffff")
+    assert images.version_for(dept, "v9") == "v9"
+
+
+def test_build_and_its_version_use_one_commons_commit(department, made, remote, monkeypatch):
+    sha = publish(made, remote)
+    configure_commons(department, remote, ["hello"])
+    (department / ".gitignore").write_text(".vdept/\n")
+    commit_all(department)
+    seen = {}
+    monkeypatch.setattr(images, "build", lambda dept, ver, reg, agents=None, **kw: seen.update(ver=ver, baked=kw["baked"]) or [])
+    result = CliRunner().invoke(app, ["build", "-p", str(department)])
+    assert result.exit_code == 0, result.output
+    assert seen["baked"].commit == sha and seen["ver"].endswith(f"-c{sha[: images.COMMONS_SHA_LEN]}")
+
+
 def test_build_without_a_commons_bakes_nothing(department):
     docker = Recorder()
     images.build(load(department), "v1", docker=docker, log=lambda _: None)

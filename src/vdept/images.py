@@ -19,9 +19,10 @@ the commons, need no token for it, and run exactly the commit they were built wi
 Image names follow `<registry>/<project>-<agent>:<version>`. The version has two parts: the
 department's git commit, with `-dirty` when what goes into the images (project.yaml, agents/,
 skills/) has uncommitted changes (the generated chart in deploy/ does not count), then the
-library: `vd<library version>-<hash>`, where the hash covers the base image's contents. So
-upgrading or editing the library gives new tags even when the department has not changed,
-and the cluster pulls the new code. `--version` replaces the whole version. The library
+library: `vd<library version>-<hash>`, where the hash covers the base image's contents, and,
+when the department uses a commons, `c<commons commit>`. So upgrading the library or moving
+the commons tag gives new tags even when the department has not changed, and the cluster
+pulls the new code. `--version` replaces the whole version. The library
 never handles registry credentials: push uses the user's existing Docker login.
 """
 
@@ -55,6 +56,7 @@ DEPT_DIR = "/dept"
 COMMONS_DIR = "/opt/vdept-commons"
 UV_VERSION = "0.11.32"  # uvx runs the commons' MCP servers
 IMAGE_INPUTS = ("project.yaml", "agents", "skills")  # the department files copied into every agent image
+COMMONS_SHA_LEN = 8  # how much of the commons commit goes into the image version
 WORK_DIR = "/home/agent/work"
 
 BASE_DOCKERFILE = """\
@@ -127,8 +129,8 @@ def resolve_registry(flag: str | None, configured: str | None = None) -> str | N
     return registry
 
 
-def image_version(root: Path, override: str | None = None) -> str:
-    """The image version: --version if given, else `<commit>[-dirty]-<library_tag()>`."""
+def image_version(root: Path, override: str | None = None, commons_commit: str | None = None) -> str:
+    """The image version: --version if given, else `<commit>[-dirty]-<library_tag()>[-c<commons commit>]`."""
     if override:
         if not TAG_RE.match(override):
             raise ImageError(f"Version {override!r} is not a valid image tag (letters, digits, '_', '.', '-', at most 128).")
@@ -144,7 +146,31 @@ def image_version(root: Path, override: str | None = None) -> str:
         )
     # Only what goes into the images counts: the generated chart in deploy/ does not make them dirty.
     dirty = git("status", "--porcelain", "--", *IMAGE_INPUTS).stdout.strip()
-    return head.stdout.strip() + ("-dirty" if dirty else "") + "-" + library_tag()
+    version = head.stdout.strip() + ("-dirty" if dirty else "") + "-" + library_tag()
+    return version + (f"-c{commons_commit[:COMMONS_SHA_LEN]}" if commons_commit else "")
+
+
+def version_for(dept: Department, override: str | None = None, baked: BakedCommons | None = None) -> str:
+    """The image version for a department: `image_version`, with its commons resolved to a commit.
+
+    `baked` is the commons a build already resolved, so the build and its tag name one commit.
+    Without it the ref is resolved here (a `git ls-remote`, nothing is fetched). A commons that
+    follows a tag gives a new version whenever the tag moves.
+    """
+    if override:
+        return image_version(dept.root, override)
+    commit = baked.commit if baked else _resolve_commons_commit(dept)
+    return image_version(dept.root, commons_commit=commit)
+
+
+def _resolve_commons_commit(dept: Department) -> str | None:
+    ref = dept.project.commons
+    if ref is None:
+        return None
+    try:
+        return asyncio.run(commons.resolve(ref.url, ref.ref))
+    except commons.CommonsError as e:
+        raise ImageError(str(e)) from e
 
 
 @functools.cache

@@ -1,0 +1,8 @@
+# Only the eval sandbox (evals/environment/compose.yaml) builds from the repo root; `vd build`
+# makes its own build folder. Send just what that Dockerfile copies.
+*
+!pyproject.toml
+!README.md
+!src
+!evals/environment
+**/__pycache__

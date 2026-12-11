@@ -1,0 +1,15 @@
+# One trial: the department's container and its own NATS bus. Inspect starts a fresh copy for
+# every trial and removes it afterwards, so nothing carries over between trials.
+services:
+  default:
+    build:
+      context: ../..
+      dockerfile: evals/environment/Dockerfile
+    init: true
+    command: ["tail", "-f", "/dev/null"]
+    environment:
+      - ANTHROPIC_API_KEY        # from your shell; only the department solver uses it
+    depends_on: [nats]
+  nats:
+    image: nats:2.11-alpine
+    command: ["-js"]

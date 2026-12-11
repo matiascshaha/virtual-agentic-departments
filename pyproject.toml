@@ -29,6 +29,9 @@ dev = [
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.6",
 ]
+evals = [
+    "inspect-ai>=0.3.297",
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

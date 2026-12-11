@@ -30,7 +30,7 @@ def generate(department, *args: str):
 
 def test_generate_writes_one_chart_for_the_department(department):
     out, values, output = generate(department, "--registry", "ghcr.io/me")
-    assert {p.name for p in (out / "templates").iterdir()} == {"_helpers.tpl", "agents.yaml", "nats.yaml", "setup-job.yaml"}
+    assert {p.name for p in (out / "templates").iterdir()} == {"_helpers.tpl", "agents.yaml", "nats.yaml", "secrets.yaml", "setup-job.yaml"}
     meta = yaml.safe_load((out / "Chart.yaml").read_text())
     assert (meta["name"], meta["appVersion"]) == ("demo", "v1")
     assert values["image"] == {"registry": "ghcr.io/me", "version": "v1", "pullPolicy": "IfNotPresent", "pullSecrets": []}
@@ -116,3 +116,22 @@ def test_helm_renders_the_chart(department):
     manager = next(d for d in docs if (d["kind"], d["metadata"]["name"]) == ("Deployment", "demo-manager"))
     env = {e["name"]: e["value"] for e in manager["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert env == {"VD_NATS": "nats://demo-nats:4222", "VD_NATS_WAIT": "300"}
+
+
+@pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
+def test_helm_fills_the_secret_from_a_manager_only_when_asked(department):
+    out, _, _ = generate(department, "--registry", "ghcr.io/me")
+
+    def kinds(*args: str) -> dict:
+        rendered = subprocess.run(["helm", "template", "demo", str(out), *args], check=True, capture_output=True, text=True).stdout
+        return {d["kind"]: d for d in yaml.safe_load_all(rendered) if d}
+
+    assert "ExternalSecret" not in kinds()
+    docs = kinds(
+        "--set", "secrets.external.provider.gcpsm.projectID=my-project",
+        "--set", "secrets.external.keys.ANTHROPIC_API_KEY=anthropic-api-key",
+    )  # fmt: skip
+    assert docs["SecretStore"]["spec"]["provider"] == {"gcpsm": {"projectID": "my-project"}}
+    external = docs["ExternalSecret"]["spec"]
+    assert external["target"]["name"] == external["secretStoreRef"]["name"] == "demo-secrets"
+    assert external["data"] == [{"secretKey": "ANTHROPIC_API_KEY", "remoteRef": {"key": "anthropic-api-key"}}]

@@ -4,6 +4,9 @@
 #   - an Artifact Registry Docker repo for the agent images
 #   - a GCS bucket for agent sessions (R32; the library does not use it yet)
 #   - KEDA, which scales each worker role on its queue (R18)
+#   - Secret Manager secrets for the agents' keys, and External Secrets, which copies them
+#     into the cluster and keeps them in sync. Terraform makes the secrets empty: you add
+#     each value with gcloud, so no key is ever in Terraform's files or state.
 #
 # The department itself is not here: `vd ship` puts it on the cluster with Helm. The message
 # bus is the chart's in-cluster NATS until the Pub/Sub bus (R11) is built.
@@ -17,6 +20,7 @@ resource "google_project_service" "apis" {
     "container.googleapis.com",
     "artifactregistry.googleapis.com",
     "storage.googleapis.com",
+    "secretmanager.googleapis.com",
   ])
   service            = each.value
   disable_on_destroy = false
@@ -84,4 +88,37 @@ resource "helm_release" "keda" {
   version          = var.keda_version
   namespace        = "keda"
   create_namespace = true
+}
+
+# --- secrets ----------------------------------------------------------------------------
+
+data "google_project" "this" {}
+
+resource "google_secret_manager_secret" "agents" {
+  for_each  = var.secrets
+  secret_id = each.value
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "helm_release" "external_secrets" {
+  name             = "external-secrets"
+  repository       = "https://charts.external-secrets.io"
+  chart            = "external-secrets"
+  version          = var.external_secrets_version
+  namespace        = "external-secrets"
+  create_namespace = true
+}
+
+# External Secrets reads the secrets as its own Kubernetes service account, through
+# Workload Identity (on in every Autopilot cluster): no Google key file anywhere.
+resource "google_secret_manager_secret_iam_member" "external_secrets_read" {
+  for_each  = var.secrets
+  secret_id = google_secret_manager_secret.agents[each.key].id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "principal://iam.googleapis.com/projects/${data.google_project.this.number}/locations/global/workloadIdentityPools/${var.project_id}.svc.id.goog/subject/ns/${helm_release.external_secrets.namespace}/sa/external-secrets"
 }

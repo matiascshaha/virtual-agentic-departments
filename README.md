@@ -185,6 +185,44 @@ Before installing, `vd deploy` stops if a role can scale but KEDA is not in the 
 (and prints the command to install it), and warns if the `<project>-secrets` secret is
 missing. The Helm release is named after the project.
 
+## Secrets
+
+The agents read `ANTHROPIC_API_KEY` (and `GH_TOKEN`) from their environment. Keep each key in
+one place, Google Cloud Secret Manager, and have every run read it from there. The key is
+never in a file or in your shell history.
+
+Store it once. This asks for the key without echoing it:
+
+```sh
+read -rs "?Anthropic API key: " V && printf %s "$V" | gcloud secrets create anthropic-api-key --data-file=- ; unset V
+```
+
+To rotate the key, use `gcloud secrets versions add` in place of `create`.
+
+**On your machine**, sign in once with `gcloud auth login`. Then read the key into a run:
+
+```sh
+ANTHROPIC_API_KEY=$(gcloud secrets versions access latest --secret=anthropic-api-key) uv run vd run
+```
+
+**In a cluster**, External Secrets copies it into the `<project>-secrets` secret and keeps it
+in sync, so a rotated key reaches the agents within `refreshInterval` (1 hour) and their next
+restart. Turn it on in `deploy/chart/values.yaml`:
+
+```yaml
+secrets:
+  name: my-dept-secrets
+  external:
+    provider: {gcpsm: {projectID: my-project}}   # any External Secrets provider
+    keys: {ANTHROPIC_API_KEY: anthropic-api-key}  # variable: secret name in the manager
+    refreshInterval: 1h
+```
+
+External Secrets must be installed in the cluster, with read access to those secrets. The
+[GCP Terraform sample](samples/terraform/gcp/) does both and prints this block. `vd deploy`
+stops if `keys` is set but External Secrets is missing. With `keys` empty (the default), the
+chart uses a secret you create yourself with `kubectl create secret`, as above.
+
 ## How a request flows
 
 1. `vd ask` puts the request on the entry manager's queue. A manager copy takes it by

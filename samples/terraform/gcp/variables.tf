@@ -32,3 +32,17 @@ variable "force_destroy" {
   type        = bool
   default     = false
 }
+
+variable "secrets" {
+  description = "The agents' secrets: each environment variable they read, and the Secret Manager secret that holds it."
+  type        = map(string)
+  default = {
+    ANTHROPIC_API_KEY = "anthropic-api-key"
+  }
+}
+
+variable "external_secrets_version" {
+  description = "The External Secrets Helm chart version. It copies the secrets into the cluster."
+  type        = string
+  default     = "2.15.0"
+}

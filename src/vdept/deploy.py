@@ -19,6 +19,11 @@ KEDA_CRD = "scaledobjects.keda.sh"
 KEDA_INSTALL = (
     "helm repo add kedacore https://kedacore.github.io/charts && helm install keda kedacore/keda --namespace keda --create-namespace"
 )
+ESO_CRD = "externalsecrets.external-secrets.io"
+ESO_INSTALL = (
+    "helm repo add external-secrets https://charts.external-secrets.io && "
+    "helm install external-secrets external-secrets/external-secrets --namespace external-secrets --create-namespace"
+)
 
 
 class DeployError(Exception):
@@ -63,6 +68,13 @@ def _kubectl(target: Target, *args: str, namespaced: bool = False) -> list[str]:
     return cmd + list(args)
 
 
+def _has_crd(run: Run, target: Target, crd: str) -> bool:
+    found = run(_kubectl(target, "get", "crd", crd, "--ignore-not-found", "--output", "name"))
+    if found.returncode != 0:
+        raise DeployError(f"Could not reach the cluster: {found.stderr.strip() or 'kubectl failed'}")
+    return bool(found.stdout.strip())
+
+
 def preflight(values: dict[str, Any], target: Target, run: Run | None = None) -> list[str]:
     """Check the cluster before installing. Raises on what would make the install fail; returns warnings."""
     run = run or run_quiet
@@ -73,24 +85,28 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
     if shutil.which("kubectl") is None:
         return ["kubectl is not on PATH, so the cluster was not checked for KEDA or the secrets."]
     warnings = []
-    if needs_keda(values):
-        found = run(_kubectl(target, "get", "crd", KEDA_CRD, "--ignore-not-found", "--output", "name"))
-        if found.returncode != 0:
-            raise DeployError(f"Could not reach the cluster: {found.stderr.strip() or 'kubectl failed'}")
-        if not found.stdout.strip():
+    if needs_keda(values) and not _has_crd(run, target, KEDA_CRD):
+        raise DeployError(
+            "KEDA is not installed in this cluster, and roles that scale need it (R18). Install it once:\n"
+            f"  {KEDA_INSTALL}\n"
+            "Or set keda.enabled: false in values.yaml to run every role at its minReplicas."
+        )
+    secrets = values.get("secrets") or {}
+    secret = secrets.get("name")
+    if (secrets.get("external") or {}).get("keys"):
+        if not _has_crd(run, target, ESO_CRD):
             raise DeployError(
-                "KEDA is not installed in this cluster, and roles that scale need it (R18). Install it once:\n"
-                f"  {KEDA_INSTALL}\n"
-                "Or set keda.enabled: false in values.yaml to run every role at its minReplicas."
+                f"values.yaml fills {secret!r} from a secret manager (secrets.external), which needs External Secrets "
+                f"in the cluster. Install it once:\n  {ESO_INSTALL}"
             )
-    secret = (values.get("secrets") or {}).get("name")
-    if secret:
+    elif secret:
         found = run(_kubectl(target, "get", "secret", secret, "--ignore-not-found", "--output", "name", namespaced=True))
         if found.returncode == 0 and not found.stdout.strip():
             warnings.append(
                 f"Secret {secret!r} is missing, so the agents have no ANTHROPIC_API_KEY or GH_TOKEN. Create it:\n"
                 f"  {' '.join(_kubectl(target, 'create', 'secret', 'generic', secret, namespaced=True))} "
-                "--from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=..."
+                "--from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=...\n"
+                "Or fill it from a secret manager with secrets.external in values.yaml."
             )
     return warnings
 

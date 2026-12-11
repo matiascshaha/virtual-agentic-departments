@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -27,14 +26,6 @@ def add_mcp(root: Path, servers: dict, plugin: str = "hello") -> None:
     write_json(root / "plugins" / plugin / "mcp.json", {"$schema": commons.MCP_SCHEMA, "mcpServers": servers})
 
 
-@pytest.fixture
-def made(tmp_path: Path) -> Path:
-    root = tmp_path / "agent-commons"
-    root.mkdir()
-    commons.init(root, "agent-commons", "Matias")
-    return root
-
-
 def messages(problems) -> str:
     return "\n".join(str(p) for p in problems)
 
@@ -54,7 +45,7 @@ def test_claude_mcp_translation(made: Path):
         made,
         {
             "local": {"type": "stdio", "command": "./bin/server", "args": ["--data", "${PLUGIN_DATA}/db"], "env": {"MODE": "fast"}},
-            "pinned": {"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch==2025.4.7"], "cwd": "./work"},
+            "pinned": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"], "cwd": "./work"},
             "remote": {"type": "streamable-http", "url": "https://mcp.example.com/mcp", "headers": {"X-Tenant": "acme"}},
             "legacy": {"type": "sse", "url": "http://localhost:8080/sse"},
         },
@@ -115,7 +106,7 @@ def test_mcp_rules(made: Path, server: dict, expected: str):
     "server",
     [
         {"type": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything@2025.7.1"]},
-        {"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch==2025.4.7"]},
+        {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]},
         {"type": "stdio", "command": "uvx", "args": ["--from", "some-mcp==1.2.3", "some-mcp-server"]},
         {"type": "stdio", "command": "docker", "args": ["run", "-i", "--rm", "ghcr.io/x/mcp@sha256:" + "a" * 64]},
         {"type": "stdio", "command": "python3", "args": ["./server.py"], "env": {"LOG_LEVEL": "info"}},
@@ -163,7 +154,7 @@ def test_cli_commands(tmp_path: Path):
     result = runner.invoke(app, ["commons", "init", str(target), "--owner", "Team"])
     assert result.exit_code == 0, result.output
     assert runner.invoke(app, ["commons", "check", "-p", str(target)]).exit_code == 0
-    add_mcp(target, {"s": {"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch==2025.4.7"]}})
+    add_mcp(target, {"s": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]}})
     failed = runner.invoke(app, ["commons", "check", "-p", str(target)])
     assert failed.exit_code == 1 and "out of date" in failed.output
     built = runner.invoke(app, ["commons", "build", "-p", str(target)])
@@ -186,14 +177,6 @@ def publish(made: Path, remote: Path) -> str:
     return git(made, "rev-parse", "HEAD").strip()
 
 
-@pytest.fixture
-def remote(tmp_path: Path) -> Path:
-    bare = tmp_path / "remotes" / "agent-commons.git"
-    bare.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main"], cwd=bare, check=True)
-    return bare
-
-
 async def test_resolve_and_fetch_follow_the_tag(made: Path, remote: Path, tmp_path: Path):
     first = publish(made, remote)
     assert await commons.resolve(str(remote), "stable") == first
@@ -214,8 +197,8 @@ async def test_resolve_and_fetch_follow_the_tag(made: Path, remote: Path, tmp_pa
 
     with pytest.raises(commons.CommonsError, match="no tag or branch named 'nope'"):
         await commons.resolve(str(remote), "nope")
-    with pytest.raises(commons.CommonsError, match="no built plugin named web"):
-        commons.plugin_paths(newer, ["hello", "web"])
+    with pytest.raises(commons.CommonsError, match="no built plugin named tools"):
+        commons.plugin_paths(newer, ["hello", "tools"])
 
 
 def configure_commons(department: Path, remote: Path, plugins: list[str], agent_plugins: dict[str, list[str]] | None = None) -> None:
@@ -228,12 +211,12 @@ def configure_commons(department: Path, remote: Path, plugins: list[str], agent_
 
 
 async def test_agents_get_the_commons_plugins(department: Path, made: Path, remote: Path):
-    web = made / "plugins/web"
-    write_json(web / "plugin.json", {"$schema": commons.PLUGIN_SCHEMA, "name": "web", "description": "Read web pages."})
-    add_mcp(made, {"fetch": {"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch==2025.4.7"]}}, plugin="web")
+    tools = made / "plugins/tools"
+    write_json(tools / "plugin.json", {"$schema": commons.PLUGIN_SCHEMA, "name": "tools", "description": "Example MCP tools."})
+    add_mcp(made, {"time": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]}}, plugin="tools")
     assert commons.build(made)[1] == []
     publish(made, remote)
-    configure_commons(department, remote, ["hello"], {"worker": ["web"]})
+    configure_commons(department, remote, ["hello"], {"worker": ["tools"]})
     seen: dict[str, list[str]] = {}
 
     async def manager(request, call):
@@ -248,7 +231,7 @@ async def test_agents_get_the_commons_plugins(department: Path, made: Path, remo
     async def worker(request, call):
         seen["worker"] = [p.name for p in request.plugins]
         assert (request.plugins[0] / "skills/hello/SKILL.md").is_file()
-        assert json.loads((request.plugins[1] / ".mcp.json").read_text())["mcpServers"]["fetch"]["command"] == "uvx"
+        assert json.loads((request.plugins[1] / ".mcp.json").read_text())["mcpServers"]["time"]["command"] == "uvx"
         return await call("finish_task", status="done", summary="ok")
 
     rt, _ = make_runtime(department, {"manager": manager, "worker": worker})
@@ -264,7 +247,7 @@ async def test_agents_get_the_commons_plugins(department: Path, made: Path, remo
         stop.set()
         await asyncio.gather(*tasks, return_exceptions=True)
     assert is_final(env), env
-    assert seen == {"manager": ["hello"], "worker": ["hello", "web"]}
+    assert seen == {"manager": ["hello"], "worker": ["hello", "tools"]}
 
 
 async def test_a_missing_plugin_fails_the_task_with_a_clear_reason(department: Path, made: Path, remote: Path):
@@ -316,7 +299,7 @@ def test_plugins_without_a_commons_are_an_error(department: Path):
 
 
 def test_claude_grants_name_skills_and_mcp_servers(made: Path):
-    add_mcp(made, {"page-reader": {"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch==2026.11.4"]}})
+    add_mcp(made, {"page-reader": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]}})
     commons.build(made)
     # Names as Claude Code reports them: skill "hello:hello", tool "mcp__plugin_hello_page-reader__fetch".
     assert commons.claude_grants(made / "plugins/hello") == (["hello:hello"], ["mcp__plugin_hello_page-reader"])

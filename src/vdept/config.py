@@ -107,6 +107,7 @@ class SoulHeader(_Strict):
     repos: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
     plugins: list[str] = Field(default_factory=list)  # extra commons plugins for this agent
+    web: bool = False  # opt in to the SDK's built-in WebFetch and WebSearch tools
     max_budget_usd: float = Field(default=5.0, gt=0)
     timeout_minutes: float = Field(default=30.0, gt=0)
     retries: int = Field(default=3, ge=0)

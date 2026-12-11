@@ -27,15 +27,20 @@ Docker must be running (`colima start`). Install the tools with `uv sync --group
         --model mockllm/model                                                       # the plumbing, $0
     uv run inspect view                                                             # scores and transcripts
 
-The real run reads the Anthropic key from Google Cloud Secret Manager (secret `anthropic-api-key`;
-see "Secrets" in the main README). Sign in once with `gcloud auth login`, then:
+The real run needs `ANTHROPIC_API_KEY` in its environment, from wherever you keep it. With a
+`.env` file:
 
-    ANTHROPIC_API_KEY=$(gcloud secrets versions access latest --secret=anthropic-api-key) \
+    uv run --env-file .env inspect eval evals/department.py -T agent=department -T trials=1 \
+        --model anthropic/claude-sonnet-5-5
+
+Or with the key in the macOS Keychain, stored once with
+`security add-generic-password -a "$USER" -s anthropic-api-key -w`:
+
+    ANTHROPIC_API_KEY=$(security find-generic-password -s anthropic-api-key -w) \
         uv run inspect eval evals/department.py -T agent=department -T trials=1 \
         --model anthropic/claude-sonnet-5-5
 
-The key stays on your machine: the agents'
-Claude calls go through Inspect's sandbox agent bridge, a proxy in the sandbox. That is also
+The key stays on your machine: the agents' Claude calls go through Inspect's sandbox agent bridge, a proxy in the sandbox. That is also
 how every call ends up in the log, with tokens and timing. Each agent keeps the model its
 `soul.md` names. `--model` is the person's model (the `person` role), plus any call that does
 not name a Claude model. Each agent's `max_budget_usd` still caps what one task can spend.

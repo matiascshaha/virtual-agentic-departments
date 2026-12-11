@@ -65,6 +65,8 @@ FROM python:3.12-slim
 RUN apt-get update \\
  && apt-get install -y --no-install-recommends git gh ca-certificates openssh-client \\
  && rm -rf /var/lib/apt/lists/*
+# git authenticates to GitHub with GH_TOKEN, from the department's secret, through gh (R23).
+RUN git config --system credential.https://github.com.helper '!gh auth git-credential'
 COPY requirements.txt /opt/vdept/requirements.txt
 RUN pip install --no-cache-dir -r /opt/vdept/requirements.txt uv=={uv}
 COPY vdept /opt/vdept/vdept

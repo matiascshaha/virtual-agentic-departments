@@ -213,7 +213,8 @@ accepts: A task from a manager with its goal, the repos, the files it owns and i
 kind: worker
 model: claude-opus-5-5
 skills: []
-plugins: [web]
+plugins: []
+web: false                # true: allow the SDK's built-in WebFetch and WebSearch
 repos: []
 max_budget_usd: 5
 timeout_minutes: 30
@@ -248,12 +249,12 @@ agent-commons/
     testing/                        writes and runs tests, reports failures
     system-design/                  designs the structure for parallel work
     first-principles/               opt-in: the first-principles recipe (R34)
-    web/                            opt-in: read web pages
-      plugin.json
+    <plugin with an MCP server>/
       mcp.json                      Agent Plugins MCP servers (pinned, no secrets)
-      .claude-plugin/plugin.json    generated for Claude Code
       .mcp.json                     generated for Claude Code
 ```
+
+**Web access is built in, not a plugin (decided Dec 11).** The Agent SDK ships WebFetch and WebSearch, so the commons no longer carries a web plugin with an MCP fetch server: it duplicated the built-in tools and added a pinned package to every image that used it. An agent that needs the web sets `web: true` in its soul.md, and only those agents get the two tools; the rest have no web access, which keeps per-agent opt-in. A commons MCP server is for what the SDK does not have.
 
 A plugin is a bundle of skills and MCP servers for one job, which agents take as one unit. The commons follows the shape of Anthropic's official plugin marketplace (anthropics/claude-plugins-official): one small plugin per job, named in kebab-case after it, each with a README, so an agent lists exactly what it needs and no plugin grows into a grab bag. Plugin names are permanent, because departments refer to them; a new job gets a new plugin. Each skill is a folder with a SKILL.md, in the open Agent Skills format. Each MCP server is pinned to an exact package version (for example `uvx some-mcp==1.2.3`) or is a server URL the owner runs. Secrets never go in the commons, as the standard requires: an MCP server that needs a credential gets it from the environment of the agent that runs it.
 

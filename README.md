@@ -183,7 +183,41 @@ uv run vd deploy -n agents --context kind-dev --wait   # another namespace or cl
 
 Before installing, `vd deploy` stops if a role can scale but KEDA is not in the cluster
 (and prints the command to install it), and warns if the `<project>-secrets` secret is
-missing. The Helm release is named after the project.
+missing or lacks one of its two keys. The Helm release is named after the project.
+
+### Secrets: the Claude key and GitHub access
+
+Every agent gets the `<project>-secrets` secret as environment variables. It holds two keys:
+
+- `ANTHROPIC_API_KEY`, for Claude.
+- `GH_TOKEN`, for GitHub. The images set git up to use it, through `gh`, so agents clone
+  private repos, push branches and open and merge pull requests with it (R23). On your own
+  machine, `vd run` uses your normal git login instead.
+
+For `GH_TOKEN`, create a **fine-grained personal access token** at
+<https://github.com/settings/personal-access-tokens/new>:
+
+- **Repository access:** only the department's repos (project.yaml) and its context repo.
+- **Permissions:** Contents read and write, Pull requests read and write. Add Workflows
+  read and write only if agents should edit `.github/workflows`.
+- **Expiration:** set one and renew it. A token that expires stops pushes, not the department.
+
+Pushes and pull requests show up as the token's owner; commits keep each agent's name. Any
+agent holding the token can merge, so what keeps unverified work out of `main` is that the
+merge tool merges only once the success criteria pass (R33), plus a branch rule on each repo:
+require a pull request and passing checks on `main`, and block force pushes.
+
+Create the secret without the values reaching your shell history. Each `read -s` asks for a
+value and does not echo it:
+
+```sh
+read -s "CLAUDE?Anthropic API key: "; echo; read -s "GH?GitHub token: "; echo
+kubectl -n <namespace> create secret generic <project>-secrets \
+  --from-literal=ANTHROPIC_API_KEY="$CLAUDE" --from-literal=GH_TOKEN="$GH"; unset CLAUDE GH
+```
+
+To replace it later, `kubectl -n <namespace> delete secret <project>-secrets`, create it
+again, then `kubectl -n <namespace> rollout restart deployment` so the agents pick it up.
 
 ## How a request flows
 

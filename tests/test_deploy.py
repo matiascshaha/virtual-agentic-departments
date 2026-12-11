@@ -23,6 +23,7 @@ class FakeCluster:
 
     def __init__(self, keda: bool = True, secret: bool = True, reachable: bool = True):
         self.keda, self.secret, self.reachable = keda, secret, reachable
+        self.secret_keys = ["ANTHROPIC_API_KEY", "GH_TOKEN"]
         self.calls: list[list[str]] = []
 
     def __call__(self, cmd):
@@ -35,7 +36,8 @@ class FakeCluster:
         if deploy.KEDA_CRD in cmd:
             return subprocess.CompletedProcess(cmd, 0, f"customresourcedefinition/{deploy.KEDA_CRD}\n" if self.keda else "", "")
         if "secret" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, "secret/demo-secrets\n" if self.secret else "", "")
+            assert any(a.startswith("go-template=") for a in cmd), "only the key names are read"
+            return subprocess.CompletedProcess(cmd, 0, "\n".join(["secret", *self.secret_keys]) + "\n" if self.secret else "", "")
         raise AssertionError(f"unexpected command {cmd}")
 
     def helm(self) -> list[list[str]]:
@@ -90,6 +92,16 @@ def test_preflight_warns_about_a_missing_secret_in_the_namespace(cluster):
     [warning] = deploy.preflight(values(), Target(namespace="agents"))
     assert "demo-secrets" in warning and "--namespace agents" in warning
     assert ["--namespace", "agents"] == cluster.calls[-1][1:3]
+
+
+def test_preflight_names_the_keys_a_secret_is_missing(cluster):
+    assert deploy.preflight(values(), Target()) == []
+    cluster.secret_keys = ["ANTHROPIC_API_KEY"]
+    [warning] = deploy.preflight(values(), Target())
+    assert "no GH_TOKEN" in warning and "push branches" in warning
+    cluster.secret_keys = []
+    [warning] = deploy.preflight(values(), Target())
+    assert "no ANTHROPIC_API_KEY or GH_TOKEN" in warning
 
 
 def test_preflight_reports_an_unreachable_cluster(cluster):

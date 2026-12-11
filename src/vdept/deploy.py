@@ -16,6 +16,12 @@ from pathlib import Path
 from typing import Any
 
 KEDA_CRD = "scaledobjects.keda.sh"
+# What the agents read from the department's secret, and what goes wrong without it.
+SECRET_KEYS = {
+    "ANTHROPIC_API_KEY": "the agents cannot reach Claude",
+    "GH_TOKEN": "the agents cannot clone private repos, push branches or open pull requests",
+}
+SECRET_KEYS_TEMPLATE = '{{"secret\\n"}}{{range $k, $v := .data}}{{$k}}{{"\\n"}}{{end}}'
 KEDA_INSTALL = (
     "helm repo add kedacore https://kedacore.github.io/charts && helm install keda kedacore/keda --namespace keda --create-namespace"
 )
@@ -85,13 +91,25 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
             )
     secret = (values.get("secrets") or {}).get("name")
     if secret:
-        found = run(_kubectl(target, "get", "secret", secret, "--ignore-not-found", "--output", "name", namespaced=True))
-        if found.returncode == 0 and not found.stdout.strip():
-            warnings.append(
-                f"Secret {secret!r} is missing, so the agents have no ANTHROPIC_API_KEY or GH_TOKEN. Create it:\n"
-                f"  {' '.join(_kubectl(target, 'create', 'secret', 'generic', secret, namespaced=True))} "
-                "--from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=..."
+        # Only the key names are read, never the values.
+        listed = run(
+            _kubectl(
+                target, "get", "secret", secret, "--ignore-not-found", "--output", f"go-template={SECRET_KEYS_TEMPLATE}", namespaced=True
             )
+        )
+        if listed.returncode == 0:
+            lines = listed.stdout.split()
+            create = " ".join(_kubectl(target, "create", "secret", "generic", secret, namespaced=True))
+            if not lines:
+                warnings.append(
+                    f"Secret {secret!r} is missing, so the agents have no ANTHROPIC_API_KEY or GH_TOKEN. Create it "
+                    f"(see the README's 'Secrets' section to keep the values out of your shell history):\n  {create} "
+                    "--from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=..."
+                )
+            else:
+                missing = [key for key in SECRET_KEYS if key not in lines[1:]]
+                if missing:
+                    warnings.append(f"Secret {secret!r} has no {' or '.join(missing)}: {'; '.join(SECRET_KEYS[k] for k in missing)}.")
     return warnings
 
 

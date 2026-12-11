@@ -162,7 +162,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R6 | Which capabilities are mandatory on every platform and which are best-effort? |
 | R7 | What is the trust boundary between agents and between platforms? |
 | R13 | What else belongs in the project file? |
-| R17 | ~~How are versions assigned?~~ Decided Dec 10: the department's git commit, with `-dirty` for uncommitted changes, then the library version and a hash of the library, so a library upgrade gives new tags; `--version` replaces the whole version. |
+| R17 | ~~How are versions assigned?~~ Decided Dec 10: the department's git commit, with `-dirty` for uncommitted changes, then the library version and a hash of the library, then the commons commit when there is a commons, so a library upgrade or a moved commons tag gives new tags; `--version` replaces the whole version. |
 | R18 | Does the Terraform sample (R19) install KEDA? |
 | R19 | Who maintains the samples as cloud services change? |
 

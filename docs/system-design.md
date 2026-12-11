@@ -404,4 +404,4 @@ The steps are separate because CI pipelines usually build and push on every merg
 
 **Open questions:**
 
-- **Decided (Dec 10):** image versions are the department's git commit, with `-dirty` when its folder has uncommitted changes, followed by the library version and a hash of the library (`<commit>[-dirty]-vd<version>-<hash>`), so a library upgrade gives new tags; `--version` replaces the whole version.
+- **Decided (Dec 10):** image versions are the department's git commit, with `-dirty` when its folder has uncommitted changes, followed by the library version and a hash of the library, then the commons commit when there is a commons (`<commit>[-dirty]-vd<version>-<hash>[-c<commons commit>]`), so a library upgrade or a moved commons tag gives new tags; `--version` replaces the whole version.

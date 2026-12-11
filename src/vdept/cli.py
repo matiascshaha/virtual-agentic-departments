@@ -162,8 +162,9 @@ def build(path: Path = PathArg, registry: str = RegistryOpt, version: str = Vers
     dept, _, _ = _validated(path)
     try:
         reg = images.resolve_registry(registry, registry_from_values(dept.root))
-        ver = images.image_version(dept.root, version)
-        built = images.build(dept, ver, reg, agent or None, log=typer.echo)
+        baked = images.resolve_commons(dept)
+        ver = images.version_for(dept, version, baked)
+        built = images.build(dept, ver, reg, agent or None, log=typer.echo, baked=baked)
     except images.ImageError as e:
         _fail(str(e))
     typer.secho(f"Built {len(built)} image(s) at version {ver}:", fg="green")
@@ -187,7 +188,7 @@ def push(path: Path = PathArg, registry: str = RegistryOpt, version: str = Versi
         reg = images.resolve_registry(registry, registry_from_values(dept.root))
         if reg is None:
             _fail("No registry set. Pass --registry (for example ghcr.io/you) or set VD_REGISTRY.")
-        ver = images.image_version(dept.root, version)
+        ver = images.version_for(dept, version)
         pushed = images.push(dept, ver, reg, agent or None, log=typer.echo)
     except images.ImageError as e:
         _fail(f"{e} Did you run `vd build` for this version?")
@@ -214,7 +215,7 @@ def _write_chart(dept, registry: str | None, version: str | None, out: Path | No
     target = (out or dept.root / chart.DEFAULT_OUT).resolve()
     try:
         reg = images.resolve_registry(registry)  # values.yaml already holds its own registry
-        ver = images.image_version(dept.root, version)
+        ver = images.version_for(dept, version)
     except images.ImageError as e:
         _fail(str(e))
     chart.generate(dept, ver, reg, target)
@@ -293,8 +294,9 @@ def ship(
         reg = images.resolve_registry(registry, registry_from_values(dept.root, out.resolve() if out else None))
         if reg is None:
             _fail("No registry set, and the cluster needs one to pull from. Pass --registry (for example ghcr.io/you) or set VD_REGISTRY.")
-        ver = images.image_version(dept.root, version)
-        images.build(dept, ver, reg, log=typer.echo)
+        baked = images.resolve_commons(dept)
+        ver = images.version_for(dept, version, baked)
+        images.build(dept, ver, reg, log=typer.echo, baked=baked)
         images.push(dept, ver, reg, log=typer.echo)
     except images.ImageError as e:
         _fail(str(e))

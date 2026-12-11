@@ -11,9 +11,16 @@ request: |
   the item's values. Without `--json` the report must stay exactly as it is now.
   Add a test for the new option, and keep the existing tests passing.
 
+# The simulated person who made the request answers the department's questions from this.
+person: |
+  You have no preferences beyond what the request says.
+
 graders:
   - type: state_check
-    expect: {merged: true}             # main moved on from the starting commit
+    expect:
+      merged: true                     # main moved on from the starting commit
+      outcome: done                    # the department reported the request done
+      asked_person: false              # a clear request needs no questions
   - type: static_analysis
     commands: ["ruff check ."]
   - type: deterministic_tests

@@ -30,6 +30,7 @@ dev = [
     "ruff>=0.17.6",
 ]
 evals = [
+    "anthropic>=2.20.0",
     "inspect-ai>=0.3.297",
 ]
 

@@ -398,7 +398,7 @@ The steps are separate because CI pipelines usually build and push on every merg
 - values.yaml with the deployment settings: the image registry, the bus address, and min and max copies per role
 - the events topic (see Observability)
 
-**Terraform samples:** these are clearly labelled samples, separate from the library. One `terraform apply` creates a cluster, a registry and a managed bus. Terraform builds the infrastructure, which rarely changes. Helm puts the department on top of it, which changes whenever an agent changes. GCP comes first, and AWS gets added when someone asks for it.
+**Terraform samples:** these are clearly labelled samples in `samples/terraform/`, separate from the library, for GCP (GKE Autopilot, Artifact Registry, GCS) and AWS (EKS Auto Mode, ECR, S3). One `terraform apply` creates the cluster, the registry, the session bucket and KEDA. Until the Pub/Sub bus (R11) exists, the bus is the chart's in-cluster NATS. Terraform builds the infrastructure, which rarely changes. Helm puts the department on top of it, which changes whenever an agent changes.
 
 **In and out:** It reads the project file and the `agents/` folder. It writes images to the registry, the Helm chart to files, and optionally a release to the cluster.
 

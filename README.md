@@ -10,8 +10,8 @@ Design docs: [Requirements](docs/requirements.md), [System design](docs/system-d
 [Architecture diagrams](docs/architecture-diagrams.md).
 
 The full department runs on one machine against a NATS server (milestone 1), and deploys
-to Kubernetes with Helm and KEDA (milestone 2). The Slack channel and the Terraform samples
-come next.
+to Kubernetes with Helm and KEDA (milestone 2). [Terraform samples](samples/terraform/) create
+the cloud infrastructure on GCP or AWS. The Slack channel comes next.
 
 ## Requirements
 

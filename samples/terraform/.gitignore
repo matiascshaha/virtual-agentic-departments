@@ -1,0 +1,7 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+crash.log
+# Written by whichever tool ran init (Terraform or OpenTofu name providers differently), so each user makes their own.
+.terraform.lock.hcl

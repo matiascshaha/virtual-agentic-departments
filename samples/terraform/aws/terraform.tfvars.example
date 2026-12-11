@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars and fill in.
+region  = "us-east-1"
+project = "demo"                 # project: in your project.yaml
+agents  = ["manager", "worker"]  # every agent folder under agents/

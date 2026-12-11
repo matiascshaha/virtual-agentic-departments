@@ -55,7 +55,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R16 | Library generates deploy files, never deploys | The generate command (R18) reads project.yaml and the agents/ folder and writes a ready-to-run deploy file, one Helm chart for Kubernetes. Kubernetes is the only target. Local runs use a local cluster such as kind or minikube. It includes the bus, a one-time setup step that creates every topic, the manager, every agent (base image plus its folder, with agent name and bus address filled in from the naming rules) and the channel adapters. The user supplies secrets such as the Slack token and runs the file themselves. | Decided |
 | R17 | Canonical images and registry | An agent's image is the library base image plus its folder by default; only agents that need extra tools add their own Dockerfile in their folder. The image registry is set once in the Helm values.yaml (push can also take a --registry flag), and image names follow `<registry>/<project>-<agent>:<version>`. Pushing uses the user's existing Docker login; the library never handles credentials. | Decided |
 | R18 | Build and deploy commands | build builds the images, push pushes them to the registry, generate renders one Helm chart for the whole department, deploy applies it to the cluster with Helm, and ship runs build, push and deploy. In the chart each agent gets its name and bus address, each role's copies scale on the number of tasks waiting in its bus queue, using KEDA (Kubernetes Event-Driven Autoscaling). generate writes the KEDA scaling rules into the chart for each role, and the user installs KEDA once per cluster. The bus is in-cluster (like NATS) or managed (like GCP Pub/Sub). generate is the canonical step; deploy is a convenience only. The user sets only the registry and the cluster. build (images) and generate (deploy files) stay separate commands. | Decided |
-| R19 | Terraform samples for infrastructure | Clearly labelled samples, separate from the library, create the cluster, registry, managed bus and session store bucket in one terraform apply. Terraform handles the infrastructure layer and Helm handles the department layer. GCP comes first; AWS is added when someone asks. | Decided |
+| R19 | Terraform samples for infrastructure | Clearly labelled samples, separate from the library, create the cluster, registry, managed bus and session store bucket in one terraform apply. Terraform handles the infrastructure layer and Helm handles the department layer. There are samples for GCP and AWS (decided Dec 10), and each installs KEDA. Until the Pub/Sub bus (R11) exists, both use the chart's in-cluster NATS. | Decided |
 | R25 | Canonical agent folder | Every agent is a folder with the same required files (soul.md, agents.md) and a fixed soul.md header: name, purpose and what it accepts. The folder name is the agent name, and names are unique in a project. | Decided |
 | R26 | Validation before shipping | A validate step checks every agent folder, unique names, that every reference exists (routes, relationships, entry agents, repos), the deploy settings and that the department has a manager role. Errors, including a missing manager, stop build and deploy. | Decided |
 | R27 | Derived names and addresses | Images, topics, mailboxes and deployments are derived from the project name plus the agent name. Users never write addresses by hand. | Decided |
@@ -163,7 +163,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R7 | What is the trust boundary between agents and between platforms? |
 | R13 | What else belongs in the project file? |
 | R17 | ~~How are versions assigned?~~ Decided Dec 10: the department's git commit, with `-dirty` for uncommitted changes, then the library version and a hash of the library, so a library upgrade gives new tags; `--version` replaces the whole version. |
-| R18 | Does the Terraform sample (R19) install KEDA? |
+| R18 | ~~Does the Terraform sample (R19) install KEDA?~~ Decided Dec 10: yes, both samples install it with Helm. |
 | R19 | Who maintains the samples as cloud services change? |
 
 ### Cross-cutting
@@ -183,7 +183,6 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 **\[restated\]** from parked items; none are commitments.
 
 - An optional hierarchy enforcement layer (org tree in the project file, bus permissions).
-- AWS Terraform samples, added when someone asks (R19).
 - Other deploy targets beyond Helm (R16).
 - Signed commons releases that the runner verifies, scanning in CI and staged rollout of commons updates (R10).
 - A hosted service in front of the commons, for a log of every fetch and short-lived credentials per agent (R10).

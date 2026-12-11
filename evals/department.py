@@ -12,13 +12,16 @@ the department starts from, the hidden tests, and a reference solution. One tria
     inspect eval evals/department.py -T agent=noop --model mockllm/model     # every task must fail
     inspect eval evals/department.py -T agent=department -T agent_models=false --model mockllm/model  # plumbing, $0
     inspect eval evals/department.py -T agent=department --model anthropic/claude-sonnet-5-5         # the real thing
+    inspect eval evals/department.py -T agent=department -T plan=true --model mockllm/model          # on your Claude plan
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import anyio
@@ -32,6 +35,8 @@ from inspect_ai.scorer import Score, Target, mean, scorer
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.util import sandbox
 
+Person = Callable[[str, str], Awaitable[str]]  # (system prompt, question) -> answer
+
 HERE = Path(__file__).parent
 TASKS = HERE / "tasks"
 GIT = "/srv/git"
@@ -40,20 +45,33 @@ NATS = "nats://nats:4222"
 CHECKOUT = "/tmp/grade"  # where the graders clone main
 OUTBOX = "/tmp/outbox.jsonl"  # what the department sent the person
 RUN_LOG = "/tmp/vd-run.log"
+PLAN_PERSON = "claude-sonnet-5-5"  # plays the person on a plan run, unless claude_model is set
 
 
 @task
-def department(agent: str = "department", trials: int = 3, tasks: str | None = None, minutes: int = 30, agent_models: bool = True) -> Task:
+def department(
+    agent: str = "department",
+    trials: int = 3,
+    tasks: str | None = None,
+    minutes: int = 30,
+    agent_models: bool = True,
+    claude_model: str | None = None,
+    plan: bool = False,
+) -> Task:
     """agent: department, oracle or noop. trials: attempts per task. tasks: comma-separated task ids.
-    minutes: how long the department gets per trial. agent_models: see run_department."""
-    solvers = {"department": lambda: run_department(minutes, agent_models), "oracle": oracle, "noop": noop}
+    minutes: how long the department gets per trial. claude_model: the model every agent uses,
+    instead of the one in its soul.md. agent_models, plan: see run_department."""
+    if plan and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        raise ValueError("plan=true needs CLAUDE_CODE_OAUTH_TOKEN; `claude setup-token` creates one (evals/README.md)")
+    run = run_on_plan(minutes, claude_model or PLAN_PERSON) if plan else run_department(minutes, agent_models)
+    solvers = {"department": lambda: run, "oracle": oracle, "noop": noop}
     if agent not in solvers:
         raise ValueError(f"agent must be one of {', '.join(solvers)}")
     return Task(
         dataset=MemoryDataset(load_tasks(tasks.split(",") if tasks else None)),
-        solver=[setup(), solvers[agent]()],
+        solver=[setup(claude_model), solvers[agent]()],
         scorer=graders(),
-        sandbox=("docker", str(HERE / "environment" / "compose.yaml")),
+        sandbox=("docker", str(HERE / "environment" / ("compose.plan.yaml" if plan else "compose.yaml"))),
         epochs=Epochs(trials, ["mean", f"pass_at_{trials}", f"pass_k_{trials}"]),
     )
 
@@ -89,9 +107,10 @@ async def must(command: str, timeout: int = 300) -> str:
 
 
 @solver
-def setup() -> Solver:
+def setup(claude_model: str | None = None) -> Solver:
     async def solve(state: TaskState, generate: Generate) -> TaskState:
-        state.metadata["start"] = (await must("python /opt/evals/setup_trial.py /task/repo")).splitlines()[-1]
+        model = shlex.quote(claude_model) if claude_model else ""
+        state.metadata["start"] = (await must(f"python /opt/evals/setup_trial.py /task/repo {model}")).splitlines()[-1]
         await must(f"vd validate --path {DEPT}")
         return state
 
@@ -142,19 +161,53 @@ def run_department(minutes: int = 30, agent_models: bool = True) -> Solver:
     async def solve(state: TaskState, generate: Generate) -> TaskState:
         async with sandbox_agent_bridge(model_resolver=_agent_model if agent_models else None) as bridge:
             claude = f"ANTHROPIC_BASE_URL=http://localhost:{bridge.port} ANTHROPIC_API_KEY=via-inspect-bridge"
-            await must(f"vd setup --path {DEPT} --nats {NATS}")
-            await must(f"{claude} nohup vd run --path {DEPT} --nats {NATS} --workdir /tmp/work > {RUN_LOG} 2>&1 &")
-            request_id = await must(f"python /opt/evals/channel.py send {shlex.quote(state.input_text)}")
-            await must(f"nohup python /opt/evals/channel.py watch {request_id} > {OUTBOX} 2> /tmp/watch.log &")
-            outcome, questions = await converse(state, minutes)
-        state.metadata.update(outcome=outcome, questions=questions)
-        _, status = await sh(f"vd status --path {DEPT} --nats {NATS}")
-        _, run_log = await sh(f"tail -c 20000 {RUN_LOG}")
-        transcript().info(f"Outcome: {outcome}\n\n{status}", source="department")
-        transcript().info(run_log, source="vd run log (last 20 kB)")
+            await work(state, minutes, inspect_person, claude)
+        await record(state)
         return state
 
     return solve
+
+
+@solver
+def run_on_plan(minutes: int, person_model: str) -> Solver:
+    """The same as run_department, but the agents and the person run on your own Claude plan.
+
+    Claude Code in the sandbox signs in with CLAUDE_CODE_OAUTH_TOKEN (compose.plan.yaml) and
+    calls Anthropic directly, so Inspect sees no model calls. The agents' transcripts are added
+    to the log after the run. The agents can read the token: use this only on tasks you trust.
+    """
+
+    async def person(system_prompt: str, question: str) -> str:
+        args = " ".join(shlex.quote(a) for a in (person_model, system_prompt, question))
+        return await must(f"python /opt/evals/person.py {args}")
+
+    async def solve(state: TaskState, generate: Generate) -> TaskState:
+        await work(state, minutes, person)
+        await record(state, sessions=True)
+        return state
+
+    return solve
+
+
+async def work(state: TaskState, minutes: int, person: Person, env: str = "") -> None:
+    """Start the department, send it the request, and talk to it until it ends."""
+    await must(f"vd setup --path {DEPT} --nats {NATS}")
+    await must(f"{env} nohup vd run --path {DEPT} --nats {NATS} --workdir /tmp/work > {RUN_LOG} 2>&1 &")
+    request_id = await must(f"python /opt/evals/channel.py send {shlex.quote(state.input_text)}")
+    await must(f"nohup python /opt/evals/channel.py watch {request_id} > {OUTBOX} 2> /tmp/watch.log &")
+    outcome, questions = await converse(state, minutes, person)
+    state.metadata.update(outcome=outcome, questions=questions)
+
+
+async def record(state: TaskState, sessions: bool = False) -> None:
+    """Add what the department did to the eval log."""
+    _, status = await sh(f"vd status --path {DEPT} --nats {NATS}")
+    report = json.loads(await must(f"python /opt/evals/report.py {RUN_LOG}"))
+    transcript().info(f"Outcome: {state.metadata['outcome']}\n\n{status}", source="department")
+    transcript().info(report["run_log"], source="vd run log (last 20 kB)")
+    if sessions:
+        for name, text in report["sessions"].items():
+            transcript().info(text, source=f"session {name}")
 
 
 def _agent_model(name: str) -> str | None:
@@ -172,12 +225,17 @@ Answer only from what you know above; if it does not cover the question, say the
 Do not write code or do the work for them."""
 
 
-async def converse(state: TaskState, minutes: int) -> tuple[str, list[dict]]:
+async def inspect_person(system_prompt: str, question: str) -> str:
+    reply = await get_model(role="person").generate([ChatMessageSystem(content=system_prompt), ChatMessageUser(content=question)])
+    return reply.completion
+
+
+async def converse(state: TaskState, minutes: int, person: Person) -> tuple[str, list[dict]]:
     """Read what the department sends the person, answer its questions, and stop when the request
     is done or blocked (or the time is up). Returns the outcome and the questions with their answers."""
     spec = state.metadata["spec"]
     facts = f"\nWhat you know:\n{spec['person']}\n" if spec.get("person") else ""
-    person = get_model(role="person")
+    system_prompt = PERSON.format(request=state.input_text, facts=facts)
     questions: list[dict] = []
     seen = 0
     deadline = time.monotonic() + minutes * 60
@@ -190,11 +248,9 @@ async def converse(state: TaskState, minutes: int) -> tuple[str, list[dict]]:
             to_person = env["to"] == "human" and (env.get("scope") or "main") == "main"
             if env["type"] == "human.question" and env["payload"].get("expects_reply"):
                 question = env["payload"]["text"]
-                reply = await person.generate(
-                    [ChatMessageSystem(content=PERSON.format(request=state.input_text, facts=facts)), ChatMessageUser(content=question)]
-                )
-                questions.append({"from": env["from"], "question": question, "answer": reply.completion})
-                await must(f"python /opt/evals/channel.py reply {shlex.quote(env['reply_to'])} {shlex.quote(reply.completion)}")
+                answer = await person(system_prompt, question)
+                questions.append({"from": env["from"], "question": question, "answer": answer})
+                await must(f"python /opt/evals/channel.py reply {shlex.quote(env['reply_to'])} {shlex.quote(answer)}")
             elif env["type"] in ("task.done", "task.blocked") and to_person:
                 return env["type"].removeprefix("task."), questions
         seen = len(lines)

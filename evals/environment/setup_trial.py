@@ -3,7 +3,9 @@
 The task's repo becomes a bare repo on a local git server (/srv/git/app.git) with one
 commit, next to an empty context repo, and the default department (`vd init`) is pointed
 at them. The seed checkout is deleted, so the agents see only what they clone. Prints the
-starting commit of main.
+starting commit of main. With a MODEL, every agent uses it instead of the one in its soul.md.
+
+    python setup_trial.py TASK_REPO [MODEL]
 """
 
 import shutil
@@ -40,7 +42,13 @@ def bare_repo(name: str, files: Path | None) -> Path:
     return remote
 
 
-def main(task_repo: str) -> None:
+def set_model(soul: Path, model: str) -> None:
+    _, header, body = soul.read_text().split("---\n", 2)
+    header = yaml.safe_dump(yaml.safe_load(header) | {"model": model}, sort_keys=False)
+    soul.write_text(f"---\n{header}---\n{body}")
+
+
+def main(task_repo: str, model: str | None = None) -> None:
     app = bare_repo("app", Path(task_repo))
     context = bare_repo("context", None)
     with resources.as_file(resources.files("vdept") / "templates" / "department") as template:
@@ -50,9 +58,12 @@ def main(task_repo: str) -> None:
     project["context_repo"] = "context"
     project["channels"] = []
     (DEPT / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
+    if model:
+        for soul in DEPT.glob("agents/*/soul.md"):
+            set_model(soul, model)
     shutil.rmtree(task_repo)
     print(git(app, "rev-parse", "main"))
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

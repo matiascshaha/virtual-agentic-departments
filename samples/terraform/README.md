@@ -56,8 +56,7 @@ terraform output add_secret_values    # one command per key; each asks for the v
 terraform output -raw secrets_values  # the block for values.yaml
 ```
 
-Terraform never sees the values, so they are not in its state. Your own runs read the same
-secret with `gcloud` (see "Secrets" in the main README).
+Terraform never sees the values, so they are not in its state.
 
 **On AWS**, store the agents' Claude key in the cluster, once. It asks for the key without
 echoing it, so it stays out of your shell history:

@@ -187,41 +187,40 @@ missing. The Helm release is named after the project.
 
 ## Secrets
 
-The agents read `ANTHROPIC_API_KEY` (and `GH_TOKEN`) from their environment. Keep each key in
-one place, Google Cloud Secret Manager, and have every run read it from there. The key is
-never in a file or in your shell history.
+The agents read `ANTHROPIC_API_KEY` (and `GH_TOKEN`) from their environment. That is all the
+library asks for: where you keep the keys is up to you.
 
-Store it once. This asks for the key without echoing it:
-
-```sh
-read -rs "?Anthropic API key: " V && printf %s "$V" | gcloud secrets create anthropic-api-key --data-file=- ; unset V
-```
-
-To rotate the key, use `gcloud secrets versions add` in place of `create`.
-
-**On your machine**, sign in once with `gcloud auth login`. Then read the key into a run:
+**On your machine**, set the variable however you like. Two ways that keep the key out of your
+shell history:
 
 ```sh
-ANTHROPIC_API_KEY=$(gcloud secrets versions access latest --secret=anthropic-api-key) uv run vd run
+# a .env file with ANTHROPIC_API_KEY=... (`vd init` puts .env in .gitignore)
+uv run --env-file .env vd run
+
+# or the macOS Keychain: store it once (it asks for the key), then read it into a run
+security add-generic-password -a "$USER" -s anthropic-api-key -w
+ANTHROPIC_API_KEY=$(security find-generic-password -s anthropic-api-key -w) uv run vd run
 ```
 
-**In a cluster**, External Secrets copies it into the `<project>-secrets` secret and keeps it
-in sync, so a rotated key reaches the agents within `refreshInterval` (1 hour) and their next
-restart. Turn it on in `deploy/chart/values.yaml`:
+**In a cluster**, the agents read the Kubernetes secret `<project>-secrets`. Either create it
+yourself with `kubectl create secret`, as above, or have
+[External Secrets](https://external-secrets.io) fill it from a secret manager and keep it in
+sync. It works with AWS, Google Cloud, Azure, Vault and others. Turn it on in
+`deploy/chart/values.yaml`, here with Google Cloud Secret Manager as the example:
 
 ```yaml
 secrets:
   name: my-dept-secrets
   external:
     provider: {gcpsm: {projectID: my-project}}   # any External Secrets provider
-    keys: {ANTHROPIC_API_KEY: anthropic-api-key}  # variable: secret name in the manager
+    keys: {ANTHROPIC_API_KEY: anthropic-api-key}  # variable: its name in the secret manager
     refreshInterval: 1h
 ```
 
-External Secrets must be installed in the cluster, with read access to those secrets. The
-[GCP Terraform sample](samples/terraform/gcp/) does both and prints this block. `vd deploy`
-stops if `keys` is set but External Secrets is missing. With `keys` empty (the default), the
-chart uses a secret you create yourself with `kubectl create secret`, as above.
+External Secrets must be installed in the cluster, with read access to those secrets; the
+[GCP Terraform sample](samples/terraform/gcp/) does both. `vd deploy` stops if `keys` is set
+but External Secrets is missing. A changed key is copied in within `refreshInterval`, and the
+agents pick it up when their pods next start.
 
 ## How a request flows
 

@@ -226,3 +226,13 @@ uv run pytest                           # in-memory and real-NATS tests, with sc
 VD_LIVE=1 uv run pytest tests/test_claude_harness.py   # one real Claude task (costs money)
 uv run ruff check src tests && uv run ruff format --check src tests
 ```
+
+## Evals
+
+The tests above check the code. The evals check the department's behaviour: given a request,
+does the right thing end up merged on main, and how reliably over several trials? Each trial
+runs in a fresh Docker sandbox with [Inspect AI](https://inspect.aisi.org.uk/). See [evals/README.md](evals/README.md).
+
+```sh
+uv run --group evals inspect eval evals/department.py -T agent=oracle --model mockllm/model   # check the tasks, $0
+```

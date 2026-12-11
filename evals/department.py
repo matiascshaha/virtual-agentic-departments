@@ -1,0 +1,193 @@
+"""Evals for the department, run with Inspect AI (evals/README.md).
+
+Each task folder in evals/tasks/ holds a task.yaml (the request and its graders), the repo
+the department starts from, the hidden tests, and a reference solution. One trial:
+
+1. Inspect starts a fresh sandbox (environment/compose.yaml): the department's container and its own NATS.
+2. setup: the task's repo becomes a bare repo on a local git server, and the department points at it.
+3. A solver works the task: the department itself, the reference solution (`oracle`), or nothing (`noop`).
+4. The graders check the outcome on main, and Inspect throws the sandbox away.
+
+    inspect eval evals/department.py -T agent=oracle --model mockllm/model   # check the tasks and graders, $0
+    inspect eval evals/department.py -T agent=noop --model mockllm/model     # every task must fail
+    inspect eval evals/department.py -T agent=department                     # the real thing (your API key)
+"""
+
+from __future__ import annotations
+
+import shlex
+from pathlib import Path
+
+import yaml
+from inspect_ai import Epochs, Task, task
+from inspect_ai.dataset import MemoryDataset, Sample
+from inspect_ai.scorer import Score, Target, mean, scorer
+from inspect_ai.solver import Generate, Solver, TaskState, solver
+from inspect_ai.util import sandbox
+
+HERE = Path(__file__).parent
+TASKS = HERE / "tasks"
+GIT = "/srv/git"
+DEPT = "/srv/dept"
+NATS = "nats://nats:4222"
+CHECKOUT = "/tmp/grade"  # where the graders clone main
+
+
+@task
+def department(agent: str = "department", trials: int = 3, tasks: str | None = None) -> Task:
+    """agent: department, oracle or noop. trials: attempts per task. tasks: comma-separated task ids."""
+    solvers = {"department": run_department, "oracle": oracle, "noop": noop}
+    if agent not in solvers:
+        raise ValueError(f"agent must be one of {', '.join(solvers)}")
+    return Task(
+        dataset=MemoryDataset(load_tasks(tasks.split(",") if tasks else None)),
+        solver=[setup(), solvers[agent]()],
+        scorer=graders(),
+        sandbox=("docker", str(HERE / "environment" / "compose.yaml")),
+        epochs=Epochs(trials, ["mean", f"pass_at_{trials}", f"pass_k_{trials}"]),
+    )
+
+
+def load_tasks(only: list[str] | None = None) -> list[Sample]:
+    samples = []
+    for spec_file in sorted(TASKS.glob("*/task.yaml")):
+        folder = spec_file.parent
+        spec = yaml.safe_load(spec_file.read_text())
+        if only and spec["id"] not in only:
+            continue
+        repo = folder / "repo"
+        files = {f"/task/repo/{p.relative_to(repo)}": str(p) for p in repo.rglob("*") if p.is_file()}
+        samples.append(Sample(id=spec["id"], input=spec["request"], files=files, metadata={"spec": spec, "folder": str(folder)}))
+    if only and len(samples) != len(only):
+        raise ValueError(f"unknown task ids in {only}")
+    return samples
+
+
+async def sh(command: str, timeout: int = 300) -> tuple[bool, str]:
+    result = await sandbox().exec(["bash", "-lc", command], timeout=timeout)
+    return result.success, (result.stdout + result.stderr).strip()
+
+
+async def must(command: str, timeout: int = 300) -> str:
+    ok, output = await sh(command, timeout)
+    if not ok:
+        raise RuntimeError(f"`{command}` failed:\n{output}")
+    return output
+
+
+# --- solvers -----------------------------------------------------------------------------
+
+
+@solver
+def setup() -> Solver:
+    async def solve(state: TaskState, generate: Generate) -> TaskState:
+        state.metadata["start"] = (await must("python /opt/evals/setup_trial.py /task/repo")).splitlines()[-1]
+        await must(f"vd validate --path {DEPT}")
+        return state
+
+    return solve
+
+
+@solver
+def oracle() -> Solver:
+    """The reference solution: proves the task can be passed and the graders are set up right."""
+
+    async def solve(state: TaskState, generate: Generate) -> TaskState:
+        solution = Path(state.metadata["folder"]) / "solution"
+        await must(f"git clone -q {GIT}/app.git /tmp/oracle")
+        for path in solution.rglob("*"):
+            if path.is_file():
+                await sandbox().write_file(f"/tmp/oracle/{path.relative_to(solution)}", path.read_text())
+        await must(
+            "cd /tmp/oracle && git add -A && git -c user.name=oracle -c user.email=oracle@evals commit -q -m 'Reference solution' "
+            "&& git push -q origin main"
+        )
+        return state
+
+    return solve
+
+
+@solver
+def noop() -> Solver:
+    """Does nothing: every grader that expects work must fail, or it can be passed without solving the task."""
+
+    async def solve(state: TaskState, generate: Generate) -> TaskState:
+        return state
+
+    return solve
+
+
+@solver
+def run_department(minutes: int = 30) -> Solver:
+    """The department as `vd` runs it: its agents on the bus, and the request sent like a person would.
+
+    Not run yet. Still to come: a simulated person who answers the agents' questions, and the
+    agents' transcripts in the Inspect log.
+    """
+
+    async def solve(state: TaskState, generate: Generate) -> TaskState:
+        await must(f"vd setup --path {DEPT} --nats {NATS}")
+        await must(f"nohup vd run --path {DEPT} --nats {NATS} --workdir /tmp/work > /tmp/vd-run.log 2>&1 &")
+        ok, output = await sh(f"vd ask {shlex.quote(state.input_text)} --path {DEPT} --nats {NATS}", timeout=minutes * 60)
+        state.metadata["department_output"] = output
+        _, state.metadata["department_status"] = await sh(f"vd status --path {DEPT} --nats {NATS}")
+        _, state.metadata["department_log"] = await sh("tail -c 20000 /tmp/vd-run.log")
+        return state
+
+    return solve
+
+
+# --- graders -----------------------------------------------------------------------------
+
+
+@scorer(metrics={"*": [mean()]})
+def graders():
+    """Runs the graders in task.yaml against main. Each gives 1 or 0; `all` is 1 only when every one passes."""
+
+    async def score(state: TaskState, target: Target) -> Score:
+        spec, folder = state.metadata["spec"], Path(state.metadata["folder"])
+        await must(f"rm -rf {CHECKOUT} && git clone -q {GIT}/app.git {CHECKOUT}")
+        results: dict[str, float] = {}
+        notes: list[str] = []
+        for grader in spec["graders"]:
+            async for name, ok, note in GRADERS[grader["type"]](grader, state, folder):
+                results[name] = 1.0 if ok else 0.0
+                notes.append(f"{'PASS' if ok else 'FAIL'} {name}: {note}")
+        results["all"] = 1.0 if all(results.values()) else 0.0
+        return Score(value=results, explanation="\n".join(notes))
+
+    return score
+
+
+async def state_check(grader: dict, state: TaskState, folder: Path):
+    expect = grader["expect"]
+    if "merged" in expect:
+        head = await must(f"git -C {GIT}/app.git rev-parse main")
+        merged = head != state.metadata["start"]
+        yield "merged", merged == expect["merged"], f"main {'moved to ' + head[:8] if merged else 'is unchanged'}"
+
+
+async def static_analysis(grader: dict, state: TaskState, folder: Path):
+    failed = []
+    for command in grader["commands"]:
+        ok, output = await sh(f"cd {CHECKOUT} && {command}")
+        if not ok:
+            failed.append(f"`{command}`:\n{output[-1500:]}")
+    yield "static", not failed, "\n".join(failed) or ", ".join(grader["commands"]) + ": clean"
+
+
+async def deterministic_tests(grader: dict, state: TaskState, folder: Path):
+    if grader.get("keep_passing"):
+        ok, output = await sh(f"cd {CHECKOUT} && python -m pytest -q -p no:cacheprovider")
+        yield "tests_existing", ok, output[-1500:]
+    hidden = []
+    for rel in grader.get("required", []):
+        dest = f"{CHECKOUT}/.hidden/{Path(rel).name}"
+        await sandbox().write_file(dest, (folder / rel).read_text())
+        hidden.append(dest)
+    if hidden:
+        ok, output = await sh(f"cd {CHECKOUT} && python -m pytest -q -p no:cacheprovider {' '.join(hidden)}")
+        yield "tests_required", ok, output[-1500:]
+
+
+GRADERS = {"state_check": state_check, "static_analysis": static_analysis, "deterministic_tests": deterministic_tests}

@@ -1,0 +1,21 @@
+# One eval task, in the shape of the example in Anthropic's "Demystifying evals for AI agents".
+id: add-json-flag
+suite: regression          # capability (a hill to climb) or regression (should stay near 100%)
+desc: A clear, small feature in one repo. It should be built, tested and merged without questions.
+
+# What the department is asked, word for word. Everything the graders check is stated here.
+request: |
+  In the inventory app (repo `app`), add a `--json` option to the `report` command.
+  `python -m inventory report --json` must print only a JSON array with one object per item,
+  in the same order as the report, each with the keys `name`, `quantity` and `price` holding
+  the item's values. Without `--json` the report must stay exactly as it is now.
+  Add a test for the new option, and keep the existing tests passing.
+
+graders:
+  - type: state_check
+    expect: {merged: true}             # main moved on from the starting commit
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_report_json.py]   # fail-to-pass: never shown to the agents
+    keep_passing: true                               # pass-to-pass: the repo's own tests on main

@@ -5,4 +5,5 @@ __pycache__/
 .ruff_cache/
 .vdept/
 dist/
-logs/            # Inspect eval logs
+# Inspect eval logs
+logs/

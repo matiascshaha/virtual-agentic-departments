@@ -144,6 +144,14 @@ def test_an_agent_dockerfile_builds_on_top_of_its_image(department):
     assert "dept/agents/worker/Dockerfile" not in docker.contexts[1]  # only the extra layer uses it
 
 
+def test_git_in_the_images_pushes_with_gh_token():
+    """In a cluster there is no keychain: git gets GitHub credentials from GH_TOKEN through gh (R23)."""
+    with images.base_context() as (ctx, _):
+        dockerfile = (ctx / "Dockerfile").read_text()
+    assert "git config --system credential.https://github.com.helper '!gh auth git-credential'" in dockerfile
+    assert dockerfile.index("credential.https://github.com.helper") < dockerfile.index("USER agent")
+
+
 def test_unknown_agent_is_refused(department):
     with pytest.raises(images.ImageError, match="Unknown agents: nope"):
         images.build(load(department), "v1", agents=["nope"], docker=Recorder(), log=lambda _: None)

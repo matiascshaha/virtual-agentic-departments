@@ -23,6 +23,7 @@ class FakeCluster:
 
     def __init__(self, keda: bool = True, secret: bool = True, reachable: bool = True, eso: bool = True):
         self.keda, self.secret, self.reachable, self.eso = keda, secret, reachable, eso
+        self.secret_keys = ["ANTHROPIC_API_KEY", "GH_TOKEN"]
         self.calls: list[list[str]] = []
 
     def __call__(self, cmd):
@@ -37,7 +38,8 @@ class FakeCluster:
         if deploy.ESO_CRD in cmd:
             return subprocess.CompletedProcess(cmd, 0, f"customresourcedefinition/{deploy.ESO_CRD}\n" if self.eso else "", "")
         if "secret" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, "secret/demo-secrets\n" if self.secret else "", "")
+            assert any(a.startswith("go-template=") for a in cmd), "only the key names are read"
+            return subprocess.CompletedProcess(cmd, 0, "\n".join(["secret", *self.secret_keys]) + "\n" if self.secret else "", "")
         raise AssertionError(f"unexpected command {cmd}")
 
     def helm(self) -> list[list[str]]:
@@ -53,7 +55,10 @@ def cluster(monkeypatch):
     return fake
 
 
-GCP_SECRETS = {"provider": {"gcpsm": {"projectID": "my-project"}}, "keys": {"ANTHROPIC_API_KEY": "anthropic-api-key"}}
+GCP_SECRETS = {
+    "provider": {"gcpsm": {"projectID": "my-project"}},
+    "keys": {"ANTHROPIC_API_KEY": "anthropic-api-key", "GH_TOKEN": "github-token"},
+}
 
 
 def values(keda: bool = True, worker_max: int = 3, external: dict | None = None) -> dict:
@@ -97,6 +102,16 @@ def test_preflight_warns_about_a_missing_secret_in_the_namespace(cluster):
     assert ["--namespace", "agents"] == cluster.calls[-1][1:3]
 
 
+def test_preflight_names_the_keys_a_secret_is_missing(cluster):
+    assert deploy.preflight(values(), Target()) == []
+    cluster.secret_keys = ["ANTHROPIC_API_KEY"]
+    [warning] = deploy.preflight(values(), Target())
+    assert "no GH_TOKEN" in warning and "push branches" in warning
+    cluster.secret_keys = []
+    [warning] = deploy.preflight(values(), Target())
+    assert "no ANTHROPIC_API_KEY or GH_TOKEN" in warning
+
+
 def test_preflight_needs_external_secrets_to_fill_the_secret_from_a_manager(cluster):
     cluster.secret = False  # External Secrets creates it after the install
     assert deploy.preflight(values(external=GCP_SECRETS), Target()) == []
@@ -104,6 +119,12 @@ def test_preflight_needs_external_secrets_to_fill_the_secret_from_a_manager(clus
     cluster.eso = False
     with pytest.raises(DeployError, match="External Secrets"):
         deploy.preflight(values(external=GCP_SECRETS), Target())
+
+
+def test_preflight_names_the_keys_a_secret_manager_does_not_fill(cluster):
+    only_claude = {**GCP_SECRETS, "keys": {"ANTHROPIC_API_KEY": "anthropic-api-key"}}
+    [warning] = deploy.preflight(values(external=only_claude), Target())
+    assert "secrets.external.keys" in warning and "no GH_TOKEN" in warning
 
 
 def test_preflight_reports_an_unreachable_cluster(cluster):

@@ -11,7 +11,8 @@ and run on [Inspect AI](https://inspect.aisi.org.uk/).
 2. The task's repo becomes a bare repo on a local git server in the sandbox, and the default
    department (`vd init`) points at it. No GitHub, no cluster.
 3. A solver works the task:
-   - `department`: the agents on the bus, with the request sent as a person would. This needs your `ANTHROPIC_API_KEY`.
+   - `department`: the agents on the bus, with the request sent as a person would. A model plays
+     the person and answers the agents' questions from the `person:` facts in `task.yaml`.
    - `oracle`: the task's reference solution.
    - `noop`: does nothing.
 4. The graders check main, and the sandbox is thrown away. Nothing carries over between trials.
@@ -22,7 +23,27 @@ Docker must be running (`colima start`). Install the tools with `uv sync --group
 
     uv run inspect eval evals/department.py -T agent=oracle --model mockllm/model   # every task must pass, $0
     uv run inspect eval evals/department.py -T agent=noop --model mockllm/model     # every task must fail, $0
+    uv run inspect eval evals/department.py -T agent=department -T agent_models=false -T trials=1 -T minutes=3 \
+        --model mockllm/model                                                       # the plumbing, $0
     uv run inspect view                                                             # scores and transcripts
+
+The real run needs `ANTHROPIC_API_KEY` in its environment, from wherever you keep it. With a
+`.env` file:
+
+    uv run --env-file .env inspect eval evals/department.py -T agent=department -T trials=1 \
+        --model anthropic/claude-sonnet-5-5
+
+Or with the key in the macOS Keychain, stored once with
+`security add-generic-password -a "$USER" -s anthropic-api-key -w`:
+
+    ANTHROPIC_API_KEY=$(security find-generic-password -s anthropic-api-key -w) \
+        uv run inspect eval evals/department.py -T agent=department -T trials=1 \
+        --model anthropic/claude-sonnet-5-5
+
+The key stays on your machine: the agents' Claude calls go through Inspect's sandbox agent bridge, a proxy in the sandbox. That is also
+how every call ends up in the log, with tokens and timing. Each agent keeps the model its
+`soul.md` names. `--model` is the person's model (the `person` role), plus any call that does
+not name a Claude model. Each agent's `max_budget_usd` still caps what one task can spend.
 
 Options:
 - `-T trials=5` sets the attempts per task (default 3).
@@ -47,7 +68,7 @@ Graders in `task.yaml`:
 
 | type | checks |
 | --- | --- |
-| `state_check` | the end state, for example `expect: {merged: true}` (main moved on) |
+| `state_check` | the end state: `merged` (main moved on), `outcome` (`done`, `blocked` or `timeout`), `asked_person` (whether the department asked the person anything) |
 | `static_analysis` | commands that must pass on main, for example `ruff check .` |
 | `deterministic_tests` | `required` hidden tests must pass (fail-to-pass); `keep_passing` runs the repo's own tests (pass-to-pass) |
 
@@ -57,9 +78,10 @@ grader checks is stated in it.
 
 ## Not done yet
 
-- **The `department` solver has not been run yet.** It still needs:
-  - a simulated person who answers the agents' questions;
-  - the agents' transcripts and costs in the Inspect log.
+- **No real run yet.** The department has run against a mock model, which checks the plumbing:
+  the agents' calls reach Inspect, and the run times out as it should.
+- **Each model call in the log does not say which agent made it.** Its system prompt shows that.
+- **A request that ends `blocked` ends the trial.** The person does not answer a blocked report yet.
 - **LLM-rubric graders**, for example code quality. These need checking against human grades first.
 - **More tasks**, in balanced pairs (should / should not). For example: a vague request should
   get a question, and an impossible one should end blocked with nothing merged.

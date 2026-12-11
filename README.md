@@ -125,8 +125,8 @@ uv run vd build --registry ghcr.io/you        # also tag them for your registry
 uv run vd push --registry ghcr.io/you         # push with your existing Docker login (or set VD_REGISTRY)
 ```
 
-The version is the department's git commit (`-dirty` when its folder has uncommitted
-changes), so commit before you ship; `--version` overrides it. `--agent worker` builds or
+The version is the department's git commit (`-dirty` when `project.yaml`, `agents/` or
+`skills/` have uncommitted changes; the generated chart doesn't count), so commit before you ship; `--version` overrides it. `--agent worker` builds or
 pushes only some agents. An agent that needs extra tools, such as a browser, adds a
 `Dockerfile` to its folder, built on top of its image:
 
@@ -149,6 +149,16 @@ kubectl create secret generic my-dept-secrets \
   --from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=...
 helm upgrade --install my-dept deploy/chart
 ```
+
+Or let `vd` run Helm for you, with your current kubectl context:
+
+```sh
+uv run vd deploy -n agents                    # regenerate the chart, then helm upgrade --install
+uv run vd ship --registry ghcr.io/you -n agents --wait   # build, push and deploy at one version
+```
+
+`vd deploy` and `vd ship` are conveniences: `vd generate` stays the canonical step, so you can
+apply the chart your own way (Argo CD, say). Both take `--kube-context` and `--wait`.
 
 The chart has:
 - a Deployment per agent, running its image as that one role

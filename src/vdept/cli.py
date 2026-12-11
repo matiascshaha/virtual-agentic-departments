@@ -1,4 +1,4 @@
-"""The vd command line: init, validate, build, push, generate, setup, run, ask, reply, status, dev-server."""
+"""The vd command line: init, validate, build, push, generate, deploy, ship, setup, run, ask, reply, status, dev-server."""
 
 from __future__ import annotations
 
@@ -153,70 +153,138 @@ VersionOpt = typer.Option(None, "--version", help="Image version. Default: the d
 AgentOpt = typer.Option(None, "--agent", "-a", help="Only these agents (repeatable). Default: all.")
 
 
-@app.command()
-def build(path: Path = PathArg, registry: str = RegistryOpt, version: str = VersionOpt, agent: list[str] = AgentOpt) -> None:
-    """Build the base image and one image per agent (R17, R18). Validation errors stop it."""
+def _build(dept, registry: str | None, version: str, agents: list[str] | None) -> str | None:
     from . import images
     from .chart import registry_from_values
 
-    dept, _, _ = _validated(path)
     try:
         reg = images.resolve_registry(registry, registry_from_values(dept.root))
-        ver = images.image_version(dept.root, version)
-        built = images.build(dept, ver, reg, agent or None, log=typer.echo)
+        built = images.build(dept, version, reg, agents, log=typer.echo)
     except images.ImageError as e:
         _fail(str(e))
-    typer.secho(f"Built {len(built)} image(s) at version {ver}:", fg="green")
+    typer.secho(f"Built {len(built)} image(s) at version {version}:", fg="green")
     for image in built:
         typer.echo(f"  {image.remote or image.local}")
-    if reg is None:
+    return reg
+
+
+def _push(dept, registry: str | None, version: str, agents: list[str] | None) -> str:
+    from . import images
+    from .chart import registry_from_values
+
+    try:
+        reg = images.resolve_registry(registry, registry_from_values(dept.root))
+        if reg is None:
+            _fail("No registry set. Pass --registry (for example ghcr.io/you) or set VD_REGISTRY.")
+        pushed = images.push(dept, version, reg, agents, log=typer.echo)
+    except images.ImageError as e:
+        _fail(f"{e} Did you run `vd build` for this version?")
+    typer.secho(f"Pushed {len(pushed)} image(s) at version {version}.", fg="green")
+    return reg
+
+
+def _generate(dept, registry: str | None, version: str, out: Path | None) -> Path:
+    from . import chart, images
+
+    target = (out or dept.root / chart.DEFAULT_OUT).resolve()
+    try:
+        reg = images.resolve_registry(registry)  # values.yaml already holds its own registry
+    except images.ImageError as e:
+        _fail(str(e))
+    chart.generate(dept, version, reg, target)
+    typer.secho(f"Wrote the Helm chart for {dept.project.project} at version {version} to {target}", fg="green")
+    if dept.project.channels:
+        adapters = ", ".join(sorted({c.adapter for c in dept.project.channels}))
+        typer.echo(f"Note: channel adapters ({adapters}) are not in the chart yet; use `vd ask` against the cluster's NATS for now.")
+    return target
+
+
+def _apply(dept, target: Path, namespace: str | None, kube_context: str | None, wait: bool) -> None:
+    from . import deploy as helm
+
+    release = dept.project.project
+    try:
+        helm.apply(release, target, namespace, kube_context, wait)
+    except helm.DeployError as e:
+        _fail(str(e))
+    typer.secho(f"Deployed release {release}" + (f" to namespace {namespace}" if namespace else "") + ".", fg="green")
+
+
+def _version(dept, version: str | None) -> str:
+    from . import images
+
+    try:
+        return images.image_version(dept.root, version)
+    except images.ImageError as e:
+        _fail(str(e))
+
+
+OutOpt = typer.Option(None, "--out", "-o", help="Where to write the chart. Default: deploy/chart in the department.")
+NamespaceOpt = typer.Option(None, "--namespace", "-n", help="Kubernetes namespace (created if missing). Default: your context's.")
+ContextOpt = typer.Option(None, "--kube-context", help="kubectl context to deploy to. Default: the current one.")
+WaitOpt = typer.Option(False, "--wait", help="Wait until the release is ready (up to 10 minutes).")
+
+
+@app.command()
+def build(path: Path = PathArg, registry: str = RegistryOpt, version: str = VersionOpt, agent: list[str] = AgentOpt) -> None:
+    """Build the base image and one image per agent (R17, R18). Validation errors stop it."""
+    dept, _, _ = _validated(path)
+    if _build(dept, registry, _version(dept, version), agent or None) is None:
         typer.echo("No registry set, so the images are local only. Pass --registry or set VD_REGISTRY to push them.")
 
 
 @app.command()
 def push(path: Path = PathArg, registry: str = RegistryOpt, version: str = VersionOpt, agent: list[str] = AgentOpt) -> None:
     """Push the agent images to the registry, with your existing Docker login (R17)."""
-    from . import images
-    from .chart import registry_from_values
     from .validate import validate
 
     dept, issues = validate(path.resolve())
     if dept is None:
         _fail(f"Validation failed ({len(issues)} error(s)). Run `vd validate`.")
-    try:
-        reg = images.resolve_registry(registry, registry_from_values(dept.root))
-        if reg is None:
-            _fail("No registry set. Pass --registry (for example ghcr.io/you) or set VD_REGISTRY.")
-        ver = images.image_version(dept.root, version)
-        pushed = images.push(dept, ver, reg, agent or None, log=typer.echo)
-    except images.ImageError as e:
-        _fail(f"{e} Did you run `vd build` for this version?")
-    typer.secho(f"Pushed {len(pushed)} image(s) at version {ver}.", fg="green")
+    _push(dept, registry, _version(dept, version), agent or None)
 
 
 @app.command()
-def generate(
+def generate(path: Path = PathArg, registry: str = RegistryOpt, version: str = VersionOpt, out: Path = OutOpt) -> None:
+    """Render one Helm chart for the whole department (R16, R18). Validation errors stop it."""
+    dept, _, _ = _validated(path)
+    target = _generate(dept, registry, _version(dept, version), out)
+    typer.echo(f"Next: helm upgrade --install {dept.project.project} {target}  (or `vd deploy`)")
+
+
+@app.command()
+def deploy(
     path: Path = PathArg,
     registry: str = RegistryOpt,
     version: str = VersionOpt,
-    out: Path = typer.Option(None, "--out", "-o", help="Where to write the chart. Default: deploy/chart in the department."),
+    out: Path = OutOpt,
+    namespace: str = NamespaceOpt,
+    kube_context: str = ContextOpt,
+    wait: bool = WaitOpt,
 ) -> None:
-    """Render one Helm chart for the whole department (R16, R18). Validation errors stop it."""
-    from . import chart, images
-
+    """Regenerate the chart and apply it with Helm to your current cluster (R18). A convenience: `generate` is canonical."""
     dept, _, _ = _validated(path)
-    target = (out or dept.root / chart.DEFAULT_OUT).resolve()
-    try:
-        reg = images.resolve_registry(registry)  # values.yaml already holds its own registry
-        ver = images.image_version(dept.root, version)
-    except images.ImageError as e:
-        _fail(str(e))
-    chart.generate(dept, ver, reg, target)
-    typer.secho(f"Wrote the Helm chart for {dept.project.project} at version {ver} to {target}", fg="green")
-    if dept.project.channels:
-        adapters = ", ".join(sorted({c.adapter for c in dept.project.channels}))
-        typer.echo(f"Note: channel adapters ({adapters}) are not in the chart yet; use `vd ask` against the cluster's NATS for now.")
-    typer.echo(f"Next: helm upgrade --install {dept.project.project} {target}")
+    target = _generate(dept, registry, _version(dept, version), out)
+    _apply(dept, target, namespace, kube_context, wait)
+
+
+@app.command()
+def ship(
+    path: Path = PathArg,
+    registry: str = RegistryOpt,
+    version: str = VersionOpt,
+    out: Path = OutOpt,
+    namespace: str = NamespaceOpt,
+    kube_context: str = ContextOpt,
+    wait: bool = WaitOpt,
+) -> None:
+    """Build, push and deploy at one version (R18)."""
+    dept, _, _ = _validated(path)
+    ver = _version(dept, version)  # once, before generate writes the chart
+    _build(dept, registry, ver, None)
+    reg = _push(dept, registry, ver, None)
+    target = _generate(dept, reg, ver, out)
+    _apply(dept, target, namespace, kube_context, wait)
 
 
 @app.command()

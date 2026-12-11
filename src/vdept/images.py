@@ -17,7 +17,8 @@ pre-installs their pinned `uvx` MCP servers. Agents in a cluster then never reac
 the commons, need no token for it, and run exactly the commit they were built with.
 
 Image names follow `<registry>/<project>-<agent>:<version>`. The version is the department's
-git commit, with `-dirty` when the department folder has uncommitted changes. The library
+git commit, with `-dirty` when the files that go into the images (project.yaml, agents/,
+skills/) have uncommitted changes. The library
 never handles registry credentials: push uses the user's existing Docker login.
 """
 
@@ -47,6 +48,7 @@ DIST = "virtual-department"
 TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 REGISTRY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:_/-]*[A-Za-z0-9]$")
 DEPT_DIR = "/dept"
+IMAGE_PATHS = ("project.yaml", "agents", "skills")  # the department files an agent image holds
 COMMONS_DIR = "/opt/vdept-commons"
 UV_VERSION = "0.11.32"  # uvx runs the commons' MCP servers
 WORK_DIR = "/home/agent/work"
@@ -136,7 +138,8 @@ def image_version(root: Path, override: str | None = None) -> str:
         raise ImageError(
             f"{root} is not in a git repo with a commit, so there is no commit to version images by. Commit it, or pass --version."
         )
-    dirty = git("status", "--porcelain", "--", ".").stdout.strip()
+    # Only what goes into an image counts: a regenerated chart or a local registry file does not.
+    dirty = git("status", "--porcelain", "--", *IMAGE_PATHS).stdout.strip()
     return head.stdout.strip() + ("-dirty" if dirty else "")
 
 
@@ -282,7 +285,7 @@ def build(
     version: str,
     registry: str | None = None,
     agents: list[str] | None = None,
-    docker: Docker = run_docker,
+    docker: Docker | None = None,
     log: Callable[[str], None] = print,
     baked: BakedCommons | None = None,
 ) -> list[AgentImage]:
@@ -290,6 +293,7 @@ def build(
 
     `baked` is the commons resolved for this build; by default it is resolved here.
     """
+    docker = docker or run_docker
     names = _select(dept, agents)
     images = agent_images(dept.project.project, names, version, registry)
     if baked is None:
@@ -318,10 +322,11 @@ def push(
     version: str,
     registry: str,
     agents: list[str] | None = None,
-    docker: Docker = run_docker,
+    docker: Docker | None = None,
     log: Callable[[str], None] = print,
 ) -> list[AgentImage]:
     """Tag each built agent image for the registry and push it, with the user's own Docker login."""
+    docker = docker or run_docker
     images = agent_images(dept.project.project, _select(dept, agents), version, registry)
     for image in images:
         log(f"Pushing {image.remote}")

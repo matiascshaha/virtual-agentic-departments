@@ -381,8 +381,8 @@ copies:
 | `build` | Builds each agent's image. |
 | `push` | Pushes the images to the registry. |
 | `generate` | Renders one Helm chart for the whole department into files. This is the canonical step: people can inspect the chart or apply it their own way, for example with Argo CD. |
-| `deploy` | Applies the chart to the cluster with Helm. It's a convenience only. |
-| `ship` | Runs `build`, `push` and `deploy` together. |
+| `deploy` | Regenerates the chart at the version being deployed, then applies it with `helm upgrade --install` to the user's current kubectl context (`--namespace`, `--kube-context`, `--wait`). It's a convenience only. |
+| `ship` | Runs `build`, `push` and `deploy` together, at one version computed before anything is written. |
 | `setup` | Creates every stream, bucket and role queue on the bus. The chart runs it as a job on every install and upgrade, so KEDA can watch a role's queue before its first copy starts. |
 | `status` | Shows what is running, from the events topic: started, done, blocked, failed and cost (see Observability). |
 
@@ -404,4 +404,4 @@ The steps are separate because CI pipelines usually build and push on every merg
 
 **Open questions:**
 
-- **Decided (Dec 10):** image versions are the department's git commit, with `-dirty` when its folder has uncommitted changes; `--version` overrides it.
+- **Decided (Dec 10):** image versions are the department's git commit, with `-dirty` when the files that go into the images (project.yaml, agents/, skills/) have uncommitted changes; `--version` overrides it.

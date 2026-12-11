@@ -16,14 +16,19 @@ copies the plugins each agent uses into that agent's image, with the commit as a
 pre-installs their pinned `uvx` MCP servers. Agents in a cluster then never reach GitHub for
 the commons, need no token for it, and run exactly the commit they were built with.
 
-Image names follow `<registry>/<project>-<agent>:<version>`. The version is the department's
-git commit, with `-dirty` when the department folder has uncommitted changes. The library
+Image names follow `<registry>/<project>-<agent>:<version>`. The version has two parts: the
+department's git commit, with `-dirty` when what goes into the images (project.yaml, agents/,
+skills/) has uncommitted changes (the generated chart in deploy/ does not count), then the
+library: `vd<library version>-<hash>`, where the hash covers the base image's contents. So
+upgrading or editing the library gives new tags even when the department has not changed,
+and the cluster pulls the new code. `--version` replaces the whole version. The library
 never handles registry credentials: push uses the user's existing Docker login.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import importlib.metadata
 import json
@@ -49,6 +54,7 @@ REGISTRY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:_/-]*[A-Za-z0-9]$")
 DEPT_DIR = "/dept"
 COMMONS_DIR = "/opt/vdept-commons"
 UV_VERSION = "0.11.32"  # uvx runs the commons' MCP servers
+IMAGE_INPUTS = ("project.yaml", "agents", "skills")  # the department files copied into every agent image
 WORK_DIR = "/home/agent/work"
 
 BASE_DOCKERFILE = """\
@@ -122,7 +128,7 @@ def resolve_registry(flag: str | None, configured: str | None = None) -> str | N
 
 
 def image_version(root: Path, override: str | None = None) -> str:
-    """The image version: --version if given, else the department's git commit (-dirty with local changes)."""
+    """The image version: --version if given, else `<commit>[-dirty]-<library_tag()>`."""
     if override:
         if not TAG_RE.match(override):
             raise ImageError(f"Version {override!r} is not a valid image tag (letters, digits, '_', '.', '-', at most 128).")
@@ -136,8 +142,20 @@ def image_version(root: Path, override: str | None = None) -> str:
         raise ImageError(
             f"{root} is not in a git repo with a commit, so there is no commit to version images by. Commit it, or pass --version."
         )
-    dirty = git("status", "--porcelain", "--", ".").stdout.strip()
-    return head.stdout.strip() + ("-dirty" if dirty else "")
+    # Only what goes into the images counts: the generated chart in deploy/ does not make them dirty.
+    dirty = git("status", "--porcelain", "--", *IMAGE_INPUTS).stdout.strip()
+    return head.stdout.strip() + ("-dirty" if dirty else "") + "-" + library_tag()
+
+
+@functools.cache
+def library_tag() -> str:
+    """`vd<library version>-<hash>`: names the library inside the images, for the image version.
+
+    The hash is the base image's content hash, so a library edited without a new version
+    number (a development install) still changes it.
+    """
+    with base_context() as (_, base):
+        return "vd" + base.split(":", 1)[1]
 
 
 def agent_images(project: str, agents: list[str], version: str, registry: str | None) -> list[AgentImage]:
@@ -181,7 +199,10 @@ def base_context() -> Iterator[tuple[Path, str]]:
         (ctx / "Dockerfile").write_text(BASE_DOCKERFILE.format(uv=UV_VERSION))
         (ctx / "requirements.txt").write_text("\n".join(_pinned_requirements()) + "\n")
         _copy_package(ctx / "vdept")
-        tag = f"vdept-base:{importlib.metadata.version(DIST)}-{_tree_digest(ctx / 'Dockerfile', ctx / 'requirements.txt', ctx / 'vdept')}"
+        # A Python version can hold characters a Docker tag cannot (1.0+local), so they become '-'.
+        version = re.sub(r"[^A-Za-z0-9_.-]", "-", importlib.metadata.version(DIST))
+        digest = _tree_digest(ctx / "Dockerfile", ctx / "requirements.txt", ctx / "vdept")[:8]
+        tag = f"vdept-base:{version}-{digest}"
         yield ctx, tag
 
 

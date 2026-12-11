@@ -1,4 +1,4 @@
-"""The vd command line: init, validate, build, push, generate, setup, run, ask, reply, status, dev-server."""
+"""The vd command line: init, validate, build, push, generate, deploy, ship, setup, run, ask, reply, status, dev-server."""
 
 from __future__ import annotations
 
@@ -202,9 +202,15 @@ def generate(
     out: Path = typer.Option(None, "--out", "-o", help="Where to write the chart. Default: deploy/chart in the department."),
 ) -> None:
     """Render one Helm chart for the whole department (R16, R18). Validation errors stop it."""
+    dept, _, _ = _validated(path)
+    target = _write_chart(dept, registry, version, out)
+    typer.echo(f"Next: helm upgrade --install {dept.project.project} {target}  (or `vd deploy`)")
+
+
+def _write_chart(dept, registry: str | None, version: str | None, out: Path | None) -> Path:
+    """Generate the chart for a validated department and say where it went."""
     from . import chart, images
 
-    dept, _, _ = _validated(path)
     target = (out or dept.root / chart.DEFAULT_OUT).resolve()
     try:
         reg = images.resolve_registry(registry)  # values.yaml already holds its own registry
@@ -216,7 +222,84 @@ def generate(
     if dept.project.channels:
         adapters = ", ".join(sorted({c.adapter for c in dept.project.channels}))
         typer.echo(f"Note: channel adapters ({adapters}) are not in the chart yet; use `vd ask` against the cluster's NATS for now.")
-    typer.echo(f"Next: helm upgrade --install {dept.project.project} {target}")
+    return target
+
+
+NamespaceOpt = typer.Option(None, "--namespace", "-n", help="Kubernetes namespace. Default: your kube context's.")
+ContextOpt = typer.Option(None, "--context", help="kube context (the cluster). Default: the current one.")
+WaitOpt = typer.Option(False, "--wait", help="Wait until every agent is ready (helm --wait).")
+TimeoutOpt = typer.Option("5m", "--timeout", help="How long --wait waits, such as 5m.")
+ChartOpt = typer.Option(None, "--out", "-o", help="Where the chart goes. Default: deploy/chart in the department.")
+
+
+def _deploy(dept, registry: str | None, version: str | None, out: Path | None, target, wait: bool, timeout: str) -> None:
+    from . import chart, deploy
+
+    chart_dir = _write_chart(dept, registry, version, out)
+    values = chart.read_values(chart_dir) or {}
+    try:
+        for warning in deploy.preflight(values, target):
+            typer.secho(f"warning  {warning}", fg="yellow")
+        release = dept.project.project
+        typer.echo(f"Installing {release} with Helm")
+        deploy.install(release, chart_dir, target, wait, timeout)
+    except deploy.DeployError as e:
+        _fail(str(e))
+    where = " ".join(
+        filter(None, [target.kube_context and f"context {target.kube_context}", target.namespace and f"namespace {target.namespace}"])
+    )
+    typer.secho(f"Deployed {release}" + (f" to {where}" if where else "") + ".", fg="green")
+    typer.echo(
+        f"Watch it: kubectl get pods -l app.kubernetes.io/part-of={release}" + (f" -n {target.namespace}" if target.namespace else "")
+    )
+
+
+@app.command()
+def deploy(
+    path: Path = PathArg,
+    registry: str = RegistryOpt,
+    version: str = VersionOpt,
+    namespace: str = NamespaceOpt,
+    context: str = ContextOpt,
+    wait: bool = WaitOpt,
+    timeout: str = TimeoutOpt,
+    out: Path = ChartOpt,
+) -> None:
+    """Regenerate the chart and install it with Helm (R18). A convenience: `vd generate` is the canonical step."""
+    from .deploy import Target
+
+    dept, _, _ = _validated(path)
+    _deploy(dept, registry, version, out, Target(namespace, context), wait, timeout)
+
+
+@app.command()
+def ship(
+    path: Path = PathArg,
+    registry: str = RegistryOpt,
+    version: str = VersionOpt,
+    namespace: str = NamespaceOpt,
+    context: str = ContextOpt,
+    wait: bool = WaitOpt,
+    timeout: str = TimeoutOpt,
+    out: Path = ChartOpt,
+) -> None:
+    """Build, push and deploy in one go (R18), all at the same version."""
+    from . import images
+    from .chart import registry_from_values
+    from .deploy import Target
+
+    dept, _, _ = _validated(path)
+    try:
+        reg = images.resolve_registry(registry, registry_from_values(dept.root, out.resolve() if out else None))
+        if reg is None:
+            _fail("No registry set, and the cluster needs one to pull from. Pass --registry (for example ghcr.io/you) or set VD_REGISTRY.")
+        ver = images.image_version(dept.root, version)
+        images.build(dept, ver, reg, log=typer.echo)
+        images.push(dept, ver, reg, log=typer.echo)
+    except images.ImageError as e:
+        _fail(str(e))
+    typer.secho(f"Built and pushed {len(dept.agents)} image(s) at version {ver}.", fg="green")
+    _deploy(dept, reg, ver, out, Target(namespace, context), wait, timeout)
 
 
 @app.command()
@@ -291,13 +374,33 @@ async def _run(root: Path, nats_url: str, roles: list[str] | None, copies: int, 
     await backend.close()
 
 
+def _nats_wait() -> float:
+    """How long to wait for NATS to come up: VD_NATS_WAIT seconds. 0 (the default) fails at once.
+
+    In a cluster the agents can start before NATS is ready; the chart sets this so they
+    wait instead of crashing and restarting.
+    """
+    try:
+        return max(0.0, float(os.environ.get("VD_NATS_WAIT") or 0))
+    except ValueError:
+        _fail(f"VD_NATS_WAIT must be a number of seconds, not {os.environ['VD_NATS_WAIT']!r}.")
+
+
 async def _connect(nats_url: str, names: Names):
     from .backends.nats import BackendUnavailable, nats_backend
 
-    try:
-        return await nats_backend(nats_url, names)
-    except BackendUnavailable as e:
-        _fail(str(e))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _nats_wait()
+    delay = 1.0
+    while True:
+        try:
+            return await nats_backend(nats_url, names)
+        except BackendUnavailable as e:
+            if loop.time() + delay > deadline:
+                _fail(str(e))
+            typer.echo(f"Waiting for NATS at {nats_url} ...", err=True)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 10.0)
 
 
 async def _bus(root: Path, nats_url: str):

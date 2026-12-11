@@ -9,8 +9,9 @@ message bus, share work through git, and each runs under a dollar cap.
 Design docs: [Requirements](docs/requirements.md), [System design](docs/system-design.md) and
 [Architecture diagrams](docs/architecture-diagrams.md).
 
-This is **milestone 1: the local core**. The full department runs on one machine against
-a NATS server. Deployment to Kubernetes (Helm and KEDA) and the Slack channel come next.
+The full department runs on one machine against a NATS server (milestone 1), and deploys
+to Kubernetes with Helm and KEDA (milestone 2). The Slack channel and the Terraform samples
+come next.
 
 ## Requirements
 
@@ -126,7 +127,10 @@ uv run vd push --registry ghcr.io/you         # push with your existing Docker l
 ```
 
 The version is the department's git commit (`-dirty` when its folder has uncommitted
-changes), so commit before you ship; `--version` overrides it. `--agent worker` builds or
+changes) followed by the library version and a hash of the library, for example
+`3f9a1c2b7d4e-vd0.1.0-8c1e2f4a`. Upgrading the library therefore gives new tags, and the
+cluster pulls the new code even when the department has not changed. Commit before you ship;
+`--version` replaces the whole version. `--agent worker` builds or
 pushes only some agents. An agent that needs extra tools, such as a browser, adds a
 `Dockerfile` to its folder, built on top of its image:
 
@@ -138,7 +142,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium
 USER agent
 ```
 
-## Deploy to Kubernetes (generate)
+## Deploy to Kubernetes (generate, deploy, ship)
 
 `vd generate` writes one Helm chart for the whole department to `deploy/chart` (R16). It
 validates first. Kubernetes is the only target; for local runs use kind or minikube.
@@ -154,7 +158,8 @@ The chart has:
 - a Deployment per agent, running its image as that one role
 - a KEDA `ScaledObject` for each role whose `maxReplicas` is above `minReplicas`, scaling on
   its NATS queue (install KEDA once per cluster)
-- NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own)
+- NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own);
+  agents wait up to `nats.waitSeconds` (300) for it at startup instead of crashing
 - a setup job that creates the streams and role queues (`vd setup`) on every install and upgrade
 
 `values.yaml` holds the deployment settings: the registry, the image version and the copies
@@ -162,6 +167,19 @@ and resources per role. Managers default to one always-on copy; other roles to 0
 copies. Edit it freely: running `vd generate` again keeps your values and refreshes only the
 agents, their queues and the image version. `vd build` and `vd push` read the registry from
 it too. Channel adapters (Slack) are not in the chart yet.
+
+`vd deploy` and `vd ship` are shortcuts on top of `generate` (R18), using your own kube
+context and Helm:
+
+```sh
+uv run vd deploy                              # regenerate the chart, check the cluster, helm upgrade --install
+uv run vd ship --registry ghcr.io/you         # build, push and deploy, all at the same version
+uv run vd deploy -n agents --context kind-dev --wait   # another namespace or cluster; wait until ready
+```
+
+Before installing, `vd deploy` stops if a role can scale but KEDA is not in the cluster
+(and prints the command to install it), and warns if the `<project>-secrets` secret is
+missing. The Helm release is named after the project.
 
 ## How a request flows
 
@@ -194,7 +212,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `runner`, `manager`, `tools` | Worker and manager runners, and the agents' built-in tools |
 | `workspace`, `plan`, `sessions` | Git workspaces, plan files and criteria, session storage |
 | `cli`, `adapters/cli`, `status` | The `vd` command, the terminal channel and the status view |
-| `images`, `chart` | The base image, one image per agent, build and push; the Helm chart |
+| `images`, `chart`, `deploy` | The base image, one image per agent, build and push; the Helm chart; deploy and ship |
 | `commons` | The commons: the Agent Plugins format, checks, Claude Code's files, fetching |
 
 ## Tests

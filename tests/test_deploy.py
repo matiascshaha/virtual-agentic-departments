@@ -1,0 +1,189 @@
+"""vd deploy and vd ship (R18).
+
+helm and kubectl are faked: these check what deploy asks of the cluster and of Helm, and
+that ship builds, pushes and deploys one version. A real cluster is not needed.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from vdept import deploy, images
+from vdept.cli import app
+from vdept.deploy import DeployError, Target
+
+
+class FakeCluster:
+    """Answers kubectl the way a cluster would, and records every command."""
+
+    def __init__(self, keda: bool = True, secret: bool = True, reachable: bool = True):
+        self.keda, self.secret, self.reachable = keda, secret, reachable
+        self.calls: list[list[str]] = []
+
+    def __call__(self, cmd):
+        cmd = list(cmd)
+        self.calls.append(cmd)
+        if cmd[0] == "helm":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if not self.reachable:
+            return subprocess.CompletedProcess(cmd, 1, "", "connection refused")
+        if deploy.KEDA_CRD in cmd:
+            return subprocess.CompletedProcess(cmd, 0, f"customresourcedefinition/{deploy.KEDA_CRD}\n" if self.keda else "", "")
+        if "secret" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "secret/demo-secrets\n" if self.secret else "", "")
+        raise AssertionError(f"unexpected command {cmd}")
+
+    def helm(self) -> list[list[str]]:
+        return [c for c in self.calls if c[0] == "helm"]
+
+
+@pytest.fixture
+def cluster(monkeypatch):
+    fake = FakeCluster()
+    monkeypatch.setattr(deploy, "run_quiet", fake)
+    monkeypatch.setattr(deploy, "run_streaming", fake)
+    monkeypatch.setattr(deploy.shutil, "which", lambda tool: f"/usr/bin/{tool}")
+    return fake
+
+
+def values(keda: bool = True, worker_max: int = 3) -> dict:
+    return {
+        "keda": {"enabled": keda},
+        "secrets": {"name": "demo-secrets"},
+        "agents": {"manager": {"minReplicas": 1, "maxReplicas": 1}, "worker": {"minReplicas": 0, "maxReplicas": worker_max}},
+    }
+
+
+def test_keda_is_needed_only_when_a_role_can_scale():
+    assert deploy.needs_keda(values())
+    assert not deploy.needs_keda(values(keda=False))
+    assert not deploy.needs_keda(values(worker_max=0))
+
+
+def test_helm_command_targets_the_chosen_cluster_and_namespace():
+    chart = Path("/d/deploy/chart")
+    assert deploy.helm_command("demo", chart, Target()) == ["helm", "upgrade", "--install", "demo", str(chart)]
+    cmd = deploy.helm_command("demo", chart, Target("agents", "kind-dev"), wait=True, timeout="10m")
+    assert cmd[5:] == ["--namespace", "agents", "--create-namespace", "--kube-context", "kind-dev", "--wait", "--timeout", "10m"]
+
+
+def test_preflight_stops_when_keda_is_missing(cluster):
+    cluster.keda = False
+    with pytest.raises(DeployError, match="KEDA is not installed"):
+        deploy.preflight(values(), Target(kube_context="kind-dev"))
+    assert cluster.calls[0][:3] == ["kubectl", "--context", "kind-dev"]
+
+
+def test_preflight_skips_keda_when_nothing_scales(cluster):
+    cluster.keda = False
+    assert deploy.preflight(values(keda=False), Target()) == []
+    assert not any(deploy.KEDA_CRD in c for c in cluster.calls)
+
+
+def test_preflight_warns_about_a_missing_secret_in_the_namespace(cluster):
+    cluster.secret = False
+    [warning] = deploy.preflight(values(), Target(namespace="agents"))
+    assert "demo-secrets" in warning and "--namespace agents" in warning
+    assert ["--namespace", "agents"] == cluster.calls[-1][1:3]
+
+
+def test_preflight_reports_an_unreachable_cluster(cluster):
+    cluster.reachable = False
+    with pytest.raises(DeployError, match="connection refused"):
+        deploy.preflight(values(), Target())
+
+
+def test_preflight_needs_helm_but_not_kubectl(monkeypatch):
+    monkeypatch.setattr(deploy.shutil, "which", lambda tool: None)
+    with pytest.raises(DeployError, match="helm is not installed"):
+        deploy.preflight(values(), Target())
+    monkeypatch.setattr(deploy.shutil, "which", lambda tool: "/usr/bin/helm" if tool == "helm" else None)
+    [warning] = deploy.preflight(values(), Target())
+    assert "kubectl" in warning
+
+
+def test_deploy_regenerates_the_chart_and_installs_it(department, cluster):
+    result = CliRunner().invoke(app, ["deploy", "-p", str(department), "--version", "v7", "-n", "agents", "--wait"])
+    assert result.exit_code == 0, result.output
+    chart = department / "deploy" / "chart"
+    assert yaml.safe_load((chart / "values.yaml").read_text())["image"]["version"] == "v7"
+    [helm] = cluster.helm()
+    assert helm[:5] == ["helm", "upgrade", "--install", "demo", str(chart.resolve())]
+    assert "--wait" in helm and "agents" in helm
+    assert "Deployed demo" in result.output
+
+
+def test_deploy_stops_before_helm_when_keda_is_missing(department, cluster):
+    cluster.keda = False
+    result = CliRunner().invoke(app, ["deploy", "-p", str(department), "--version", "v7"])
+    assert result.exit_code == 1
+    assert "KEDA is not installed" in result.output
+    assert cluster.helm() == []
+
+
+def test_ship_needs_a_registry(department, cluster, monkeypatch):
+    monkeypatch.delenv("VD_REGISTRY", raising=False)
+    result = CliRunner().invoke(app, ["ship", "-p", str(department), "--version", "v7"])
+    assert result.exit_code == 1
+    assert "No registry set" in result.output
+    assert cluster.helm() == []
+
+
+def test_ship_builds_pushes_and_deploys_one_version(department, cluster, monkeypatch):
+    steps = []
+    monkeypatch.setattr(images, "build", lambda dept, ver, reg, **kw: steps.append(("build", ver, reg)) or [])
+    monkeypatch.setattr(images, "push", lambda dept, ver, reg, **kw: steps.append(("push", ver, reg)) or [])
+    result = CliRunner().invoke(app, ["ship", "-p", str(department), "--version", "v7", "--registry", "ghcr.io/me"])
+    assert result.exit_code == 0, result.output
+    assert steps == [("build", "v7", "ghcr.io/me"), ("push", "v7", "ghcr.io/me")]
+    values = yaml.safe_load((department / "deploy" / "chart" / "values.yaml").read_text())
+    assert values["image"] == {**values["image"], "registry": "ghcr.io/me", "version": "v7"}
+    assert len(cluster.helm()) == 1
+
+
+def test_ship_stops_when_the_build_fails(department, cluster, monkeypatch):
+    def broken(*args, **kwargs):
+        raise images.ImageError("docker is not installed or not on PATH.")
+
+    monkeypatch.setattr(images, "build", broken)
+    result = CliRunner().invoke(app, ["ship", "-p", str(department), "--version", "v7", "--registry", "ghcr.io/me"])
+    assert result.exit_code == 1
+    assert "docker is not installed" in result.output
+    assert cluster.helm() == []
+
+
+def test_agents_wait_for_nats_when_told_to(monkeypatch):
+    """In a cluster the agents can start before NATS: with VD_NATS_WAIT they retry instead of crashing."""
+    import asyncio
+
+    from vdept import cli
+    from vdept.backends import nats as nats_backend
+    from vdept.naming import Names
+
+    attempts = []
+
+    async def flaky(url, names):
+        attempts.append(url)
+        if len(attempts) < 3:
+            raise nats_backend.BackendUnavailable("Cannot reach NATS")
+        return "backend"
+
+    async def no_sleep(seconds):
+        return None
+
+    monkeypatch.setattr(nats_backend, "nats_backend", flaky)
+    monkeypatch.setattr(cli.asyncio, "sleep", no_sleep)
+    monkeypatch.setenv("VD_NATS_WAIT", "60")
+    assert asyncio.run(cli._connect("nats://bus:4222", Names("demo"))) == "backend"
+    assert len(attempts) == 3
+
+    attempts.clear()
+    monkeypatch.setenv("VD_NATS_WAIT", "0")
+    with pytest.raises(cli.typer.Exit):
+        asyncio.run(cli._connect("nats://bus:4222", Names("demo")))
+    assert len(attempts) == 1

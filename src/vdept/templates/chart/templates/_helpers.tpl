@@ -29,4 +29,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "vd.env" -}}
 - name: VD_NATS
   value: {{ include "vd.natsUrl" . | quote }}
+# Agents can start before NATS is ready: wait for it instead of crashing and restarting.
+- name: VD_NATS_WAIT
+  value: {{ .Values.nats.waitSeconds | default 300 | quote }}
 {{- end -}}

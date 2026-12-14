@@ -298,6 +298,7 @@ workspace/
     mobile/
     backend/
   context/               its own git repo (the context repo)
+    architecture/        the project's architecture record (R38); only the architect writes it
     req-42/
       requirements.md
       ui-spec.md
@@ -313,6 +314,64 @@ workspace/
 One writer per plan, with git as the backstop: a conflicting push is rejected.
 
 **Repos:** each agent clones the repos it needs fresh for every task, into its own container. There is no shared volume. A node-level cache may come later if cloning gets slow.
+
+## Architecture (consistent design across sessions)
+
+**What it does:** It keeps a project's design the same from one session to the next, at every scale, and lets it change only on purpose (R38). Designed Dec 14; **none of it is built yet**.
+
+**Two layers hold what was decided:**
+
+| Layer | What it holds | Where | Who changes it |
+| --- | --- | --- | --- |
+| The standard | What good code means, as concrete rules: one job per file, where shared code goes, how folders are organized | The commons, the same for every project | Only the person |
+| The record | One project's decisions, and the person's corrections | `architecture/` in the context repo | Only the architect |
+
+The standard picks a side where good practices conflict, so no session has to. The architect applies it to a project and decides only what it leaves open. The text of the standard is **OPEN**: it is drafted once with the person, then fixed.
+
+**The architect** is an agent with two settings that make it different: at most one copy (R20), so decisions are made one at a time, and it is the only agent that can write the record. It starts on demand and scales to zero, because the record holds the memory, not the agent.
+
+**One change, start to finish:**
+
+1. The manager plans the work and reads the record.
+2. If the plan needs a decision the record does not have, the manager asks the architect over the bus. On a new project the record is empty, so the first request always does.
+3. The architect reads the record and the code, decides, writes the decision with its reasons, and replies with the rules for this change.
+4. The manager puts those rules in the worker's task message.
+5. A fresh reviewer, never the agent that wrote the change, checks it against the standard and the record before it merges. This is a success criterion in the manager's plan (R33). A new decision hidden in the change goes back to the architect.
+
+**The person's corrections** go from whichever agent receives them to the architect, which records them as the person's. They are final: if a feature seems to need a different choice, the architect asks the person. It can revise its own decisions itself.
+
+**Old code:** each decision says what happens to code written before it. Either it is updated in the same change, or it is labelled "don't copy" with a plan to remove it.
+
+**The record (proposed shape):** it holds only what the code cannot show. It does not describe the folder structure or list files.
+
+```
+context/architecture/
+  map.md          short; every agent reads it: goals, non-goals, the person's
+                  corrections, "don't copy" labels, and which area file covers what
+  areas/<area>.md read only for work in that area; each rule has its reason,
+                  a file to use as the model, and the check that enforces it
+  history/        reasons and rejected options; only the architect reads it
+```
+
+A rule that a machine can check (allowed imports, naming, where files go, file size) becomes an automatic check in the code repo. The reviewer covers what a machine cannot judge, such as whether a class has one job.
+
+**Protection:** the system refuses a change to the record from any agent but the architect. How is **OPEN**: today every agent gets a writable copy of the context repo, the runner pushes what changed in it, and all agents share one GitHub token. The automatic checks need the same protection, so that a worker cannot loosen a check to pass it.
+
+**Cleanup pass (R39):** a recurring job looks at the whole codebase, because a reviewer sees only one change at a time. It removes duplicated code and code labelled "don't copy", and tells the architect when the record no longer matches the code. It works without asking the person, and its changes go through the same review. What needs a new decision goes to the architect. It never acts against a correction; if one looks out of date, it asks the person.
+
+**Measuring it:** three eval tasks, each run with and without this design, to see whether it earns its cost. The first is built first.
+
+- **A correction sticks:** the person corrects a design choice in one session; a feature built in a later session still follows it.
+- **Old code is not copied:** the project has an old and a current pattern; new code follows the current one.
+- **Two requests agree:** two features built separately end up structured the same way.
+
+**What the evidence says:**
+
+- Agents copy the code around them, and an explicit written rule is what overrides it ([Precedent or Intent](https://arxiv.org/abs/2610.38244)).
+- When instructions and code disagree, agents mostly follow the instructions, so a stale record produces wrong code ([Stale Instruction Files](https://arxiv.org/abs/2610.30571)).
+- Overviews of a repo do not help agents ([Evaluating AGENTS.md](https://arxiv.org/abs/2602.11988)). OpenAI replaced one large instruction file with a map of about 100 lines ([Harness engineering](https://openai.com/index/harness-engineering/)).
+- Automatic checks get higher compliance than prompts ([ContextCov](https://arxiv.org/abs/2603.00822)), and AI review against decision records is often wrong ([ADR violations](https://arxiv.org/abs/2602.07609)).
+- No controlled study was found that shows decision records reduce drift. That is why the evals matter.
 
 ## Project file
 

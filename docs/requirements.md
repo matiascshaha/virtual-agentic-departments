@@ -6,7 +6,7 @@
 
 The virtual department is a two-tier fleet of persistent and ephemeral agents, each built from one canonical package, deployable on any platform, running in parallel, and managed on a dollar budget. Requirements below are high level; the acceptance criteria are proposals to confirm or change.
 
-Tags: **\[placeholder\]** = proposed wording to replace; **\[restated\]** = taken from chat decisions, to confirm. Requirement IDs (R1–R37) are unchanged.
+Tags: **\[placeholder\]** = proposed wording to replace; **\[restated\]** = taken from chat decisions, to confirm. Requirement IDs (R1–R37) are unchanged; R38 was added Dec 14.
 
 ## 2. Motivation and user story
 
@@ -27,7 +27,7 @@ Tags: **\[placeholder\]** = proposed wording to replace; **\[restated\]** = take
 | --- | --- | --- |
 | G1 | Users focus on agents, not infrastructure | R16–R19, R25–R30 |
 | G2 | Users define their own agents and orchestration; the core knows the agent and the manager | R5, R9, R10, R21, R22, R24 |
-| G3 | Agents work together as a department | R2, R3, R11–R15, R23, R37 |
+| G3 | Agents work together as a department | R2, R3, R11–R15, R23, R37, R38 |
 | G4 | Runs at scale and persists | R1, R8, R20, R36 |
 | G5 | Safe and affordable to run | R4, R7 |
 | G6 | Works with the channels people already use | R6, R31 |
@@ -90,6 +90,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R33 | Work has success criteria and stops when they're verified | Managers define what "done" means for each piece: the entry manager for the request, each manager for its scope (in its plan), and each task message for its worker. Checking those criteria is a built-in manager power. A piece is done when its manager confirms that the success criteria in its plan are met (tests and checks pass, plus a review where the manager judged one worth its cost), never when the worker says so. An optional safety limit (max rounds or a spend cap) makes the manager stop and report back with what's still failing. Criteria are written as a checklist in the plan: each item is a command that must pass (for example pytest) or a review. A review is added only when a second reader is worth its cost, such as a risky change or a shared interface; there is no fixed review step. | Decided |
 | R35 | Failures are handled at the lowest capable level | Transient infrastructure and service failures are retried automatically without losing or duplicating work. Work in progress and sessions are checkpointed often, so a crashed task resumes rather than restarts. Agents that stall or loop are stopped by timeouts. Remaining failures go to the manager that assigned the task (a built-in manager power), with what was tried, what failed and a suggested next step; the manager retries with feedback, reassigns, re-splits or escalates. The user is involved only for decisions or when limits are hit. Defaults: 3 retries with backoff, a 30-minute timeout per task (set per role), and a checkpoint after every model turn. | Decided |
 | R37 | Shared code lives in one library, not in copies | When the same logic is needed in more than one service or repo, it is written once in a shared library that every service uses, never copied into each one. The project lists its shared library repo in project.yaml (for example a repo named shared). Whoever designs the work (a manager, or a worker using the system-design skill) decides what belongs in the library and sets its structure. Managers check the library before assigning work, and workers check it before writing new code. A worker that needs logic that already exists in another service, or that a second service will also need, moves it into the library instead of copying it. Reviews reject duplicated logic that belongs in the library. Services pin the library version they use. | Decided |
+| R38 | A project's architecture stays consistent, and changes only on purpose | Every change fits the project's current architecture, from the first request onward and at every scale: infrastructure, APIs, data and frontends, down to files and folders, modules, classes and functions. Design decisions and the person's corrections carry over to later sessions and requests, so nobody has to teach them again. Agents can tell the intended architecture from legacy code, and do not copy a pattern only because it is in the repo. The architecture can evolve: when a new feature makes a different tradeoff worth it, the change is a deliberate decision with its reasons, and later work follows the new direction. An agent never drifts from the architecture silently. | Open |
 
 ### G4 Runs at scale and persists
 
@@ -165,6 +166,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R17 | ~~How are versions assigned?~~ Decided Dec 10: the department's git commit, with `-dirty` for uncommitted changes, then the library version and a hash of the library, then the commons commit when there is a commons, so a library upgrade or a moved commons tag gives new tags; `--version` replaces the whole version. |
 | R18 | ~~Does the Terraform sample (R19) install KEDA?~~ Decided Dec 10: yes, both samples install it with Helm. |
 | R19 | Who maintains the samples as cloud services change? |
+| R38 | How is it implemented? Not chosen yet, on purpose. To decide first: where the architecture is kept and in what form; what is shared across projects and what belongs to one; who can change it, and when the person is asked; what happens to existing code when it changes; how legacy code is identified; how consistency is checked and measured. |
 
 ### Cross-cutting
 

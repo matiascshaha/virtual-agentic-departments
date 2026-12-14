@@ -357,7 +357,7 @@ A rule that a machine can check (allowed imports, naming, where files go, file s
 
 **Protection:** the system refuses a change to the record from any agent but the architect. How is **OPEN**: today every agent gets a writable copy of the context repo, the runner pushes what changed in it, and all agents share one GitHub token. The automatic checks need the same protection, so that a worker cannot loosen a check to pass it.
 
-**Cleanup pass:** a scheduled job looks at the whole codebase, because a reviewer sees only one change at a time. It removes duplicated code and code labelled "don't copy", and tells the architect when the record no longer matches the code. It works without asking the person, and its changes go through the same review. What needs a new decision goes to the architect. It never acts against a correction; if one looks out of date, it asks the person.
+**Cleanup pass (R39):** a recurring job looks at the whole codebase, because a reviewer sees only one change at a time. It removes duplicated code and code labelled "don't copy", and tells the architect when the record no longer matches the code. It works without asking the person, and its changes go through the same review. What needs a new decision goes to the architect. It never acts against a correction; if one looks out of date, it asks the person.
 
 **Measuring it:** three eval tasks, each run with and without this design, to see whether it earns its cost. The first is built first.
 

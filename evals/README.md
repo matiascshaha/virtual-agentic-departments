@@ -27,6 +27,8 @@ Docker must be running (`colima start`). Install the tools with `uv sync --group
         --model mockllm/model                                                       # the plumbing, $0
     uv run inspect view                                                             # scores and transcripts
 
+### With an API key
+
 The real run needs `ANTHROPIC_API_KEY` in its environment, from wherever you keep it. With a
 `.env` file:
 
@@ -40,12 +42,41 @@ Or with the key in the macOS Keychain, stored once with
         uv run inspect eval evals/department.py -T agent=department -T trials=1 \
         --model anthropic/claude-sonnet-5-5
 
-The key stays on your machine: the agents' Claude calls go through Inspect's sandbox agent bridge, a proxy in the sandbox. That is also
-how every call ends up in the log, with tokens and timing. Each agent keeps the model its
+The key stays on your machine: the agents' Claude calls go through Inspect's sandbox agent
+bridge, a proxy in the sandbox. That is also how every call ends up in the log, with tokens and timing. Each agent keeps the model its
 `soul.md` names. `--model` is the person's model (the `person` role), plus any call that does
 not name a Claude model. Each agent's `max_budget_usd` still caps what one task can spend.
 
-Options:
+### With your own Claude plan
+
+For your own experiments, the agents can run on your paid Claude plan instead of an API key.
+Create a token once (it opens the browser to sign in, then prints the token), and store it.
+The second command asks for the token without showing it:
+
+    "$(uv run python -c 'import claude_agent_sdk, pathlib; print(pathlib.Path(claude_agent_sdk.__file__).parent / "_bundled/claude")')" setup-token
+    security add-generic-password -a "$USER" -s claude-plan-token -w
+
+Then run with `-T plan=true`. `mockllm/model` is only there because Inspect wants a model;
+nothing calls it:
+
+    CLAUDE_CODE_OAUTH_TOKEN=$(security find-generic-password -s claude-plan-token -w) \
+        uv run inspect eval evals/department.py -T agent=department -T plan=true -T trials=1 \
+        -T claude_model=claude-haiku-5-5 --model mockllm/model
+
+What is different from a run with an API key:
+- **It uses up your plan's limits**, the same ones Claude Code uses.
+- **The token is inside the sandbox**, where the agents can read it. Use it only on tasks you trust.
+- **Inspect sees no model calls.** The log has each agent's transcript instead, without token
+  counts. The costs `vd status` shows are estimates at API prices, not what you pay.
+
+This is for your own runs only. Anthropic does not let products offer Claude plan sign-in
+without its approval, so people who use a department you ship need an API key
+([Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview)).
+
+### Options
+
+- `-T claude_model=claude-haiku-5-5` runs every agent on one model, instead of the one in its
+  `soul.md` (Opus 5.5 by default). Works with an API key too.
 - `-T trials=5` sets the attempts per task (default 3).
 - `-T tasks=add-json-flag` runs only some tasks.
 

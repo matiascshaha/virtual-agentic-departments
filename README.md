@@ -183,15 +183,33 @@ uv run vd deploy -n agents --context kind-dev --wait   # another namespace or cl
 
 Before installing, `vd deploy` stops if a role can scale but KEDA is not in the cluster
 (and prints the command to install it), and warns if the `<project>-secrets` secret is
-missing. The Helm release is named after the project.
+missing or lacks one of its two keys. The Helm release is named after the project.
 
 ## Secrets
 
-The agents read `ANTHROPIC_API_KEY` (and `GH_TOKEN`) from their environment. That is all the
-library asks for: where you keep the keys is up to you.
+Every agent reads two keys from its environment. That is all the library asks for: where you
+keep them is up to you.
 
-**On your machine**, set the variable however you like. Two ways that keep the key out of your
-shell history:
+- `ANTHROPIC_API_KEY`, for Claude.
+- `GH_TOKEN`, for GitHub. The images set git up to use it, through `gh`, so agents clone
+  private repos, push branches and open and merge pull requests with it (R23). On your own
+  machine, `vd run` uses your normal git login instead.
+
+**The GitHub token.** Create a fine-grained personal access token at
+<https://github.com/settings/personal-access-tokens/new>:
+
+- **Repository access:** only the department's repos (project.yaml) and its context repo.
+- **Permissions:** Contents read and write, Pull requests read and write. Add Workflows
+  read and write only if agents should edit `.github/workflows`.
+- **Expiration:** set one and renew it. A token that expires stops pushes, not the department.
+
+Pushes and pull requests show up as the token's owner; commits keep each agent's name. Any
+agent holding the token can merge, so what keeps unverified work out of `main` is that the
+merge tool merges only once the success criteria pass (R33), plus a branch rule on each repo:
+require a pull request and passing checks on `main`, and block force pushes.
+
+**On your machine**, set `ANTHROPIC_API_KEY` however you like. Two ways that keep the key out
+of your shell history:
 
 ```sh
 # a .env file with ANTHROPIC_API_KEY=... (`vd init` puts .env in .gitignore)
@@ -202,10 +220,23 @@ security add-generic-password -a "$USER" -s anthropic-api-key -w
 ANTHROPIC_API_KEY=$(security find-generic-password -s anthropic-api-key -w) uv run vd run
 ```
 
-**In a cluster**, the agents read the Kubernetes secret `<project>-secrets`. Either create it
-yourself with `kubectl create secret`, as above, or have
-[External Secrets](https://external-secrets.io) fill it from a secret manager and keep it in
-sync. It works with AWS, Google Cloud, Azure, Vault and others. Turn it on in
+**In a cluster**, the agents read the Kubernetes secret `<project>-secrets`. Create it
+yourself, or have a secret manager fill it.
+
+To create it yourself without the values reaching your shell history (each `read -s` asks for
+a value and does not echo it):
+
+```sh
+read -s "CLAUDE?Anthropic API key: "; echo; read -s "GH?GitHub token: "; echo
+kubectl -n <namespace> create secret generic <project>-secrets \
+  --from-literal=ANTHROPIC_API_KEY="$CLAUDE" --from-literal=GH_TOKEN="$GH"; unset CLAUDE GH
+```
+
+To replace it later, `kubectl -n <namespace> delete secret <project>-secrets`, create it
+again, then `kubectl -n <namespace> rollout restart deployment` so the agents pick it up.
+
+Or have [External Secrets](https://external-secrets.io) fill it from a secret manager and
+keep it in sync. It works with AWS, Google Cloud, Azure, Vault and others. Turn it on in
 `deploy/chart/values.yaml`, here with Google Cloud Secret Manager as the example:
 
 ```yaml
@@ -213,14 +244,16 @@ secrets:
   name: my-dept-secrets
   external:
     provider: {gcpsm: {projectID: my-project}}   # any External Secrets provider
-    keys: {ANTHROPIC_API_KEY: anthropic-api-key}  # variable: its name in the secret manager
+    keys:                                         # variable: its name in the secret manager
+      ANTHROPIC_API_KEY: anthropic-api-key
+      GH_TOKEN: github-token
     refreshInterval: 1h
 ```
 
 External Secrets must be installed in the cluster, with read access to those secrets; the
 [GCP Terraform sample](samples/terraform/gcp/) does both. `vd deploy` stops if `keys` is set
-but External Secrets is missing. A changed key is copied in within `refreshInterval`, and the
-agents pick it up when their pods next start.
+but External Secrets is missing, and warns if `keys` leaves out one of the two. A changed key
+is copied in within `refreshInterval`, and the agents pick it up when their pods next start.
 
 ## How a request flows
 

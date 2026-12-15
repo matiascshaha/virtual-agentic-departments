@@ -16,10 +16,11 @@ from conftest import git
 from test_commons import add_mcp, configure_commons, publish, write_json
 from typer.testing import CliRunner
 
-from vdept import commons, images
 from vdept.cli import app
-from vdept.registry import REGISTRY_PATH, compile_registry, write_registry
-from vdept.validate import validate
+from vdept.commons import authoring
+from vdept.department.registry import REGISTRY_PATH, compile_registry, write_registry
+from vdept.department.validate import validate
+from vdept.deploy import images
 
 
 class Recorder:
@@ -194,9 +195,9 @@ def test_real_build(department):
 
 
 def tools_plugin(made: Path) -> None:
-    write_json(made / "plugins/tools/plugin.json", {"$schema": commons.PLUGIN_SCHEMA, "name": "tools", "description": "Example MCP tools."})
+    write_json(made / "plugins/tools/plugin.json", {"$schema": authoring.PLUGIN_SCHEMA, "name": "tools", "description": "Example MCP tools."})
     add_mcp(made, {"time": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]}}, plugin="tools")
-    assert commons.build(made)[1] == []
+    assert authoring.build(made)[1] == []
 
 
 def test_build_bakes_each_agents_plugins_at_one_commit(department, made, remote):

@@ -277,17 +277,19 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 
 ## Code layout
 
-| Module | What it does |
+| Where | What it does |
 | --- | --- |
-| `config`, `validate`, `registry` | Load and check a department, and compile the agent registry |
-| `envelope`, `naming`, `routing` | Messages, subject names, routes and relationships |
+| `cli.py` | The `vd` command |
+| `git.py` | Git workspaces: clone, sync and push |
+| `department/` | Load and check a department, its routes and relationships, and compile the agent registry |
+| `messages/` | The message envelope and subject names |
+| `runtime/` | Running the agents: worker and manager runners, their tools and plan files |
 | `backends/` | The bus, leases, job registry and session store: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
-| `runner`, `manager`, `tools` | Worker and manager runners, and the agents' built-in tools |
-| `workspace`, `plan`, `sessions` | Git workspaces, plan files and criteria, session storage |
-| `cli`, `adapters/cli`, `status` | The `vd` command, the terminal channel and the status view |
-| `images`, `chart`, `deploy` | The base image, one image per agent, build and push; the Helm chart; deploy and ship |
-| `commons` | The commons: the Agent Plugins format, checks, Claude Code's files, fetching |
+| `channels/` | The terminal channel and the status view |
+| `deploy/` | The base image and one image per agent; the Helm chart; deploy and ship |
+| `commons/` | The commons: authoring (the Agent Plugins format, checks, Claude Code's files) and fetching |
+| `templates/` | The department `vd init` creates, and the chart's fixed templates |
 
 ## Tests
 

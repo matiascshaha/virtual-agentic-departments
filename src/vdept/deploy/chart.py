@@ -17,8 +17,8 @@ from typing import Any
 
 import yaml
 
-from .naming import Names
-from .validate import Department
+from ..department.validate import Department
+from ..messages.naming import Names
 
 DEFAULT_OUT = Path("deploy") / "chart"
 NATS_IMAGE = "nats:2.12-alpine"

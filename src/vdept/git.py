@@ -14,7 +14,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import Repo
+from .department.config import Repo
 
 
 class GitError(Exception):

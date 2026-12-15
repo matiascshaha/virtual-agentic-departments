@@ -29,7 +29,7 @@ from nats.js.errors import (
     ObjectNotFoundError,
 )
 
-from ..naming import Names
+from ..messages.naming import Names
 from .base import LEASE_TTL_SECONDS, Backend
 
 ACK_WAIT_SECONDS = 60.0

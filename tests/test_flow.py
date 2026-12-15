@@ -10,11 +10,11 @@ from pathlib import Path
 import yaml
 from conftest import make_runtime, read_remote_file
 
-from vdept.adapters.cli import is_final, outbox, send_request
 from vdept.backends.memory import memory_backend
-from vdept.department import start
-from vdept.envelope import Event
-from vdept.naming import JobKey
+from vdept.channels.terminal import is_final, outbox, send_request
+from vdept.messages.envelope import Event
+from vdept.messages.naming import JobKey
+from vdept.runtime.department import start
 
 TIMEOUT = 30
 
@@ -299,7 +299,7 @@ def test_registry_written_read_only(department: Path):
 
 async def test_full_flow_over_nats(department, remotes, nats_url):
     from vdept.backends.nats import nats_backend
-    from vdept.naming import Names
+    from vdept.messages.naming import Names
 
     backend = await nats_backend(nats_url, Names("demo"))
     log: list[str] = []

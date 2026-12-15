@@ -11,8 +11,8 @@ import pytest
 import yaml
 
 from vdept.backends.memory import memory_backend
-from vdept.department import load_runtime
 from vdept.harness.scripted import ScriptedHarness
+from vdept.runtime.department import load_runtime
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -119,11 +119,11 @@ def nats_url(tmp_path: Path):
 @pytest.fixture
 def made(tmp_path: Path) -> Path:
     """A fresh commons (R10), made with `vd commons init`."""
-    from vdept import commons
+    from vdept.commons import authoring
 
     root = tmp_path / "agent-commons"
     root.mkdir()
-    commons.init(root, "agent-commons", "Matias")
+    authoring.init(root, "agent-commons", "Matias")
     return root
 
 

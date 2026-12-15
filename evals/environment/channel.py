@@ -13,9 +13,9 @@ from pathlib import Path
 
 import yaml
 
-from vdept.adapters.cli import is_final, outbox, send_answer, send_request
 from vdept.backends.nats import nats_backend
-from vdept.naming import Names
+from vdept.channels.terminal import is_final, outbox, send_answer, send_request
+from vdept.messages.naming import Names
 
 DEPT = Path("/srv/dept")
 NATS = "nats://nats:4222"

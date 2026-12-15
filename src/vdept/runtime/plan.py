@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from .naming import JobKey, token
+from ..messages.naming import JobKey, token
 
 _CRITERIA_HEADING = re.compile(r"^#{2,3}\s+success criteria\s*$", re.IGNORECASE)
 _HEADING = re.compile(r"^#{1,6}\s+")

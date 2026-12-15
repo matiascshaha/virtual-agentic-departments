@@ -16,9 +16,9 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from vdept import chart
 from vdept.cli import app
-from vdept.validate import validate
+from vdept.department.validate import validate
+from vdept.deploy import chart
 
 
 def generate(department, *args: str):

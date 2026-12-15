@@ -6,9 +6,9 @@ import asyncio
 import contextlib
 from dataclasses import dataclass, field
 
-from .backends.base import Bus
-from .envelope import Event
-from .naming import Names
+from ..backends.base import Bus
+from ..messages.envelope import Event
+from ..messages.naming import Names
 
 
 @dataclass

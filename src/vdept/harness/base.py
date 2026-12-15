@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from ..config import AgentSpec
+from ..department.config import AgentSpec
 
 
 class ToolError(Exception):

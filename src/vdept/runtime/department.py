@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from .backends.base import Backend
-from .harness.base import Harness
+from ..backends.base import Backend
+from ..department.registry import compile_registry, write_registry
+from ..department.validate import Issue, validate
+from ..harness.base import Harness
 from .manager import ManagerRunner
-from .registry import compile_registry, write_registry
-from .runner import WorkerRunner
-from .runtime import Runtime
-from .validate import Issue, validate
+from .shared import Runtime
+from .worker import WorkerRunner
 
 
 class InvalidDepartment(Exception):

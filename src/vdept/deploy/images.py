@@ -45,9 +45,9 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
-from . import commons
-from .registry import REGISTRY_PATH
-from .validate import Department
+from ..commons import fetch
+from ..department.registry import REGISTRY_PATH
+from ..department.validate import Department
 
 DIST = "virtual-department"
 TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
@@ -170,8 +170,8 @@ def _resolve_commons_commit(dept: Department) -> str | None:
     if ref is None:
         return None
     try:
-        return asyncio.run(commons.resolve(ref.url, ref.ref))
-    except commons.CommonsError as e:
+        return asyncio.run(fetch.resolve(ref.url, ref.ref))
+    except fetch.CommonsError as e:
         raise ImageError(str(e)) from e
 
 
@@ -255,13 +255,13 @@ def resolve_commons(dept: Department, cache: Path | None = None) -> BakedCommons
         return None
     cache = cache or Path(tempfile.gettempdir()) / "vdept-commons"
 
-    async def fetch() -> tuple[str, Path]:
-        sha = await commons.resolve(ref.url, ref.ref)
-        return sha, await commons.fetch(ref.url, sha, cache)
+    async def resolve_and_fetch() -> tuple[str, Path]:
+        sha = await fetch.resolve(ref.url, ref.ref)
+        return sha, await fetch.fetch(ref.url, sha, cache)
 
     try:
-        sha, root = asyncio.run(fetch())
-    except commons.CommonsError as e:
+        sha, root = asyncio.run(resolve_and_fetch())
+    except fetch.CommonsError as e:
         raise ImageError(str(e)) from e
     return BakedCommons(ref.url, ref.ref, sha, root)
 
@@ -303,8 +303,8 @@ def agent_context(dept: Department, agent: str, baked: BakedCommons | None = Non
         plugins: list[Path] = []
         if baked is not None:
             try:
-                plugins = commons.plugin_paths(baked.root, baked.plugins_for(dept, agent))
-            except commons.CommonsError as e:
+                plugins = fetch.plugin_paths(baked.root, baked.plugins_for(dept, agent))
+            except fetch.CommonsError as e:
                 raise ImageError(f"agents/{agent}: {e}") from e
             for plugin in plugins:
                 shutil.copytree(plugin, ctx / "commons" / "plugins" / plugin.name, ignore=shutil.ignore_patterns(".git"))

@@ -3,11 +3,11 @@ from pathlib import Path
 import yaml
 from conftest import add_agent
 
-from vdept.config import load_project
-from vdept.plan import parse_criteria
-from vdept.registry import compile_registry
-from vdept.routing import can_message, resolve_route
-from vdept.validate import validate
+from vdept.department.config import load_project
+from vdept.department.registry import compile_registry
+from vdept.department.routing import can_message, resolve_route
+from vdept.department.validate import validate
+from vdept.runtime.plan import parse_criteria
 
 
 def edit_project(root: Path, **changes) -> None:
@@ -75,7 +75,7 @@ def test_unlisted_folder_and_missing_folder(department):
 
 
 def test_routes_are_deterministic_first_match():
-    from vdept.config import Route
+    from vdept.department.config import Route
 
     routes = [Route(**{"from": "developer", "on": "done", "to": "qa"}), Route(**{"from": "developer", "on": "done", "to": "reviewer"})]
     assert resolve_route(routes, "developer", "done") == "qa"

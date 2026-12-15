@@ -101,6 +101,7 @@ def test_build_makes_the_base_then_one_image_per_agent(department):
 
     assert [(i.agent, i.local, i.remote) for i in built] == [
         ("manager", "demo-manager:abc123", "ghcr.io/me/demo-manager:abc123"),
+        ("reviewer", "demo-reviewer:abc123", "ghcr.io/me/demo-reviewer:abc123"),
         ("worker", "demo-worker:abc123", "ghcr.io/me/demo-worker:abc123"),
     ]
     base_call, *agent_calls = docker.calls
@@ -195,7 +196,9 @@ def test_real_build(department):
 
 
 def tools_plugin(made: Path) -> None:
-    write_json(made / "plugins/tools/plugin.json", {"$schema": authoring.PLUGIN_SCHEMA, "name": "tools", "description": "Example MCP tools."})
+    write_json(
+        made / "plugins/tools/plugin.json", {"$schema": authoring.PLUGIN_SCHEMA, "name": "tools", "description": "Example MCP tools."}
+    )
     add_mcp(made, {"time": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]}}, plugin="tools")
     assert authoring.build(made)[1] == []
 
@@ -207,7 +210,7 @@ def test_build_bakes_each_agents_plugins_at_one_commit(department, made, remote)
     docker = Recorder()
     images.build(load(department), "v1", docker=docker, log=lambda _: None)
 
-    manager_ctx, worker_ctx = docker.contexts[1], docker.contexts[2]
+    manager_ctx, _, worker_ctx = docker.contexts[1:4]
     assert "commons/plugins/hello/skills/hello/SKILL.md" in manager_ctx
     assert not any(p.startswith("commons/plugins/tools/") for p in manager_ctx)
     assert "commons/plugins/tools/.mcp.json" in worker_ctx and "commons/plugins/hello/.claude-plugin/plugin.json" in worker_ctx

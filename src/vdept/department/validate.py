@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..github import github_name
 from .config import NAME_RE, AgentSpec, ConfigError, Project, load_agent, load_project
 from .routing import HUMAN
 
@@ -74,6 +75,17 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
     managers = [n for n, a in active.items() if a.is_manager]
     if not managers:
         issues.append(Issue("project.yaml", "the department has no manager role (an agent with kind: manager is required)"))
+
+    if len([a for a in active.values() if a.is_reviewer]) > 1:
+        issues.append(Issue("project.yaml", "only one agent can have kind: reviewer, because it covers every repo"))
+
+    for name, agent in active.items():
+        ignored = [setting for setting in ("skills", "plugins", "web", "effort", "repos") if getattr(agent.header, setting)]
+        if agent.is_reviewer and ignored:
+            issues.append(Issue(f"agents/{name}/soul.md", f"the reviewer does not use {', '.join(ignored)}; remove it"))
+    for repo in project.repos:
+        if "github.com" in repo.url.lower() and github_name(repo.url) is None:
+            issues.append(Issue("project.yaml", f"{repo.url!r} is not a GitHub repo address such as github.com/owner/name"))
 
     repo_names = [r.name for r in project.repos]
     if len(set(repo_names)) != len(repo_names):

@@ -64,9 +64,9 @@ def default_values(dept: Department, version: str, registry: str | None) -> dict
         seconds = int(spec.header.timeout_minutes * 60)
         agents[name] = {
             "kind": spec.header.kind,
-            # Managers are always on (R1); other roles scale to zero when idle (R20).
-            "minReplicas": 1 if spec.is_manager else 0,
-            "maxReplicas": 1 if spec.is_manager else 3,
+            # Managers (R1) and the reviewer (R40) are always on; other roles scale to zero when idle (R20).
+            "minReplicas": 1 if spec.is_always_on else 0,
+            "maxReplicas": 1 if spec.is_always_on else 3,
             "cooldownSeconds": seconds,
             "terminationGracePeriodSeconds": seconds,
             "resources": {},

@@ -10,7 +10,6 @@ out, the failure goes to the assigning manager with what was tried (R35).
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import shutil
 from pathlib import Path
 
@@ -22,6 +21,7 @@ from ..git import Git, GitError, clone, git_env, push_work
 from ..harness.base import HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, Event
 from ..messages.naming import JobKey, token
+from .heartbeat import heartbeat
 from .shared import Outcome, Runtime, Turn, log, system_prompt
 from .tools import worker_tools
 
@@ -30,30 +30,6 @@ FINAL_ERRORS = ("budget",)  # errors a retry would only repeat
 
 def backoff(attempt: int, base: float = 5.0) -> float:
     return min(base * 2 ** max(attempt - 1, 0), 60.0)
-
-
-@contextlib.asynccontextmanager
-async def heartbeat(rt: Runtime, delivery: Delivery | None, lease_key: str | None):
-    """Keep the message from being redelivered and the lease from expiring while working."""
-    lost = asyncio.Event()
-
-    async def beat() -> None:
-        while True:
-            await asyncio.sleep(rt.renew_every)
-            if delivery is not None:
-                with contextlib.suppress(Exception):
-                    await delivery.in_progress()
-            if lease_key is not None and not await rt.backend.leases.renew(lease_key, rt.copy_id):
-                log.warning("lost lease %s", lease_key)
-                lost.set()
-
-    task = asyncio.create_task(beat())
-    try:
-        yield lost
-    finally:
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
 
 
 async def checkout_repos(rt: Runtime, names: list[str], dest: Path, agent: str, branch: str | None, base: str | None) -> dict[str, Git]:

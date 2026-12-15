@@ -28,6 +28,7 @@ repos: []
 agents:
   - manager
   - worker
+  - reviewer    # reviews every pull request in the GitHub repos above (R40)
 
 # Where a finished result goes next (R21). With no matching rule it goes back to the
 # job that assigned the task, which is usually what you want.
@@ -40,6 +41,13 @@ routes: []
 # relationships:
 #   - agent: worker
 #     can_message: [manager]
+
+# How pull requests are reviewed (R40). Each repo above can also set `review: quick`,
+# `standard` or `deep`.
+review:
+  trusted_authors: []   # GitHub logins whose low-risk changes may merge without a person
+  most_people: 1        # High changes normally need 2 people; 1 while only one person can approve
+  nightly: false        # true: also review some existing code every night, and open an issue for bugs
 
 limits:
   max_depth: 3      # levels of managers

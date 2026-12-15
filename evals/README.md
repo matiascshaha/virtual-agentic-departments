@@ -116,3 +116,24 @@ grader checks is stated in it.
 - **LLM-rubric graders**, for example code quality. These need checking against human grades first.
 - **More tasks**, in balanced pairs (should / should not). For example: a vague request should
   get a question, and an impossible one should end blocked with nothing merged.
+
+## The reviewer
+
+`reviewer/` scores the pull request reviewer (R40) on its own. `reviewer/cases/` holds past
+changes from this repo: ones that shipped a bug, with the bug described, and clean ones. Run it
+every day while the reviewer is in use, and after any change to its prompts, tools or model. Keep
+the change only if the score goes up.
+
+    uv run python evals/reviewer/score.py                     # every case
+    uv run python evals/reviewer/score.py gitignore-comment   # one case
+    uv run python evals/reviewer/score.py --keep              # save the score, if it is better than the kept one
+
+Each case runs three times, because one answer can be luck. The score is the share of known bugs
+caught, the Important findings on clean changes, and how often it asked fewer people than the case
+says it should. A case from before this repo had CLAUDE.md and RISK.md uses today's. It does not get
+today's REVIEW.md, because some of its checks were written after these bugs.
+
+It uses `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` from the environment, and no Docker.
+
+Every bug that gets past the reviewer becomes a case. `confirmed: false` means nobody who knows
+the code has checked yet that the case is right.

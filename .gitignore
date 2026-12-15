@@ -9,3 +9,4 @@ dist/
 logs/
 # Local keys
 .env
+evals/reviewer/results/

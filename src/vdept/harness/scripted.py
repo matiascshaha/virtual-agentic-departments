@@ -9,15 +9,16 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from .base import HarnessRequest, HarnessResult, ToolError
+from .base import Answer, HarnessRequest, HarnessResult, Question, ToolError
 
 Call = Callable[..., Awaitable[str]]
 Script = Callable[[HarnessRequest, Call], Awaitable[str]]
+AnswerScript = Callable[[Question], dict[str, Any]]
 
 
 class ScriptedHarness:
-    def __init__(self, scripts: dict[str, Script], cost_per_run: float = 0.01):
-        self.scripts = scripts
+    def __init__(self, scripts: dict[str, Script], cost_per_run: float = 0.01, answers: AnswerScript | None = None):
+        self.scripts, self.answers = scripts, answers
         self.cost_per_run = cost_per_run
         self.calls: list[tuple[str, str]] = []  # (agent, prompt)
 
@@ -40,3 +41,11 @@ class ScriptedHarness:
         except Exception as e:  # a failing script is a failed run, as a crashed model call would be
             return HarnessResult(text="", cost_usd=self.cost_per_run, is_error=True, error=f"{type(e).__name__}: {e}")
         return HarnessResult(text=text, cost_usd=self.cost_per_run)
+
+    async def ask(self, question: Question) -> Answer:
+        if self.answers is None:
+            return Answer(None, error="no script for questions")
+        try:
+            return Answer(self.answers(question), self.cost_per_run)
+        except Exception as e:
+            return Answer(None, self.cost_per_run, f"{type(e).__name__}: {e}")

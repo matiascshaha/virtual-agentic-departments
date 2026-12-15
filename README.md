@@ -62,7 +62,7 @@ The header in `soul.md`:
 name: developer
 purpose: Implements a well-defined piece of code on the team branch, with tests.
 accepts: A coding task from a manager naming the repos and the success criteria.
-kind: worker              # or manager
+kind: worker              # or manager, or reviewer
 model: claude-opus-5-5
 skills: [first-principles]
 repos: []                 # repos it always gets, on top of the ones a task names
@@ -76,8 +76,8 @@ retries: 3
 Main `project.yaml` keys: `repos`, `shared_library` (the repo for code more than one
 service uses), `context_repo` (where plans and specs live), `agents`, `routes` (where a
 result goes next), `relationships` (who may message whom; leave it out and anyone can
-message anyone), `limits` (`max_depth` levels of managers, `max_reports` per manager)
-and `channels`.
+message anyone), `limits` (`max_depth` levels of managers, `max_reports` per manager),
+`review` (how pull requests are reviewed, below) and `channels`.
 
 ## Shared skills and MCP servers (the commons)
 
@@ -114,6 +114,47 @@ every named plugin exist.
 
 Web access is not a plugin: the Agent SDK has WebFetch and WebSearch built in. An agent that
 needs them opts in with `web: true` in its `soul.md`; agents without it get no web tools.
+
+## Pull request reviews (the reviewer)
+
+The `reviewer` agent reviews every pull request in the project's GitHub repos, whoever opened it. It
+follows [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/)
+(R40): agents look for bugs and security holes at the same time, others vote on each finding, and what
+survives is posted on the line as Important, Nit or Pre-existing. Managers can merge only once every thread
+is closed, the checks pass and enough people approved:
+
+| Risk | People needed |
+| --- | --- |
+| Low | None |
+| Medium | One |
+| High | Two, or one with `review.most_people: 1` |
+
+To set it up:
+
+1. **Give the department its own GitHub account**, with write access to the repos, and use its token as
+   `GH_TOKEN`. Approvals by that account never count, so with your own account yours would not count either.
+   The token needs to write contents, pull requests, commit statuses and issues, and to read checks.
+2. **In `project.yaml`**, list yourself and the department's account under `review.trusted_authors`. Anyone
+   else always needs a person, and so does a commit whose email GitHub does not link to a trusted author.
+   A new department starts with `most_people: 1`, for a team of one person. Set it to 2 when a second person can approve. Set `review: quick`, `standard` or `deep` on a repo to change how hard it looks.
+3. **In each repo**, add a short `REVIEW.md` (what matters in a review), `.github/RISK.md` (what belongs in
+   each tier, and the paths that always need people) and a pull request template. This repo's own are examples.
+4. **Protect `main`** on GitHub: require a pull request, the statuses `vd/review` and `vd/approval`, your CI
+   checks, and all conversations resolved. Without this, the rules hold only for changes merged by a manager.
+   Also require branches to be up to date, so that a merge by a person is tested on the latest `main`.
+   Leave GitHub's merge queue off: the reviewer does not set its statuses there.
+
+```sh
+uv run vd run --role reviewer     # only the reviewer, for pull requests you and your tools open
+uv run vd review-report           # human time, reverts, rounds, and how people answered the findings
+```
+
+`review.nightly: true` also reviews some existing code every night and opens an issue when it finds bugs. The
+`max_budget_usd` in its `soul.md` caps each try at a review (`deep` gets 2.5 times as much), and a failed
+review is tried at most `retries` more times. Drafts wait until they are ready. A pull
+request by someone without write access is reviewed only once someone with write access approves it or
+requests changes, and again only when they do so for a newer commit, so strangers cannot spend your money.
+In a private repo everyone who has access counts.
 
 ## Images (build and push)
 
@@ -199,7 +240,8 @@ keep them is up to you.
 <https://github.com/settings/personal-access-tokens/new>:
 
 - **Repository access:** only the department's repos (project.yaml) and its context repo.
-- **Permissions:** Contents read and write, Pull requests read and write. Add Workflows
+- **Permissions:** Contents and Pull requests read and write. For the reviewer, also Commit statuses and
+  Issues read and write, and Checks read. Add Workflows
   read and write only if agents should edit `.github/workflows`.
 - **Expiration:** set one and renew it. A token that expires stops pushes, not the department.
 
@@ -268,8 +310,9 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
 3. It assigns tasks to workers (`assign_task`) or hands a sub-scope to another manager
    copy (`delegate_scope`). Workers clone the repos fresh onto the team branch
    `<request>/<scope>`, do the work, push and report back. Each job has its own mailbox.
-4. When `check_criteria` passes, the manager merges the team branch and reports done:
-   to its parent manager, or to you.
+4. When `check_criteria` passes, the manager opens a pull request, answers the reviewer's
+   findings, merges and reports done: to its parent manager, or to you. A repo that is not on
+   GitHub has no pull request, so there it merges the team branch directly.
 
 If a manager copy dies, its lease expires and another copy takes the job over. It picks
 up the plan from git and the conversation from the session store. A failed task is
@@ -283,7 +326,9 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `git.py` | Git workspaces: clone, sync and push |
 | `department/` | Load and check a department, its routes and relationships, and compile the agent registry |
 | `messages/` | The message envelope and subject names |
-| `runtime/` | Running the agents: worker and manager runners, their tools and plan files |
+| `runtime/` | Running the agents: worker, manager and reviewer runners, their tools and plan files |
+| `review/` | Reviewing a pull request: finding, voting, risk, rounds, the merge gate and the statistics |
+| `github.py` | Reading and changing pull requests, statuses and issues on GitHub |
 | `backends/` | The bus, leases, job registry and session store: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
 | `channels/` | The terminal channel and the status view |

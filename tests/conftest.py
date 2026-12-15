@@ -134,3 +134,21 @@ def remote(tmp_path: Path) -> Path:
     bare.mkdir(parents=True)
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main"], cwd=bare, check=True)
     return bare
+
+
+@pytest.fixture
+def on_github(department: Path, remotes: Path, monkeypatch):
+    from fake_github import BOT, FakeGitHub
+
+    from vdept import github
+
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{remotes}/.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/")
+    project = yaml.safe_load((department / "project.yaml").read_text())
+    project["repos"][0]["url"] = "github.com/acme/backend"
+    project["review"] = {"trusted_authors": [BOT, "ana"]}
+    (department / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
+    fake = FakeGitHub(remotes)
+    monkeypatch.setattr(github, "gh", fake)
+    return fake

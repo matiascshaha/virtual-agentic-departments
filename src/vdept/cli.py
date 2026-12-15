@@ -474,6 +474,36 @@ def status(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
     asyncio.run(main())
 
 
+@app.command("review-report")
+def review_report(
+    path: Path = PathArg,
+    last: int = typer.Option(50, min=1, max=100, help="How many recently closed pull requests to look at in each repo."),
+) -> None:
+    """Show how much human time reviews take, and how people answer the reviewer's findings (R40)."""
+    from .github import GitHubError
+    from .harness.claude import ClaudeHarness
+    from .review.asking import Asker, ReviewFailed
+    from .review.pull_request_statistics import count_responses, read_statistics, statistics_text
+    from .review.reviewed_repos import reviewed_repos
+
+    dept, _, _ = _validated(path)
+    reviewer = next((agent for agent in dept.agents.values() if agent.is_reviewer), None)
+    if reviewer is None:
+        _fail("This department has no reviewer (an agent with kind: reviewer).")
+
+    async def main() -> None:
+        for _, name in reviewed_repos(dept.project):
+            statistics = await read_statistics(name, last)
+            with tempfile.TemporaryDirectory() as empty:
+                asker = Asker(ClaudeHarness(None), reviewer, Path(empty), max_usd=1.0)
+                typer.echo(statistics_text(name, statistics, await count_responses(asker, statistics)))
+
+    try:
+        asyncio.run(main())
+    except (ReviewFailed, GitHubError) as e:
+        _fail(str(e))
+
+
 @app.command("dev-server")
 def dev_server(port: int = typer.Option(4222), store: Path = typer.Option(Path(".vdept/nats"), help="JetStream storage folder.")) -> None:
     """Start a local NATS server with JetStream, for local runs without Docker."""

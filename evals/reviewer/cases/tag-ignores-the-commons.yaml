@@ -1,0 +1,11 @@
+id: tag-ignores-the-commons
+repo: matiascshaha/virtual-agentic-departments
+base: f51b757ee3322620585404a02bae657cc685461e
+head: 4900deba7b4a7f1f277fa4bfd2b9b557d9364644
+fixed_by: bc2467f
+people: 1
+confirmed: false
+bug: >
+  The commons plugins are baked into the images, but the image tag does not include the commons
+  commit. When the commons ref moves, the tag stays the same, so a cluster with pull policy
+  IfNotPresent keeps the old plugins.

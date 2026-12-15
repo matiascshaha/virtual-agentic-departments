@@ -25,7 +25,7 @@ def errors(root: Path) -> str:
 def test_template_department_is_valid(department):
     dept, issues = validate(department)
     assert issues == []
-    assert set(dept.agents) == {"manager", "worker"}
+    assert set(dept.agents) == {"manager", "reviewer", "worker"}
     assert dept.agents["manager"].is_manager
     assert dept.agents["manager"].header.skills == []  # know-how comes from commons skills
 

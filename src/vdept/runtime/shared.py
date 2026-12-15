@@ -21,6 +21,12 @@ from ..git import Git
 from ..harness.base import Harness
 from ..messages.envelope import Envelope, Event
 from ..messages.naming import JobKey, Names
+from ..review.reviewed_repos import reviewed_repos
+
+REVIEW_RULE = (
+    "Changes reach the main branch of a GitHub repo only through a pull request: open_pull_request, then the reviewer's result, "
+    "then merge. Every finding is fixed or closed with a reason, and only people on GitHub can give the approvals a change needs."
+)
 
 log = logging.getLogger("vdept")
 
@@ -69,12 +75,21 @@ class Runtime:
     renew_every: float = LEASE_RENEW_SECONDS
     poll_timeout: float = 1.0
     retry_base: float = 5.0  # first retry delay in seconds; doubles each attempt, capped at 60
+    review_every: float = 60.0  # seconds between looks at the open pull requests (R40)
     # The commons plugins baked into this image by `vd build` (R10). Unset: fetch at task start.
     commons_dir: Path | None = field(default_factory=lambda: Path(p) if (p := os.environ.get("VD_COMMONS_DIR")) else None)
 
     @property
     def names(self) -> Names:
         return Names(self.project.project)
+
+    @property
+    def reviewer(self) -> AgentSpec | None:
+        return next((agent for agent in self.agents.values() if agent.is_reviewer), None)
+
+    def reviewed_github_name(self, name: str) -> str | None:
+        covered = {repo.name: github_name for repo, github_name in reviewed_repos(self.project)}
+        return covered.get(name) if self.reviewer else None
 
     @property
     def sessions(self) -> BlobSessionStore:
@@ -169,6 +184,7 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "Success criteria go in the plan's '## Success criteria' checklist: '- [ ] run <repo>: <command>' for a command that "
             "must pass, '- [ ] review: <what>' for a review, which you tick once it approves.",
             "merge and finish(status='done') work only once check_criteria passes, so the evidence, not a report, decides done.",
+            *([REVIEW_RULE] if rt.reviewer else []),
             f"Limits: at most {limits.max_depth} levels of managers and {limits.max_reports} direct reports per manager.",
         ]
     else:

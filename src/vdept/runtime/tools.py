@@ -2,29 +2,23 @@
 
 Every agent: list_agents, describe_agent, send_message, message_human.
 Workers: finish_task.
-Managers: assign_task, delegate_scope, update_plan, check_criteria, merge, finish.
+Managers: assign_task, delegate_scope, update_plan, check_criteria, merge, finish, and with a reviewer
+in the department (R40) open_pull_request and close_finding.
 """
 
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 from ..department.routing import HUMAN, can_message
-from ..git import Git, run, sync_team_branch
+from ..git import run
 from ..harness.base import ToolError, ToolSpec, schema
 from ..messages.envelope import Envelope, new_id
 from ..messages.naming import JobKey, token
-from .plan import Criterion, branch_name, parse_criteria, plan_path
+from .criteria import check_criteria
+from .plan import branch_name, plan_file
+from .pull_request_tools import close_finding, merge_reviewed, open_pull_request
 from .shared import Outcome, Turn
-
-OUTPUT_TAIL = 3000
-
-
-def _tail(text: str) -> str:
-    text = text.strip()
-    return text if len(text) <= OUTPUT_TAIL else "..." + text[-OUTPUT_TAIL:]
-
 
 # --- every agent -------------------------------------------------------------------------
 
@@ -198,6 +192,8 @@ def _assign_task(turn: Turn) -> ToolSpec:
             raise ToolError(f"no agent named {role!r}; deployed agents: {', '.join(rt.registry.agents)}")
         if rt.registry.is_manager(role):
             raise ToolError("use delegate_scope to hand a scope to a manager")
+        if rt.reviewer and role == rt.reviewer.name:
+            raise ToolError("the reviewer reviews pull requests; use open_pull_request")
         if not can_message(rt.registry, turn.agent.name, role):
             raise ToolError(f"you may not assign work to {role} (relationships in project.yaml)")
         repos = list(args.get("repos") or [])
@@ -277,7 +273,7 @@ def _delegate_scope(turn: Turn) -> ToolSpec:
                 "input": args["task"],
                 "kind": "scope",
                 "criteria": args.get("criteria") or [],
-                "base_branch": record.branch,
+                "base_branch": None if args.get("own_pull_request") else record.branch,
             },
         )
         await rt.send(rt.names.tasks(role), env)
@@ -285,13 +281,15 @@ def _delegate_scope(turn: Turn) -> ToolSpec:
 
     return ToolSpec(
         "delegate_scope",
-        "Hand a sub-scope (for example 'payments') to a copy of a manager role, which owns it, plans it and reports back.",
+        "Hand a sub-scope (for example 'payments') to a copy of a manager role, which owns it, plans it and reports back. Its "
+        "work merges into your team branch, or with own_pull_request straight into main, for a piece that can ship alone.",
         schema(
             {
                 "scope": {"type": "string"},
                 "task": {"type": "string"},
                 "criteria": {"type": "array", "items": {"type": "string"}},
                 "manager": {"type": "string"},
+                "own_pull_request": {"type": "boolean"},
             },
             required=["scope", "task"],
         ),
@@ -299,15 +297,9 @@ def _delegate_scope(turn: Turn) -> ToolSpec:
     )
 
 
-def _plan_file(turn: Turn) -> Path:
-    if turn.context is None:
-        raise ToolError("this project has no context_repo in project.yaml, so there is nowhere to keep the plan")
-    return plan_path(turn.context.path, turn.job)
-
-
 def _update_plan(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
-        path = _plan_file(turn)
+        path = plan_file(turn)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(args["markdown"].rstrip() + "\n")
         return f"Plan saved to {path.relative_to(turn.context.path)}; it is committed and pushed at the end of this turn."
@@ -318,49 +310,6 @@ def _update_plan(turn: Turn) -> ToolSpec:
         schema({"markdown": {"type": "string"}}),
         handler,
     )
-
-
-async def _prepare_repo(git: Git, branch: str, base: str, agent: str) -> str | None:
-    """Push the agent's own work on the branch, then check out the branch as everyone pushed it."""
-    note = await sync_team_branch(git, branch, base, f"{agent}: work before checking the criteria")
-    if note:
-        return note
-    if not await git.remote_branch_exists(branch):
-        return f"team branch {branch} does not exist on the remote yet: nobody has pushed work to it"
-    return None
-
-
-async def check_criteria(turn: Turn) -> tuple[bool, str]:
-    path = _plan_file(turn)
-    if not path.exists():
-        return False, "No plan file yet."
-    criteria = parse_criteria(path.read_text())
-    if not criteria:
-        return False, "The plan has no success criteria. Add a '## Success criteria' checklist."
-    record = turn.record
-    lines, all_ok = [], True
-    prepared: dict[str, str | None] = {}
-    for c in criteria:
-        ok, detail = await _check_one(turn, c, record.branch if record else turn.env.branch or "", prepared)
-        all_ok &= ok
-        lines.append(f"[{'PASS' if ok else 'FAIL'}] {c.text}" + (f"\n{detail}" if detail else ""))
-    return all_ok, "\n".join(lines)
-
-
-async def _check_one(turn: Turn, c: Criterion, branch: str, prepared: dict[str, str | None]) -> tuple[bool, str]:
-    if c.kind == "review":
-        return c.checked, "" if c.checked else "not ticked yet: tick it in the plan once the review approves"
-    repo_name = c.repo or next((n for n in turn.repos if n != turn.rt.project.context_repo), None)
-    git = turn.repos.get(repo_name or "")
-    if git is None:
-        return False, f"repo {repo_name!r} is not in this workspace"
-    if repo_name not in prepared:
-        base = (turn.record.base_branch if turn.record else None) or turn.rt.project.repo(repo_name).branch
-        prepared[repo_name] = await _prepare_repo(git, branch, base, turn.agent.name)
-    if prepared[repo_name]:
-        return False, prepared[repo_name]
-    result = await run(c.command or "true", git.path, timeout=1800)
-    return result.ok, _tail(result.output)
 
 
 def _check_criteria(turn: Turn) -> ToolSpec:
@@ -388,6 +337,8 @@ def _merge(turn: Turn) -> ToolSpec:
             raise ToolError("criteria are not met, so nothing was merged:\n" + report)
         base = record.base_branch or rt.project.repo(name).branch
         branch = record.branch
+        if rt.reviewed_github_name(name) and not record.base_branch:
+            return await merge_reviewed(turn, name, git)
         if not await git.remote_branch_exists(branch):
             raise ToolError(f"team branch {branch} does not exist on the remote")
         await git("checkout", "-q", "-B", base, f"origin/{base}")
@@ -395,7 +346,7 @@ def _merge(turn: Turn) -> ToolSpec:
         if not merged.ok:
             await git("merge", "--abort", check=False)
             raise ToolError(
-                f"{branch} does not merge cleanly into {base}; rebase it onto the base first, or ask whoever changed it to:\n{_tail(merged.output)}"
+                f"{branch} does not merge cleanly into {base}; rebase it onto the base first, or ask whoever changed it to:\n{merged.tail}"
             )
         pushed = await git("push", "-q", "origin", base, check=False)
         if pushed.ok:
@@ -405,11 +356,12 @@ def _merge(turn: Turn) -> ToolSpec:
         merge = await run(["gh", "pr", "merge", branch, "--merge"], git.path)
         if merge.ok:
             return f"Merged {branch} into {base} through a pull request."
-        raise ToolError(f"Direct push was rejected and the pull request merge failed:\n{_tail(pr.output)}\n{_tail(merge.output)}")
+        raise ToolError(f"Direct push was rejected and the pull request merge failed:\n{pr.tail}\n{merge.tail}")
 
     return ToolSpec(
         "merge",
-        "Merge your team branch into its base in one repo, once check_criteria passes. Only managers can merge.",
+        "Merge your team branch into its base in one repo, once check_criteria passes. Into the main branch of a repo "
+        "the reviewer covers, it merges your pull request once the review, the approvals and the checks are clear.",
         schema({"repo": {"type": "string"}}),
         handler,
     )
@@ -442,7 +394,9 @@ def worker_tools(turn: Turn) -> list[ToolSpec]:
 
 
 def manager_tools(turn: Turn) -> list[ToolSpec]:
+    for_review = [open_pull_request(turn), close_finding(turn)] if turn.rt.reviewer else []
     return [
+        *for_review,
         _list_agents(turn),
         _describe_agent(turn),
         _send_message(turn),

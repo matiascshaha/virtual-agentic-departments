@@ -13,7 +13,7 @@ import json
 from collections import defaultdict
 from typing import Any
 
-from .backends.base import BlobStore
+from .base import BlobStore
 
 
 class BlobSessionStore:

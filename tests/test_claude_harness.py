@@ -8,11 +8,11 @@ import os
 import pytest
 from conftest import make_runtime, read_remote_file
 
-from vdept.adapters.cli import is_final, outbox, send_request
-from vdept.department import start
+from vdept.channels.terminal import is_final, outbox, send_request
 from vdept.harness.base import ToolError, ToolSpec, schema
 from vdept.harness.claude import ClaudeHarness, _sdk_tool
-from vdept.naming import JobKey
+from vdept.messages.naming import JobKey
+from vdept.runtime.department import start
 
 
 async def test_tool_errors_reach_the_model_as_error_results():

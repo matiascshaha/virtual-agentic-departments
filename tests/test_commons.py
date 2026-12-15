@@ -11,10 +11,10 @@ import yaml
 from conftest import git, make_runtime
 from typer.testing import CliRunner
 
-from vdept import commons
-from vdept.adapters.cli import is_final, outbox, send_request
+from vdept.channels.terminal import is_final, outbox, send_request
 from vdept.cli import app
-from vdept.department import start
+from vdept.commons import authoring, fetch
+from vdept.runtime.department import start
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -23,7 +23,7 @@ def write_json(path: Path, data: dict) -> None:
 
 
 def add_mcp(root: Path, servers: dict, plugin: str = "hello") -> None:
-    write_json(root / "plugins" / plugin / "mcp.json", {"$schema": commons.MCP_SCHEMA, "mcpServers": servers})
+    write_json(root / "plugins" / plugin / "mcp.json", {"$schema": authoring.MCP_SCHEMA, "mcpServers": servers})
 
 
 def messages(problems) -> str:
@@ -31,7 +31,7 @@ def messages(problems) -> str:
 
 
 def test_init_builds_a_valid_commons(made: Path):
-    assert commons.check(made) == []
+    assert authoring.check(made) == []
     market = json.loads((made / ".claude-plugin/marketplace.json").read_text())
     assert market["name"] == "agent-commons" and market["owner"] == {"name": "Matias"}
     assert market["plugins"] == [{"name": "hello", "source": "./plugins/hello", "description": "An example plugin: say hello."}]
@@ -50,7 +50,7 @@ def test_claude_mcp_translation(made: Path):
             "legacy": {"type": "sse", "url": "http://localhost:8080/sse"},
         },
     )
-    changed, problems = commons.build(made)
+    changed, problems = authoring.build(made)
     assert problems == [] and changed == ["plugins/hello/.mcp.json"]
     servers = json.loads((made / "plugins/hello/.mcp.json").read_text())["mcpServers"]
     root_env = {"PLUGIN_ROOT": "${CLAUDE_PLUGIN_ROOT}", "PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}"}
@@ -64,15 +64,15 @@ def test_claude_mcp_translation(made: Path):
     assert servers["pinned"]["command"] == "uvx" and servers["pinned"]["cwd"] == "${CLAUDE_PLUGIN_ROOT}/work"
     assert servers["remote"] == {"type": "http", "url": "https://mcp.example.com/mcp", "headers": {"X-Tenant": "acme"}}
     assert servers["legacy"] == {"type": "sse", "url": "http://localhost:8080/sse"}
-    assert commons.check(made) == []
+    assert authoring.check(made) == []
 
 
 def test_check_finds_stale_generated_files(made: Path):
     manifest = json.loads((made / "plugins/hello/plugin.json").read_text())
     write_json(made / "plugins/hello/plugin.json", {**manifest, "version": "0.2.0"})
-    assert "plugins/hello/.claude-plugin/plugin.json: out of date" in messages(commons.check(made))
-    commons.build(made)
-    assert commons.check(made) == []
+    assert "plugins/hello/.claude-plugin/plugin.json: out of date" in messages(authoring.check(made))
+    authoring.build(made)
+    assert authoring.check(made) == []
 
 
 @pytest.mark.parametrize(
@@ -99,7 +99,7 @@ def test_check_finds_stale_generated_files(made: Path):
 )
 def test_mcp_rules(made: Path, server: dict, expected: str):
     add_mcp(made, {"s": server})
-    assert expected in messages(commons.check(made))
+    assert expected in messages(authoring.check(made))
 
 
 @pytest.mark.parametrize(
@@ -114,12 +114,12 @@ def test_mcp_rules(made: Path, server: dict, expected: str):
 )
 def test_pinned_servers_pass(made: Path, server: dict):
     add_mcp(made, {"s": server})
-    commons.build(made)
-    assert commons.check(made) == []
+    authoring.build(made)
+    assert authoring.check(made) == []
 
 
 def test_manifest_and_skill_rules(made: Path):
-    write_json(made / "plugins/Bad_Name/plugin.json", {"$schema": commons.PLUGIN_SCHEMA, "name": "Bad_Name", "description": "x"})
+    write_json(made / "plugins/Bad_Name/plugin.json", {"$schema": authoring.PLUGIN_SCHEMA, "name": "Bad_Name", "description": "x"})
     write_json(
         made / "plugins/other/plugin.json",
         {"$schema": "https://example.com/x", "name": "wrong", "colour": "red", "author": {"handle": "x"}},
@@ -128,7 +128,7 @@ def test_manifest_and_skill_rules(made: Path):
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: something-else\n---\nDo it.\n")
     (made / "plugins/hello/skills/empty").mkdir()
-    text = messages(commons.check(made))
+    text = messages(authoring.check(made))
     assert "plugins/Bad_Name/plugin.json: name must be" in text
     assert "plugins/other/plugin.json: $schema must be" in text
     assert "name 'wrong' must match its folder 'other'" in text
@@ -143,7 +143,7 @@ def test_manifest_and_skill_rules(made: Path):
 def test_build_writes_nothing_when_the_commons_is_broken(made: Path):
     add_mcp(made, {"s": {"type": "stdio", "command": "npx", "args": ["some-mcp"]}})
     before = (made / "plugins/hello/.mcp.json").read_text()
-    changed, problems = commons.build(made)
+    changed, problems = authoring.build(made)
     assert changed == [] and problems
     assert (made / "plugins/hello/.mcp.json").read_text() == before
 
@@ -179,26 +179,26 @@ def publish(made: Path, remote: Path) -> str:
 
 async def test_resolve_and_fetch_follow_the_tag(made: Path, remote: Path, tmp_path: Path):
     first = publish(made, remote)
-    assert await commons.resolve(str(remote), "stable") == first
-    assert await commons.resolve(str(remote), first) == first
-    root = await commons.fetch(str(remote), first, tmp_path / "cache")
+    assert await fetch.resolve(str(remote), "stable") == first
+    assert await fetch.resolve(str(remote), first) == first
+    root = await fetch.fetch(str(remote), first, tmp_path / "cache")
     assert (root / "plugins/hello/skills/hello/SKILL.md").is_file()
-    assert commons.plugin_paths(root, ["hello"]) == [root / "plugins/hello"]
+    assert fetch.plugin_paths(root, ["hello"]) == [root / "plugins/hello"]
 
     skill = made / "plugins/hello/skills/review/SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: review\ndescription: Review a change.\n---\nReview it.\n")
     second = publish(made, remote)
     assert second != first
-    assert await commons.resolve(str(remote), "stable") == second  # following the tag picks up the release
-    newer = await commons.fetch(str(remote), second, tmp_path / "cache")
+    assert await fetch.resolve(str(remote), "stable") == second  # following the tag picks up the release
+    newer = await fetch.fetch(str(remote), second, tmp_path / "cache")
     assert (newer / "plugins/hello/skills/review/SKILL.md").is_file()
     assert (root / "plugins/hello/skills/hello/SKILL.md").is_file() and not (root / "plugins/hello/skills/review").exists()
 
-    with pytest.raises(commons.CommonsError, match="no tag or branch named 'nope'"):
-        await commons.resolve(str(remote), "nope")
-    with pytest.raises(commons.CommonsError, match="no built plugin named tools"):
-        commons.plugin_paths(newer, ["hello", "tools"])
+    with pytest.raises(fetch.CommonsError, match="no tag or branch named 'nope'"):
+        await fetch.resolve(str(remote), "nope")
+    with pytest.raises(fetch.CommonsError, match="no built plugin named tools"):
+        fetch.plugin_paths(newer, ["hello", "tools"])
 
 
 def configure_commons(department: Path, remote: Path, plugins: list[str], agent_plugins: dict[str, list[str]] | None = None) -> None:
@@ -212,9 +212,9 @@ def configure_commons(department: Path, remote: Path, plugins: list[str], agent_
 
 async def test_agents_get_the_commons_plugins(department: Path, made: Path, remote: Path):
     tools = made / "plugins/tools"
-    write_json(tools / "plugin.json", {"$schema": commons.PLUGIN_SCHEMA, "name": "tools", "description": "Example MCP tools."})
+    write_json(tools / "plugin.json", {"$schema": authoring.PLUGIN_SCHEMA, "name": "tools", "description": "Example MCP tools."})
     add_mcp(made, {"time": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]}}, plugin="tools")
-    assert commons.build(made)[1] == []
+    assert authoring.build(made)[1] == []
     publish(made, remote)
     configure_commons(department, remote, ["hello"], {"worker": ["tools"]})
     seen: dict[str, list[str]] = {}
@@ -300,6 +300,6 @@ def test_plugins_without_a_commons_are_an_error(department: Path):
 
 def test_claude_grants_name_skills_and_mcp_servers(made: Path):
     add_mcp(made, {"page-reader": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]}})
-    commons.build(made)
+    authoring.build(made)
     # Names as Claude Code reports them: skill "hello:hello", tool "mcp__plugin_hello_page-reader__fetch".
-    assert commons.claude_grants(made / "plugins/hello") == (["hello:hello"], ["mcp__plugin_hello_page-reader"])
+    assert fetch.claude_grants(made / "plugins/hello") == (["hello:hello"], ["mcp__plugin_hello_page-reader"])

@@ -1,4 +1,4 @@
-# The eval sandbox: the same base as the department's own image (src/vdept/images.py, BASE_DOCKERFILE),
+# The eval sandbox: the same base as the department's own image (src/vdept/deploy/images.py, BASE_DOCKERFILE),
 # with vdept installed from this checkout, plus the sample apps' tools (pytest, ruff).
 FROM python:3.12-slim
 RUN apt-get update \

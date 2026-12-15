@@ -13,16 +13,16 @@ from __future__ import annotations
 import asyncio
 import shutil
 
-from .commons import CommonsError
-from .config import AgentSpec
-from .envelope import Envelope, Event
-from .harness.base import HarnessRequest, HarnessResult
-from .naming import JobKey, token
+from ..commons.fetch import CommonsError
+from ..department.config import AgentSpec
+from ..git import Git, GitError, clone, git_env, push_work, sync_team_branch
+from ..harness.base import HarnessRequest, HarnessResult
+from ..messages.envelope import Envelope, Event
+from ..messages.naming import JobKey, token
 from .plan import branch_name, plan_path, skeleton
-from .runner import backoff, checkout_repos, heartbeat
-from .runtime import JobRecord, Runtime, Turn, log, system_prompt
+from .shared import JobRecord, Runtime, Turn, log, system_prompt
 from .tools import manager_tools
-from .workspace import Git, GitError, clone, git_env, push_work, sync_team_branch
+from .worker import backoff, checkout_repos, heartbeat
 
 ROOT_SCOPE = "main"
 

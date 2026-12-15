@@ -10,8 +10,8 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 
 from ..backends.base import Bus
-from ..envelope import Envelope, new_id
-from ..naming import JobKey, Names
+from ..messages.envelope import Envelope, new_id
+from ..messages.naming import JobKey, Names
 
 
 async def send_request(bus: Bus, names: Names, target: str, text: str, channel: str = "cli") -> str:

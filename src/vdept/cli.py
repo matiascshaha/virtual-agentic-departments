@@ -15,9 +15,9 @@ from pathlib import Path
 
 import typer
 
-from .adapters import cli as channel
-from .config import NAME_RE, ConfigError, load_project
-from .naming import Names
+from .channels import terminal
+from .department.config import NAME_RE, ConfigError, load_project
+from .messages.naming import Names
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Virtual Department: run a department of agents.")
 
@@ -63,8 +63,8 @@ def validate_cmd(path: Path = PathArg) -> None:
 
 def _validated(path: Path):
     """Validate the department and compile its registry; any error stops the command (R26)."""
-    from .registry import compile_registry, write_registry
-    from .validate import validate
+    from .department.registry import compile_registry, write_registry
+    from .department.validate import validate
 
     dept, issues = validate(path.resolve())
     if dept is None:
@@ -80,14 +80,14 @@ def _validated(path: Path):
 
 
 def _verify_commons(dept) -> str:
-    from . import commons
+    from .commons import fetch
 
     ref = dept.project.commons
     wanted = {"project.yaml commons.plugins": ref.plugins}
     wanted.update({f"agents/{n}/soul.md plugins": a.header.plugins for n, a in dept.agents.items() if a.header.plugins})
     try:
-        sha, problems = asyncio.run(commons.verify(ref.url, ref.ref, wanted, Path(tempfile.gettempdir()) / "vdept-commons"))
-    except commons.CommonsError as e:
+        sha, problems = asyncio.run(fetch.verify(ref.url, ref.ref, wanted, Path(tempfile.gettempdir()) / "vdept-commons"))
+    except fetch.CommonsError as e:
         _fail(f"error  {e}")
     for problem in problems:
         typer.secho(f"error  {problem}", fg="red")
@@ -108,12 +108,12 @@ def commons_init(
     owner: str = typer.Option(..., help="Who owns it: a person or team name."),
 ) -> None:
     """Create a commons: one example plugin with a skill, in the Agent Plugins format."""
-    from . import commons
+    from .commons import authoring
 
     path = path.resolve()
     path.mkdir(parents=True, exist_ok=True)
     try:
-        commons.init(path, name or path.name, owner)
+        authoring.init(path, name or path.name, owner)
     except (FileExistsError, ValueError) as e:
         _fail(str(e))
     typer.echo(f"Created commons {name or path.name!r} in {path}")
@@ -123,9 +123,9 @@ def commons_init(
 @commons_app.command("build")
 def commons_build(path: Path = CommonsPath) -> None:
     """Regenerate the catalog and Claude Code's files from plugin.json and mcp.json."""
-    from . import commons
+    from .commons import authoring
 
-    changed, problems = commons.build(path.resolve())
+    changed, problems = authoring.build(path.resolve())
     if problems:
         for p in problems:
             typer.secho(f"error  {p}", fg="red")
@@ -136,9 +136,9 @@ def commons_build(path: Path = CommonsPath) -> None:
 @commons_app.command("check")
 def commons_check(path: Path = CommonsPath) -> None:
     """Check the commons against the standard and our rules (for CI)."""
-    from . import commons
+    from .commons import authoring
 
-    problems = commons.check(path.resolve())
+    problems = authoring.check(path.resolve())
     if problems:
         for p in problems:
             typer.secho(f"error  {p}", fg="red")
@@ -156,8 +156,8 @@ AgentOpt = typer.Option(None, "--agent", "-a", help="Only these agents (repeatab
 @app.command()
 def build(path: Path = PathArg, registry: str = RegistryOpt, version: str = VersionOpt, agent: list[str] = AgentOpt) -> None:
     """Build the base image and one image per agent (R17, R18). Validation errors stop it."""
-    from . import images
-    from .chart import registry_from_values
+    from .deploy import images
+    from .deploy.chart import registry_from_values
 
     dept, _, _ = _validated(path)
     try:
@@ -177,9 +177,9 @@ def build(path: Path = PathArg, registry: str = RegistryOpt, version: str = Vers
 @app.command()
 def push(path: Path = PathArg, registry: str = RegistryOpt, version: str = VersionOpt, agent: list[str] = AgentOpt) -> None:
     """Push the agent images to the registry, with your existing Docker login (R17)."""
-    from . import images
-    from .chart import registry_from_values
-    from .validate import validate
+    from .department.validate import validate
+    from .deploy import images
+    from .deploy.chart import registry_from_values
 
     dept, issues = validate(path.resolve())
     if dept is None:
@@ -210,7 +210,7 @@ def generate(
 
 def _write_chart(dept, registry: str | None, version: str | None, out: Path | None) -> Path:
     """Generate the chart for a validated department and say where it went."""
-    from . import chart, images
+    from .deploy import chart, images
 
     target = (out or dept.root / chart.DEFAULT_OUT).resolve()
     try:
@@ -234,17 +234,17 @@ ChartOpt = typer.Option(None, "--out", "-o", help="Where the chart goes. Default
 
 
 def _deploy(dept, registry: str | None, version: str | None, out: Path | None, target, wait: bool, timeout: str) -> None:
-    from . import chart, deploy
+    from .deploy import chart, helm
 
     chart_dir = _write_chart(dept, registry, version, out)
     values = chart.read_values(chart_dir) or {}
     try:
-        for warning in deploy.preflight(values, target):
+        for warning in helm.preflight(values, target):
             typer.secho(f"warning  {warning}", fg="yellow")
         release = dept.project.project
         typer.echo(f"Installing {release} with Helm")
-        deploy.install(release, chart_dir, target, wait, timeout)
-    except deploy.DeployError as e:
+        helm.install(release, chart_dir, target, wait, timeout)
+    except helm.DeployError as e:
         _fail(str(e))
     where = " ".join(
         filter(None, [target.kube_context and f"context {target.kube_context}", target.namespace and f"namespace {target.namespace}"])
@@ -267,7 +267,7 @@ def deploy(
     out: Path = ChartOpt,
 ) -> None:
     """Regenerate the chart and install it with Helm (R18). A convenience: `vd generate` is the canonical step."""
-    from .deploy import Target
+    from .deploy.helm import Target
 
     dept, _, _ = _validated(path)
     _deploy(dept, registry, version, out, Target(namespace, context), wait, timeout)
@@ -285,9 +285,9 @@ def ship(
     out: Path = ChartOpt,
 ) -> None:
     """Build, push and deploy in one go (R18), all at the same version."""
-    from . import images
-    from .chart import registry_from_values
-    from .deploy import Target
+    from .deploy import images
+    from .deploy.chart import registry_from_values
+    from .deploy.helm import Target
 
     dept, _, _ = _validated(path)
     try:
@@ -307,8 +307,8 @@ def ship(
 @app.command()
 def setup(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
     """Create every stream, bucket and role queue on the bus (the one-time setup step, R16). Idempotent."""
-    from .chart import queues
-    from .validate import validate
+    from .department.validate import validate
+    from .deploy.chart import queues
 
     dept, issues = validate(path.resolve())
     if dept is None:
@@ -343,9 +343,9 @@ def run(
 
 
 async def _run(root: Path, nats_url: str, roles: list[str] | None, copies: int, workdir: Path | None) -> None:
-    from .department import InvalidDepartment, load_runtime, start
+    from .backends.sessions import BlobSessionStore
     from .harness.claude import ClaudeHarness
-    from .sessions import BlobSessionStore
+    from .runtime.department import InvalidDepartment, load_runtime, start
 
     try:
         project = load_project(root)
@@ -427,16 +427,16 @@ def ask(
     async def main() -> None:
         project, names, backend = await _bus(path.resolve(), nats_url)
         manager = target or (project.channels[0].target if project.channels else "manager")
-        stream = channel.outbox(backend.bus, names)
-        request_id = await channel.send_request(backend.bus, names, manager, text)
+        stream = terminal.outbox(backend.bus, names)
+        request_id = await terminal.send_request(backend.bus, names, manager, text)
         typer.echo(f"Sent {request_id} to {manager}.")
         if wait:
             with contextlib.suppress(KeyboardInterrupt, asyncio.CancelledError):
                 async for env in stream:
                     if env.request_id != request_id:
                         continue
-                    typer.echo("\n" + channel.render(env))
-                    if channel.is_final(env):
+                    typer.echo("\n" + terminal.render(env))
+                    if terminal.is_final(env):
                         break
         await backend.close()
 
@@ -454,7 +454,7 @@ def reply(
 
     async def main() -> None:
         _, names, backend = await _bus(path.resolve(), nats_url)
-        await channel.send_answer(backend.bus, names, job, text)
+        await terminal.send_answer(backend.bus, names, job, text)
         typer.echo(f"Answer sent to {job}.")
         await backend.close()
 
@@ -464,7 +464,7 @@ def reply(
 @app.command()
 def status(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
     """Show what is running: started, done, blocked, failed and cost (R36)."""
-    from .status import render, snapshot
+    from .channels.status import render, snapshot
 
     async def main() -> None:
         _, names, backend = await _bus(path.resolve(), nats_url)

@@ -12,15 +12,15 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from . import commons
-from .backends.base import LEASE_RENEW_SECONDS, Backend
-from .config import AgentSpec, Project, load_skill
-from .envelope import Envelope, Event
-from .harness.base import Harness
-from .naming import JobKey, Names
-from .registry import Registry
-from .sessions import BlobSessionStore
-from .workspace import Git
+from ..backends.base import LEASE_RENEW_SECONDS, Backend
+from ..backends.sessions import BlobSessionStore
+from ..commons import fetch
+from ..department.config import AgentSpec, Project, load_skill
+from ..department.registry import Registry
+from ..git import Git
+from ..harness.base import Harness
+from ..messages.envelope import Envelope, Event
+from ..messages.naming import JobKey, Names
 
 log = logging.getLogger("vdept")
 
@@ -99,10 +99,10 @@ class Runtime:
         if ref is None or not names:
             return []
         if self.commons_dir is not None:  # in a built image: the plugins are already here
-            return commons.plugin_paths(self.commons_dir, names)
-        sha = await commons.resolve(ref.url, ref.ref)
-        root = await commons.fetch(ref.url, sha, self.workdir / "commons")
-        return commons.plugin_paths(root, names)
+            return fetch.plugin_paths(self.commons_dir, names)
+        sha = await fetch.resolve(ref.url, ref.ref)
+        root = await fetch.fetch(ref.url, sha, self.workdir / "commons")
+        return fetch.plugin_paths(root, names)
 
     async def get_record(self, job: str) -> JobRecord | None:
         data = await self.backend.jobs.get(job)

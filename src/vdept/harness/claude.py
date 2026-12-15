@@ -19,8 +19,8 @@ from claude_agent_sdk import (
     tool,
 )
 
-from ..commons import claude_grants
-from ..sessions import BlobSessionStore
+from ..backends.sessions import BlobSessionStore
+from ..commons.fetch import claude_grants
 from .base import HarnessRequest, HarnessResult, ToolError, ToolSpec
 
 SERVER = "vdept"

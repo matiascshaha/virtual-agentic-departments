@@ -13,9 +13,9 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from vdept import deploy, images
 from vdept.cli import app
-from vdept.deploy import DeployError, Target
+from vdept.deploy import helm, images
+from vdept.deploy.helm import DeployError, Target
 
 
 class FakeCluster:
@@ -33,10 +33,10 @@ class FakeCluster:
             return subprocess.CompletedProcess(cmd, 0, "", "")
         if not self.reachable:
             return subprocess.CompletedProcess(cmd, 1, "", "connection refused")
-        if deploy.KEDA_CRD in cmd:
-            return subprocess.CompletedProcess(cmd, 0, f"customresourcedefinition/{deploy.KEDA_CRD}\n" if self.keda else "", "")
-        if deploy.ESO_CRD in cmd:
-            return subprocess.CompletedProcess(cmd, 0, f"customresourcedefinition/{deploy.ESO_CRD}\n" if self.eso else "", "")
+        if helm.KEDA_CRD in cmd:
+            return subprocess.CompletedProcess(cmd, 0, f"customresourcedefinition/{helm.KEDA_CRD}\n" if self.keda else "", "")
+        if helm.ESO_CRD in cmd:
+            return subprocess.CompletedProcess(cmd, 0, f"customresourcedefinition/{helm.ESO_CRD}\n" if self.eso else "", "")
         if "secret" in cmd:
             assert any(a.startswith("go-template=") for a in cmd), "only the key names are read"
             return subprocess.CompletedProcess(cmd, 0, "\n".join(["secret", *self.secret_keys]) + "\n" if self.secret else "", "")
@@ -49,9 +49,9 @@ class FakeCluster:
 @pytest.fixture
 def cluster(monkeypatch):
     fake = FakeCluster()
-    monkeypatch.setattr(deploy, "run_quiet", fake)
-    monkeypatch.setattr(deploy, "run_streaming", fake)
-    monkeypatch.setattr(deploy.shutil, "which", lambda tool: f"/usr/bin/{tool}")
+    monkeypatch.setattr(helm, "run_quiet", fake)
+    monkeypatch.setattr(helm, "run_streaming", fake)
+    monkeypatch.setattr(helm.shutil, "which", lambda tool: f"/usr/bin/{tool}")
     return fake
 
 
@@ -70,75 +70,75 @@ def values(keda: bool = True, worker_max: int = 3, external: dict | None = None)
 
 
 def test_keda_is_needed_only_when_a_role_can_scale():
-    assert deploy.needs_keda(values())
-    assert not deploy.needs_keda(values(keda=False))
-    assert not deploy.needs_keda(values(worker_max=0))
+    assert helm.needs_keda(values())
+    assert not helm.needs_keda(values(keda=False))
+    assert not helm.needs_keda(values(worker_max=0))
 
 
 def test_helm_command_targets_the_chosen_cluster_and_namespace():
     chart = Path("/d/deploy/chart")
-    assert deploy.helm_command("demo", chart, Target()) == ["helm", "upgrade", "--install", "demo", str(chart)]
-    cmd = deploy.helm_command("demo", chart, Target("agents", "kind-dev"), wait=True, timeout="10m")
+    assert helm.helm_command("demo", chart, Target()) == ["helm", "upgrade", "--install", "demo", str(chart)]
+    cmd = helm.helm_command("demo", chart, Target("agents", "kind-dev"), wait=True, timeout="10m")
     assert cmd[5:] == ["--namespace", "agents", "--create-namespace", "--kube-context", "kind-dev", "--wait", "--timeout", "10m"]
 
 
 def test_preflight_stops_when_keda_is_missing(cluster):
     cluster.keda = False
     with pytest.raises(DeployError, match="KEDA is not installed"):
-        deploy.preflight(values(), Target(kube_context="kind-dev"))
+        helm.preflight(values(), Target(kube_context="kind-dev"))
     assert cluster.calls[0][:3] == ["kubectl", "--context", "kind-dev"]
 
 
 def test_preflight_skips_keda_when_nothing_scales(cluster):
     cluster.keda = False
-    assert deploy.preflight(values(keda=False), Target()) == []
-    assert not any(deploy.KEDA_CRD in c for c in cluster.calls)
+    assert helm.preflight(values(keda=False), Target()) == []
+    assert not any(helm.KEDA_CRD in c for c in cluster.calls)
 
 
 def test_preflight_warns_about_a_missing_secret_in_the_namespace(cluster):
     cluster.secret = False
-    [warning] = deploy.preflight(values(), Target(namespace="agents"))
+    [warning] = helm.preflight(values(), Target(namespace="agents"))
     assert "demo-secrets" in warning and "--namespace agents" in warning
     assert ["--namespace", "agents"] == cluster.calls[-1][1:3]
 
 
 def test_preflight_names_the_keys_a_secret_is_missing(cluster):
-    assert deploy.preflight(values(), Target()) == []
+    assert helm.preflight(values(), Target()) == []
     cluster.secret_keys = ["ANTHROPIC_API_KEY"]
-    [warning] = deploy.preflight(values(), Target())
+    [warning] = helm.preflight(values(), Target())
     assert "no GH_TOKEN" in warning and "push branches" in warning
     cluster.secret_keys = []
-    [warning] = deploy.preflight(values(), Target())
+    [warning] = helm.preflight(values(), Target())
     assert "no ANTHROPIC_API_KEY or GH_TOKEN" in warning
 
 
 def test_preflight_needs_external_secrets_to_fill_the_secret_from_a_manager(cluster):
     cluster.secret = False  # External Secrets creates it after the install
-    assert deploy.preflight(values(external=GCP_SECRETS), Target()) == []
-    assert not any("secret" in c and deploy.ESO_CRD not in c for c in cluster.calls)
+    assert helm.preflight(values(external=GCP_SECRETS), Target()) == []
+    assert not any("secret" in c and helm.ESO_CRD not in c for c in cluster.calls)
     cluster.eso = False
     with pytest.raises(DeployError, match="External Secrets"):
-        deploy.preflight(values(external=GCP_SECRETS), Target())
+        helm.preflight(values(external=GCP_SECRETS), Target())
 
 
 def test_preflight_names_the_keys_a_secret_manager_does_not_fill(cluster):
     only_claude = {**GCP_SECRETS, "keys": {"ANTHROPIC_API_KEY": "anthropic-api-key"}}
-    [warning] = deploy.preflight(values(external=only_claude), Target())
+    [warning] = helm.preflight(values(external=only_claude), Target())
     assert "secrets.external.keys" in warning and "no GH_TOKEN" in warning
 
 
 def test_preflight_reports_an_unreachable_cluster(cluster):
     cluster.reachable = False
     with pytest.raises(DeployError, match="connection refused"):
-        deploy.preflight(values(), Target())
+        helm.preflight(values(), Target())
 
 
 def test_preflight_needs_helm_but_not_kubectl(monkeypatch):
-    monkeypatch.setattr(deploy.shutil, "which", lambda tool: None)
+    monkeypatch.setattr(helm.shutil, "which", lambda tool: None)
     with pytest.raises(DeployError, match="helm is not installed"):
-        deploy.preflight(values(), Target())
-    monkeypatch.setattr(deploy.shutil, "which", lambda tool: "/usr/bin/helm" if tool == "helm" else None)
-    [warning] = deploy.preflight(values(), Target())
+        helm.preflight(values(), Target())
+    monkeypatch.setattr(helm.shutil, "which", lambda tool: "/usr/bin/helm" if tool == "helm" else None)
+    [warning] = helm.preflight(values(), Target())
     assert "kubectl" in warning
 
 
@@ -198,7 +198,7 @@ def test_agents_wait_for_nats_when_told_to(monkeypatch):
 
     from vdept import cli
     from vdept.backends import nats as nats_backend
-    from vdept.naming import Names
+    from vdept.messages.naming import Names
 
     attempts = []
 

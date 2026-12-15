@@ -8,8 +8,8 @@ import pytest
 
 from vdept.backends.memory import memory_backend
 from vdept.backends.nats import nats_backend
-from vdept.naming import JobKey, Names
-from vdept.sessions import BlobSessionStore
+from vdept.backends.sessions import BlobSessionStore
+from vdept.messages.naming import JobKey, Names
 
 NAMES = Names("demo")
 

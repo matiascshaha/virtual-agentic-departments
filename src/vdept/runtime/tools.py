@@ -10,13 +10,13 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .envelope import Envelope, new_id
-from .harness.base import ToolError, ToolSpec, schema
-from .naming import JobKey, token
+from ..department.routing import HUMAN, can_message
+from ..git import Git, run, sync_team_branch
+from ..harness.base import ToolError, ToolSpec, schema
+from ..messages.envelope import Envelope, new_id
+from ..messages.naming import JobKey, token
 from .plan import Criterion, branch_name, parse_criteria, plan_path
-from .routing import HUMAN, can_message
-from .runtime import Outcome, Turn
-from .workspace import Git, run, sync_team_branch
+from .shared import Outcome, Turn
 
 OUTPUT_TAIL = 3000
 

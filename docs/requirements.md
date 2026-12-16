@@ -1,6 +1,6 @@
 # Virtual Department: Requirements
 
-> This file is the source of truth: change the docs here, through pull requests. The [Claude Doc](https://claude.ai/artifact/SK4hY8PJS9qh9PNBWVKkeT) it started from is no longer updated. See also [Requirements](requirements.md), [System design](system-design.md) and [Architecture diagrams](architecture-diagrams.md).
+> This file is the source of truth: change the docs here, through pull requests. The [Claude Doc](https://claude.ai/artifact/SK4hY8PJS9qh9PNBWVKkeT) it started from is no longer updated. See also [Requirements](requirements.md), [System design](system-design.md), [Reviewer design](reviewer-design.md) and [Architecture diagrams](architecture-diagrams.md).
 
 ## 1. Summary
 

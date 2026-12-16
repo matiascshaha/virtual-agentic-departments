@@ -165,41 +165,9 @@ The orchestration lives in each manager's own agents.md: the sequence, the depen
 ## Reviewer
 
 The reviewer (R40) is a core role, like the manager: its `soul.md` says `kind: reviewer`, and a
-department has at most one. It follows
-[How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/).
-
-It is always on and calls the model only when there is something to review. Every minute it lists
-the open pull requests of the project's GitHub repos, whoever opened them, and reviews each new
-commit. A manager's pushes wait until it calls `open_pull_request`, so half a fix is not reviewed. When someone else pushes while the
-manager waits, the manager gets a message. No webhook is needed, so it also runs on a laptop.
-
-| Step | What happens |
-| --- | --- |
-| Find | Four agents, each with one question: does the change solve its problem, fit the system, break something else, or open a security hole? `deep` asks each twice |
-| Vote | Three other agents (`deep`: five) judge each finding. It needs most of the votes |
-| Filter | Style, diagnostic and cleanup findings are dropped, then anything REVIEW.md rules out |
-| Risk | One classifier picks the tier from `.github/RISK.md`. A second one can still ask for a person on a Low change. Path rules are plain code |
-| Post | One GitHub review with a comment per finding, and two statuses on the commit: `vd/review` and `vd/approval` |
-
-- **It can only read.** Its questions run with file reading and search, no shell, web or GitHub token. Code,
-  not the model, posts to GitHub. CLAUDE.md, REVIEW.md and RISK.md come from the base branch, so a pull
-  request cannot change the rules it is judged by.
-- **The manager merges through it.** `open_pull_request` works once the plan's commands pass. The result comes
-  back as a message to the manager's job. `merge` refuses while anything blocks, then merges one change at a
-  time after running the commands again on the latest main, like a merge queue.
-- **A review is paid for once.** It is saved before it is posted, so a crash or a GitHub error in between only
-  posts it again. A failed review is tried again after 1, 5 and 30 minutes, then the manager is told.
-- **What it remembers** (the round, the last reviewed commit, the tier, who is waiting) is in the blob store,
-  not in comments that others can edit.
-- **Who is a person:** someone with write access who is not the account the department uses. This is why the
-  department needs its own GitHub account.
-
-**OPEN:** an agent that ignores its rules could set the two statuses itself, because agents share one GitHub
-token (R7). The reviewer corrects a wrong status on its next look, within a minute. In a cluster, the
-`<project>-reviewer-secrets` secret can give the reviewer its own `GH_TOKEN`, and the shared one then needs no
-access to commit statuses. Both tokens must belong to the department's one GitHub account, or an approval by
-the other one would count as a person's. Two gaps stay: on a laptop all agents run as one user, and NATS has no login, so an
-agent could still change what the reviewer remembers.
+department has at most one. It reviews every pull request in the project's repos and decides how many
+people must approve each. Its design, including incidents and its eval, is in
+[reviewer-design.md](reviewer-design.md).
 
 ## Session store
 

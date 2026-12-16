@@ -6,8 +6,8 @@ Short-lived **workers** (system architect, developer, QA, reviewer, or your own 
 pick up tasks, work on a shared team branch and report back. The agents talk over a
 message bus, share work through git, and each runs under a dollar cap.
 
-Design docs: [Requirements](docs/requirements.md), [System design](docs/system-design.md) and
-[Architecture diagrams](docs/architecture-diagrams.md).
+Design docs: [Requirements](docs/requirements.md), [System design](docs/system-design.md),
+[Reviewer design](docs/reviewer-design.md) and [Architecture diagrams](docs/architecture-diagrams.md).
 
 The full department runs on one machine against a NATS server (milestone 1), and deploys
 to Kubernetes with Helm and KEDA (milestone 2). [Terraform samples](samples/terraform/) create

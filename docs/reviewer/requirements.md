@@ -65,7 +65,7 @@ mechanism not chosen.
 | ID | Requirement | Acceptance criteria | Status |
 | --- | --- | --- | --- |
 | RV6 | The risk decides how many people | A classifier puts each change in a tier from `.github/RISK.md`: Low needs no person, Medium one, High two. A second classifier can still ask for a person on a Low change. With `review.most_people: 1`, High needs one, while the team has one person. | Decided |
-| RV7 | Some changes always need a person | **[restated]** Changes to `.github/workflows/` or `.github/actions/`, paths RISK.md lists, pull requests by authors not in `review.trusted_authors`, and commits whose email GitHub doesn't link to a trusted author. | Decided |
+| RV7 | Some changes always need a person | **[restated]** Changes to `.github/workflows/` or `.github/actions/`, to the review rules themselves (RISK.md, REVIEW.md, CLAUDE.md), paths RISK.md lists, pull requests by authors not in `review.trusted_authors`, and commits whose email GitHub doesn't link to a trusted author. | Decided |
 | RV8 | Only people count as people | **[restated]** A person has write access and is not the department's GitHub identity; an agent's approval never counts. An approval covers one commit, unless a later one has exactly the same content. A trusted author who opened a pull request counts once when every commit is theirs. When the department opened it, the person who asked for the work counts once they approve on GitHub. | Decided |
 
 ### G3 Nothing merges until it passes

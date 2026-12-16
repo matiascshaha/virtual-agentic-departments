@@ -1,50 +1,136 @@
-# The reviewer: design (draft)
+# How the reviewer works
 
-The reviewer reviews every pull request in the project's GitHub repos, and decides how many people
-must approve each one. It meets the requirements in [requirements.md](requirements.md) (RV1–RV23), and follows only
-Anthropic's [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/)
-(October 2026). How to set it up is in the README, under "Pull request reviews".
+A department writes code faster than one person can read it. If every change waits for that person,
+the department is only as fast as they are. If no change waits, bugs reach main. The reviewer sits
+between the two: agents review every pull request, and a person is asked only when the change is
+risky enough to need one.
 
-Each section says whether it is **built** or **proposed**. Proposed parts are decisions written down
-before any code exists, so they can be changed by editing this file.
+It follows Anthropic's [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/)
+(October 2026), and nothing else. What it must do is in [requirements.md](requirements.md). This
+document explains how it does it.
 
-## Where it sits (built)
+## Where it sits
 
-- **A core role, like the manager.** Its `soul.md` says `kind: reviewer`. A department has at most one,
-  because it covers every repo. It runs as one copy and is always on.
-- **It only calls the model when there is something to review.** Everything else is plain code and
-  GitHub API calls.
-- **It reads, and code writes.** Its questions run with file reading and search only: no shell, web or
-  GitHub token. Code, not the model, posts reviews, sets statuses and merges.
+The reviewer is a core role, like the manager: its `soul.md` says `kind: reviewer`, and a department
+has one. It covers every GitHub repo in the project, runs as a single copy, and is always on. It only
+calls the model when there is something to review, so an idle reviewer costs nothing.
 
-## How it gets work (built)
+```mermaid
+flowchart LR
+    workers["Workers<br/>write the change"]
+    manager["Manager<br/>opens and merges"]
+    reviewer["Reviewer"]
+    github[("GitHub<br/>pull requests, reviews,<br/>statuses")]
+    person(["A person<br/>approves when asked"])
 
-Two ways:
+    workers -->|"push a branch"| github
+    manager -->|"open_pull_request"| reviewer
+    reviewer -->|"posts findings and statuses"| github
+    reviewer -->|"result"| manager
+    person -->|"approves on GitHub"| github
+    github -->|"what changed, who approved"| reviewer
+    manager -->|"merge, through the reviewer"| github
+```
 
-1. **Asked.** A manager's `open_pull_request` tool opens the pull request and sends the reviewer a
-   message over NATS. The answer comes back as a message to the manager's job, which waits.
-2. **Checking.** Every minute it lists the open pull requests of each repo, whoever opened them, and
-   reviews each new commit. This catches pull requests from people and other tools, and new pushes.
+Two rules shape everything else:
 
-A manager's own pushes wait until it calls `open_pull_request`, so half a fix is not reviewed. When
-someone else pushes while a manager waits, the manager gets a message.
+- **The model only reads.** The agents that review a change can read and search the repo, and
+  nothing more: no shell, no web, no GitHub token. Plain code posts the review, sets the statuses and
+  merges. A prompt hidden in a diff can't make the reviewer approve itself.
+- **A pull request can't change the rules it's judged by.** CLAUDE.md, REVIEW.md and
+  `.github/RISK.md` are read from the base branch, not from the change.
 
-Why checking and not a webhook: a webhook needs an address GitHub can reach, and checking works the
-same on a laptop and in a cluster with nothing exposed. Listing pull requests costs GitHub API calls,
-not tokens. **Proposed:** move to webhooks together with the GitHub App (see "Identity"), keeping a
-slow check, every 15 minutes and at startup, for events missed while it was down.
+## How work reaches it
 
-## The review (built)
+Pull requests arrive two ways.
 
-| Step | What happens |
+When a manager is done, it calls `open_pull_request`. That opens the pull request, sends the
+reviewer a message over NATS, and the manager's job waits for the answer. A manager's earlier pushes
+aren't reviewed, so half a fix never is.
+
+Everything else is found by looking. Every minute the reviewer lists the open pull requests in each
+repo, whoever opened them, and reviews any commit it hasn't seen. That catches pull requests from
+people and other tools, and new pushes to old ones. Looking instead of waiting for a webhook means
+nothing has to be reachable from the internet, so it works the same on a laptop and in a cluster.
+Listing pull requests costs API calls, not tokens.
+
+```mermaid
+sequenceDiagram
+    participant M as Manager
+    participant R as Reviewer
+    participant G as GitHub
+
+    M->>G: open the pull request
+    M->>R: please review (NATS)
+    R->>G: set vd/review to pending
+    R->>R: review the change
+    R->>G: post the review and statuses
+    R-->>M: findings, tier, what still blocks
+    loop every minute
+        R->>G: list open pull requests
+        R->>R: review commits it hasn't seen
+    end
+```
+
+On a public repo, strangers could otherwise spend your money by opening pull requests. So a pull
+request from someone without write access waits until someone reviews its newest commit on GitHub, or
+a manager asks.
+
+## What one review does
+
+A review answers three questions at the same time: what is wrong with this change, how risky is
+it, and which earlier findings did it fix.
+
+```mermaid
+flowchart TB
+    read["Read the change<br/>diff, title, description,<br/>CLAUDE.md and REVIEW.md from the base"]
+    subgraph find["Find what's wrong"]
+        direction TB
+        q1["Does it solve its problem?"]
+        q2["Does it fit the system?"]
+        q3["Does it break something else?"]
+        q4["Does it open a security hole?"]
+        repeats["Drop repeats of earlier findings"]
+        vote["Voters judge each finding"]
+        rules["Drop what REVIEW.md rules out"]
+        q1 & q2 & q3 & q4 --> repeats --> vote --> rules
+    end
+    risk["Pick the risk tier"]
+    fixed["Check which open findings are fixed"]
+    post["Post one GitHub review<br/>and two statuses"]
+
+    read --> find & risk & fixed
+    rules & risk & fixed --> post
+```
+
+**Reading the change.** The reviewer checks out the repo and takes the diff from where the branch
+left main. Each agent gets the diff, the pull request's title and description, and the project's
+rules: every CLAUDE.md and REVIEW.md on the base branch, from the repo's root down to each folder the
+change touches. Lock files are cut short, since they are long and rarely where the bug is. On a later
+round, the agents also see what is new since the last review.
+
+**Finding.** Four agents look at once, each with a single question. One question per agent keeps
+each one focused, and running them side by side keeps a review to minutes. A `deep` repo asks each
+question twice.
+
+**Voting.** Finders over-report, and a review full of false alarms teaches people to ignore it. So
+every finding goes to three other agents (five on `deep`), who see the same change and judge whether
+it is real and how much it matters. A finding needs most of the votes to survive. It is also dropped
+when most of the voters who think it's real say it's only about style, diagnostics or cleanup:
+linters and formatters handle that, and the reviewer looks for bugs. Then anything the repo's
+REVIEW.md says not to flag is dropped.
+
+**Posting.** What survives is posted as one GitHub review, with a comment on the line each finding is
+about:
+
+| Mark | Means |
 | --- | --- |
-| Find | Four agents look at the same time, each with one question: does the change solve its problem, fit the system, break something else, or open a security hole? |
-| Vote | Three other agents judge each finding, and it needs most of the votes |
-| Filter | Findings only about style, diagnostics or cleanup are dropped, then anything REVIEW.md rules out |
-| Risk | A classifier picks the tier from `.github/RISK.md`, and a second one can still ask for a person on a Low change. Path rules are plain code |
-| Post | One GitHub review with a comment per finding, marked Important, Nit or Pre-existing, and two statuses on the commit |
+| 🔴 Important | A bug that should be fixed before merging |
+| 🟡 Nit | Worth fixing, but not blocking on its own |
+| 🟣 Pre-existing | A real problem the change didn't cause |
 
-**Depth**, set per repo with `review: quick`, `standard` or `deep`:
+Each review has a budget. Most of it goes to finding and voting, and a little each to the risk tier
+and to checking fixes. A repo can set `review: quick`, `standard` or `deep` to trade cost for care:
 
 | Depth | Passes per question | Voters | Effort | Budget |
 | --- | --- | --- | --- | --- |
@@ -52,179 +138,144 @@ slow check, every 15 minutes and at startup, for events missed while it was down
 | standard | 1 | 3 | high | 1x |
 | deep | 2 | 5 | xhigh | 2.5x |
 
-CLAUDE.md, REVIEW.md and RISK.md are read from the base branch, so a pull request cannot change the
-rules it is judged by.
+## Deciding who must approve
 
-**Rounds.** Each new commit is a round. From the third round, if anything is still open, the reviewer
-asks the author to step back and reconsider the approach, and from then on reviews only what is new.
+Most changes are safe to merge once the review is clean. Some need a person, and a few need two.
+The reviewer sorts each change into a tier, and the tier sets how many people must approve.
 
-## Who must approve (built)
+```mermaid
+flowchart TB
+    tier["A classifier picks a tier<br/>from .github/RISK.md"]
+    paths{"Does it touch a path<br/>that always needs people?"}
+    low{"Is it Low?"}
+    second{"A second classifier:<br/>does it need a person anyway?"}
+    done["People needed:<br/>Low 0 · Medium 1 · High 2"]
 
-| Tier | People needed |
-| --- | --- |
-| Low | None |
-| Medium | One |
-| High | Two, or one with `review.most_people: 1` while the team has only one person |
-
-- **A person** is someone with write access who is not the department's GitHub account. An agent's
-  approval never counts as a person's.
-- **Trusted authors** (`review.trusted_authors`) get the lighter tiers. Anyone else always needs a
-  person, and so does a commit whose email GitHub does not link to a trusted author.
-- **A trusted author who opened it** counts as one approval when every commit in it is theirs.
-- **Always a person:** changes to CI workflows and actions (`.github/workflows/`, `.github/actions/`),
-  and the paths RISK.md lists.
-- **An approval covers one commit**, unless a later one has exactly the same content.
-- **A request for changes** by a person blocks the merge until they withdraw it.
-- **Strangers:** on a public repo, a pull request by someone without write access is reviewed only
-  once someone reviews its newest commit on GitHub or a manager asks, so strangers cannot spend your
-  money.
-
-## Blocking the merge (built)
-
-Two statuses on each commit:
-
-| Status | Success when | Otherwise |
-| --- | --- | --- |
-| `vd/review` | Reviewed, and no thread open | Failure: the number of open threads |
-| `vd/approval` | Enough people approved | Pending; failure when a person requested changes |
-
-- **A manager merges through the reviewer.** `merge` refuses while anything blocks, then merges one
-  change at a time after running the plan's commands again on the latest main, like a merge queue.
-- **People and other tools are held by branch protection** on GitHub: required checks (both statuses
-  and CI), branches up to date, conversations resolved. On VD's own repo all of that is on, with admin
-  bypass on as the switch: turning bypass off makes it binding for everyone.
-- **Threads:** nothing merges while one is open. It is fixed (a later commit that fixes it closes it),
-  or closed with a reason.
-
-## Reliability (built)
-
-- **A review is paid for once.** It is saved before it is posted, so a crash or a GitHub error in
-  between only posts it again.
-- **A failed review is retried** after 1, 5 and 30 minutes, then the manager is told.
-- **What it remembers** (the round, the last reviewed commit, the tier, who is waiting) is in the blob
-  store, not in comments others can edit.
-- **A wrong status is corrected** on its next look, within a minute.
-
-## Identity (built, with a planned change)
-
-Today the department uses one GitHub account, whose token is `GH_TOKEN`. Its approvals never count as
-a person's. In a cluster, `<project>-reviewer-secrets` can give the reviewer its own token, and the
-shared one then needs no access to commit statuses. Both must belong to the same account.
-
-**Open:** an agent that ignores its rules could set the two statuses itself, because agents share one
-token; the reviewer corrects it within a minute. On a laptop all agents run as one user, and NATS has
-no login, so an agent could still change what the reviewer remembers.
-
-**Proposed:** a GitHub App instead of an account. It acts as `<app>[bot]`, with permissions per repo,
-short-lived tokens, and its own webhook. To do before the first live run.
-
-## Nightly review (built, off)
-
-With `review.nightly: true`, it also reviews about 20 files of existing code a night, asking whether
-they break in use or open a security hole, and opens an issue for what it finds. Off for now.
-
-## Measuring it (built)
-
-`vd review-report` shows, for the last merged pull requests of each repo:
-
-- **Human time:** people approving per pull request, comments by people, hours waiting on people.
-- **Rounds** to pass.
-- **How people answered findings:** fixed, wrong, intentional, or did not matter. This is the noise measure.
-- **The guardrail:** reverts and incidents, as a share of merged pull requests. If these rise, the
-  saved time does not count.
-
-## The eval (built)
-
-[evals/reviewer/](../../evals/reviewer) scores the reviewer on past changes: ones that shipped a bug and
-clean ones. It is an Inspect task; each case runs three times.
-
-- **The score:** bugs caught, Important findings per clean change (false alarms), and how often it
-  asked too few people. Plus the cost per review.
-- **When:** by hand, from the "Reviewer eval" button in GitHub Actions or the command line, after any
-  change to the reviewer's prompts, tools or model. Nothing runs it on a schedule, to control cost. It
-  runs on the Claude plan token.
-- **The baseline:** `evals/reviewer/baseline.json`. The report shows each number as better, same or
-  worse than it. When a change is kept, its run becomes the new baseline, in the same pull request.
-- **It only reports.** Nothing blocks a merge on the score.
-- **Cases are confirmed by a person** (`confirmed: true`). Cases an agent writes stay unconfirmed until
-  then, and still run.
-
-## Incidents (partly built, the rest proposed)
-
-An incident is a change that passed every check, merged, and then broke something. Incidents feed
-the guardrail number and the eval.
-
-**Built:**
-
-- The Incident issue form (`.github/ISSUE_TEMPLATE/incident.yml`): which pull request caused it, what
-  fixed it, what broke, and which layer should have caught it.
-- `vd review-report` counts incident issues against the merged pull requests, by layer.
-- `vd review-case <issue>` turns an incident issue into an unconfirmed eval case.
-- In agent-commons, on a branch not yet merged: the `incident-report` skill (report, diagnose, fix, and
-  find the layer that should have caught it) and the `root-cause-analysis` skill.
-
-**Proposed flow:**
-
-1. **Report.** Whichever agent notices something broken on main uses the `incident-report` skill and
-   calls a `report_incident` tool. The tool opens the incident issue and sends the manager a request to
-   correct it. A person can still use the issue form.
-2. **Diagnose.** The manager plans the request. Its first task: a worker runs `root-cause-analysis`,
-   finds the mechanism and the commit and pull request that caused it, and posts the diagnosis on the
-   issue.
-3. **Fix and close the gap.** Two tasks, in parallel once the diagnosis is in, by one worker or two as
-   the manager decides:
-   - the fix: a revert or a fix-forward, with the failing check as a test;
-   - the layer correction: the eval case, test, lint rule or CLAUDE.md line the diagnosis calls for.
-4. **Review.** Both pull requests are reviewed by the reviewer and merge by their tier, like any
-   change. An eval case written by an agent goes in unconfirmed.
-
-**Where each decision would live:**
-
-| Decision | Where |
-| --- | --- |
-| How to report, diagnose, fix and find the layer | The `incident-report` and `root-cause-analysis` skills |
-| Every agent has those skills | `project.yaml`, the plugins every agent gets |
-| "When you notice something broken on main, report it" | The shared instructions every agent gets (`runtime/shared.py`) |
-| Filing the issue and triggering the correction | The `report_incident` tool |
-| An incident request means diagnose, then fix and layer correction | The manager's instructions (`agents/manager/agents.md`) |
-| Pull requests reviewed and merged by tier | Already built (RV9, RV10) |
-
-**To decide:** whether the correction starts by itself when an incident is filed, or waits for a
-person (for example, until someone adds a label). Starting by itself spends tokens on every report,
-false alarms included.
-
-## Settings
-
-In `project.yaml`:
-
-```yaml
-review:
-  trusted_authors: []   # GitHub logins whose low-risk changes may merge without a person
-  most_people: 1        # High changes need 2 people; 1 while only one person can approve
-  nightly: false        # also review some existing code every night
+    tier --> paths
+    paths -->|"yes: raise to that number"| done
+    paths -->|"no"| low
+    low -->|"no"| done
+    low -->|"yes"| second
+    second -->|"yes: one person"| done
+    second -->|"no: no person"| done
 ```
 
-Per repo: `review: quick`, `standard` or `deep`. In each repo: `REVIEW.md`, `.github/RISK.md`, a pull
-request template, the incident form, and optionally `.pre-commit-config.yaml`.
+**The tiers** come from the repo's `.github/RISK.md`, written by its owners. Without one, Low is docs
+and internal features, Medium is ordinary product changes, and High is billing, sign-in, permissions,
+releases and data migrations. The second classifier is there because one look at risk can be wrong
+in the cheap direction, and that is the expensive mistake.
 
-## Not done yet
+**Some paths always need a person**, decided by plain code, not the model: CI workflows and actions,
+the review rules themselves (RISK.md, REVIEW.md, CLAUDE.md), and whatever RISK.md lists under
+"Always needs a person" or "Always needs two people".
 
-- The GitHub App and webhooks (proposed above).
-- A first live run on a real pull request.
-- The incident flow (proposed above).
-- Findings that repeat across pull requests, turned into lint rules or REVIEW.md lines. Today repeats
-  are only dropped within one pull request.
+**Only people count.** A person has write access and is not the department's own GitHub identity, so
+an agent's approval never counts. An approval covers one commit; pushing again needs a new one,
+unless the new commit has exactly the same content. Authors not in `review.trusted_authors` always
+need a person, and so does a commit GitHub can't link to a trusted author. A trusted author who
+opened the pull request counts as one approval when every commit is theirs. With
+`review.most_people: 1`, High needs one person, for a team of one.
 
-## Code
+## Holding the merge
+
+The reviewer shows its verdict as two statuses on the newest commit:
+
+| Status | Passes when | Otherwise |
+| --- | --- | --- |
+| `vd/review` | Reviewed, and no thread is open | Fails, with the number of open threads |
+| `vd/approval` | Enough people approved | Pending; fails when a person requested changes |
+
+Managers merge through the reviewer. `merge` refuses while anything blocks: an open thread, a failing
+check, too few approvals, or a person's request for changes. Then it merges one pull request at a
+time, after running the plan's commands again on the latest main, like a merge queue. People and
+other tools are held by branch protection on GitHub, which requires the two statuses and CI.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Reviewing: new commit
+    Reviewing --> Blocked: open threads, failing checks,<br/>or too few people
+    Reviewing --> Ready: clean, checks pass,<br/>enough people
+    Blocked --> Reviewing: author pushes a fix
+    Blocked --> Ready: threads closed with a reason,<br/>a person approves
+    Ready --> Merged: merge, after the checks<br/>pass again on main
+    Merged --> [*]
+```
+
+## Rounds
+
+Each new commit is a round. The reviewer checks which open findings the commit fixed and closes
+their threads, says what is still open, and reviews the change again. A thread can also be closed
+with a reason, when the author disagrees.
+
+When a change keeps coming back, more patches rarely help. From the third round, if anything is
+still open, the review asks the author to step back and reconsider the approach, and from then on it
+reviews only what is new.
+
+## Keeping it reliable
+
+- **A review is paid for once.** It's saved before it's posted, so a crash or a GitHub error in
+  between only posts it again.
+- **Failures are retried** after 1, 5 and 30 minutes, then the manager is told.
+- **What it remembers** (the round, the last commit reviewed, the tier, who is waiting) lives in the
+  blob store, not in comments anyone can edit.
+- **Statuses are corrected.** If a status doesn't match what the reviewer decided, it is set back on
+  the next look, within a minute. Agents share one GitHub token today, so an agent could set one;
+  the GitHub App in the requirements (RV21) removes that.
+
+## Knowing whether it works
+
+A reviewer that approves everything looks fast. The article measures three things instead: how much
+human time reviews take, whether the findings are worth reading, and whether bugs still get through.
+
+**The report.** `vd review-report` looks at the last merged pull requests: how many people approved
+each, how long they waited on people, how many rounds it took, how people answered findings (fixed,
+wrong, intentional, didn't matter), and reverts and incidents as a share of merges. If incidents rise,
+the time saved doesn't count.
+
+**The eval.** [evals/reviewer/](../../evals/reviewer) is an Inspect task that runs the reviewer on
+past changes: some that shipped a bug, and some clean. Each runs three times, because one run of a
+model is noisy. It reports bugs caught, false alarms on clean changes, how often it asked too few
+people, and the cost per review, each against a saved baseline. Run it by hand, from the "Reviewer
+eval" button in GitHub Actions or the command line, after changing the reviewer's prompts, tools or
+model.
+
+**Incidents** close the loop. An incident is a change that passed review, merged, and broke
+something. It's filed as an issue with the Incident form, which records what caused it and which
+layer should have caught it. The report counts them, and `vd review-case` turns one into an eval
+case, so the next version of the reviewer is scored on the bug the last one missed. A person
+confirms each case before it counts as settled.
+
+```mermaid
+flowchart LR
+    merged["A change merges"]
+    broke["Something breaks"]
+    issue["Incident issue<br/>cause, fix, layer"]
+    report["review-report<br/>counts it"]
+    case["vd review-case<br/>new eval case"]
+    eval["Reviewer eval<br/>scores the next version"]
+    better["A better reviewer"]
+
+    merged --> broke --> issue
+    issue --> report
+    issue --> case --> eval --> better --> merged
+```
+
+**At night**, with `review.nightly: true`, the reviewer also reads about 20 files of existing code,
+asking whether they break in use or open a security hole, and opens an issue for what it finds. It
+is off for now.
+
+What comes next, such as agents reporting incidents themselves, webhooks, and turning repeated
+findings into rules, is in [requirements.md](requirements.md).
+
+## Where it lives
 
 | Where | What |
 | --- | --- |
-| `src/vdept/runtime/reviewer.py` | The always-on loop: messages, checking pull requests, the nightly pass |
+| `src/vdept/runtime/reviewer.py` | The always-on loop: messages, looking at pull requests, the nightly pass |
 | `src/vdept/runtime/review_requests.py` | Requests from managers, and the answers |
-| `src/vdept/runtime/pull_request_tools.py` | The managers' `open_pull_request` and `close_finding` tools |
-| `src/vdept/review/change_review/` | Finding, voting, filtering and the risk tier |
+| `src/vdept/runtime/pull_request_tools.py` | The managers' `open_pull_request` and `close_finding` |
+| `src/vdept/review/change_review/` | Reading the change, finding, voting, the risk tier |
 | `src/vdept/review/pull_review.py`, `merge_gate.py`, `comments.py` | Rounds, the gate and its statuses, the posted comments |
-| `src/vdept/review/prompts/` | The questions each agent is asked |
-| `src/vdept/review/pull_request_statistics.py`, `incidents.py` | `vd review-report`, incidents and `vd review-case` |
-| `src/vdept/templates/department/agents/reviewer/` | Its `soul.md` and instructions |
-| `evals/reviewer/` | The eval, its cases and the baseline |
+| `src/vdept/review/prompts/` | What each agent is asked |
+| `src/vdept/review/pull_request_statistics.py`, `incidents.py` | `vd review-report`, incidents, `vd review-case` |
+| `evals/reviewer/` | The eval and its cases |

@@ -3,7 +3,7 @@ repo: matiascshaha/virtual-agentic-departments
 base: f5c79b1fea4ae52ff680f687f9d5d46093dd0466
 head: dcfdd4378d7703f39abd8c84be640531415f1de4
 fixed_by: 294cc3b
-confirmed: false
+confirmed: true
 bug: >
   The new .gitignore line has a comment after the pattern: "logs/   # Inspect eval logs". Git
   treats the whole line as the pattern, so the logs folder is not ignored.

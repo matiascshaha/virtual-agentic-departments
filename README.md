@@ -6,8 +6,8 @@ Short-lived **workers** (system architect, developer, QA, reviewer, or your own 
 pick up tasks, work on a shared team branch and report back. The agents talk over a
 message bus, share work through git, and each runs under a dollar cap.
 
-Design docs: [Requirements](docs/requirements.md), [System design](docs/system-design.md) and
-[Architecture diagrams](docs/architecture-diagrams.md).
+Design docs: [Requirements](docs/requirements.md), [System design](docs/system-design.md),
+[Reviewer requirements and design](docs/reviewer/) and [Architecture diagrams](docs/architecture-diagrams.md).
 
 The full department runs on one machine against a NATS server (milestone 1), and deploys
 to Kubernetes with Helm and KEDA (milestone 2). [Terraform samples](samples/terraform/) create
@@ -141,6 +141,7 @@ To set it up:
    each tier, and the paths that always need people) and a pull request template. This repo's own are examples.
    Add a `.pre-commit-config.yaml` with your formatters and linters, and workers run them on the files they
    change at every commit, whatever model they use. CI still has to run them too: a commit can skip them.
+   Copy `.github/ISSUE_TEMPLATE/incident.yml`, and create its label once: `gh label create incident`.
 4. **Protect `main`** on GitHub: require a pull request, the statuses `vd/review` and `vd/approval`, your CI
    checks, and all conversations resolved. Without this, the rules hold only for changes merged by a manager.
    Also require branches to be up to date, so that a merge by a person is tested on the latest `main`.
@@ -148,8 +149,15 @@ To set it up:
 
 ```sh
 uv run vd run --role reviewer     # only the reviewer, for pull requests you and your tools open
-uv run vd review-report           # human time, reverts, rounds, and how people answered the findings
+uv run vd review-report           # human time, reverts, incidents, rounds, and how people answered the findings
+uv run vd review-case <issue>     # turn an incident issue into a case for the reviewer's eval
 ```
+
+**Incidents:** when a bug reaches `main`, or a change is reverted, open an issue with the Incident form:
+which pull request caused it, what fixed it, what broke, and which layer should have caught it.
+`vd review-report` counts incidents and reverts against the merged pull requests: if they rise, the time
+saved does not count. `vd review-case` turns an incident into an unconfirmed case for the reviewer's eval,
+in the VD repo's `evals/reviewer/cases/`.
 
 `review.nightly: true` also reviews some existing code every night and opens an issue when it finds bugs. The
 `max_budget_usd` in its `soul.md` caps each try at a review (`deep` gets 2.5 times as much), and a failed

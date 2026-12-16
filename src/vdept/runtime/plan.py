@@ -19,7 +19,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..harness.base import ToolError
 from ..messages.naming import JobKey, token
+from .shared import Turn
 
 _CRITERIA_HEADING = re.compile(r"^#{2,3}\s+success criteria\s*$", re.IGNORECASE)
 _HEADING = re.compile(r"^#{1,6}\s+")
@@ -39,6 +41,12 @@ class Criterion:
 
 def plan_path(context_dir: Path, job: JobKey) -> Path:
     return context_dir / token(job.request_id) / token(job.scope) / "plan.md"
+
+
+def plan_file(turn: Turn) -> Path:
+    if turn.context is None:
+        raise ToolError("this project has no context_repo in project.yaml, so there is nowhere to keep the plan")
+    return plan_path(turn.context.path, turn.job)
 
 
 def branch_name(job: JobKey) -> str:

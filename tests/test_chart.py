@@ -45,6 +45,8 @@ def test_managers_stay_on_and_workers_scale_from_zero(department):
     manager, worker = values["agents"]["manager"], values["agents"]["worker"]
     assert (manager["kind"], manager["minReplicas"], manager["maxReplicas"]) == ("manager", 1, 1)
     assert (worker["kind"], worker["minReplicas"], worker["maxReplicas"]) == ("worker", 0, 3)
+    reviewer = values["agents"]["reviewer"]
+    assert (reviewer["kind"], reviewer["minReplicas"], reviewer["maxReplicas"]) == ("reviewer", 1, 1)
     assert worker["queues"] == [{"stream": "VD_DEMO_WORK", "consumer": "role-worker"}]
     assert [q["consumer"] for q in manager["queues"]] == ["requests-manager", "role-manager"]
     assert worker["cooldownSeconds"] == worker["terminationGracePeriodSeconds"] == 30 * 60
@@ -64,7 +66,7 @@ def test_regenerating_keeps_user_values_and_follows_the_department(department):
     assert again["agents"]["worker"]["maxReplicas"] == 10
     assert again["agents"]["worker"]["resources"] == {"limits": {"memory": "2Gi"}}
     assert again["nats"]["url"] == "nats://bus:4222" and again["nats"]["enabled"] is False
-    assert set(again["agents"]) == {"manager", "worker"}
+    assert set(again["agents"]) == {"manager", "reviewer", "worker"}
 
 
 def test_build_and_push_read_the_registry_from_values(department, monkeypatch):
@@ -99,7 +101,7 @@ def test_setup_creates_the_role_queues(department, nats_url):
         return found
 
     consumers = asyncio.run(names())
-    assert consumers == {"requests-manager", "role-manager", "role-worker"}
+    assert consumers == {"requests-manager", "role-manager", "role-reviewer", "role-worker"}
     again = CliRunner().invoke(app, ["setup", "-p", str(department), "--nats", nats_url])
     assert again.exit_code == 0, again.output
 
@@ -116,6 +118,9 @@ def test_helm_renders_the_chart(department):
     manager = next(d for d in docs if (d["kind"], d["metadata"]["name"]) == ("Deployment", "demo-manager"))
     env = {e["name"]: e["value"] for e in manager["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert env == {"VD_NATS": "nats://demo-nats:4222", "VD_NATS_WAIT": "300"}
+    reviewer = next(d for d in docs if (d["kind"], d["metadata"]["name"]) == ("Deployment", "demo-reviewer"))
+    secrets = [source["secretRef"]["name"] for source in reviewer["spec"]["template"]["spec"]["containers"][0]["envFrom"]]
+    assert secrets == ["demo-secrets", "demo-reviewer-secrets"], "its own keys come last, so they win"
 
 
 @pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")

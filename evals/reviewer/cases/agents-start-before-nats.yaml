@@ -1,0 +1,10 @@
+id: agents-start-before-nats
+repo: matiascshaha/virtual-agentic-departments
+base: 417b8606592806f7e05131df1f30a1fc287476ee
+head: cd0a053dfc4ba8d6d0e3f749935e0fea21741e4a
+fixed_by: c4da019
+people: 1
+confirmed: false
+bug: >
+  The chart starts the agents and NATS at the same time, and an agent exits at once when it cannot
+  connect to NATS. In a real cluster the agents crash and restart until NATS is ready.

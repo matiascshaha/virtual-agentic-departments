@@ -43,6 +43,10 @@ spec:
             - secretRef:
                 name: {{ $.Values.secrets.name }}
                 optional: true
+            # Keys only this agent gets. They win over the shared ones, so the reviewer can have its own GH_TOKEN (R40).
+            - secretRef:
+                name: {{ $.Values.project }}-{{ $name }}-secrets
+                optional: true
           {{- with $a.resources }}
           resources:
             {{- toYaml . | nindent 12 }}

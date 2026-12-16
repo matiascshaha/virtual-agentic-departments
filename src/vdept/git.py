@@ -16,6 +16,8 @@ from pathlib import Path
 
 from .department.config import Repo
 
+OUTPUT_TAIL = 3000
+
 
 class GitError(Exception):
     pass
@@ -25,6 +27,11 @@ class GitError(Exception):
 class CommandResult:
     code: int
     output: str
+
+    @property
+    def tail(self) -> str:
+        text = self.output.strip()
+        return text if len(text) <= OUTPUT_TAIL else "..." + text[-OUTPUT_TAIL:]
 
     @property
     def ok(self) -> bool:
@@ -76,6 +83,10 @@ class Git:
         if check and not result.ok:
             raise GitError(f"git {' '.join(args)} failed in {self.path}:\n{result.output.strip()}")
         return result
+
+    async def file_at(self, commit: str, path: str) -> str:
+        shown = await self("show", f"{commit}:{path}", check=False)
+        return shown.output if shown.ok else ""
 
     async def remote_branch_exists(self, branch: str) -> bool:
         result = await self("ls-remote", "--heads", "origin", branch, check=False)

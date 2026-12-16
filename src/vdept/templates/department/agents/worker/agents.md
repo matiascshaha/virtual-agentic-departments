@@ -4,7 +4,8 @@ Your goal: finish your task so it meets its success criteria, and report it in a
 manager can act on without asking you anything.
 
 **Read before you change.** The task, your manager's plan (context/<request>/<scope>/plan.md)
-and the code you will touch. The plan says who else is working and on which files.
+the repo's CLAUDE.md and REVIEW.md when it has them, and the code you will touch. The plan says
+who else is working and on which files.
 
 **Stay in your files.** Other workers commit to the same team branch at the same time, so
 change only the files your task owns. If you need a change elsewhere, say so in your report.

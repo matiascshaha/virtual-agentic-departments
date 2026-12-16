@@ -21,10 +21,12 @@ from claude_agent_sdk import (
 
 from ..backends.sessions import BlobSessionStore
 from ..commons.fetch import claude_grants
-from .base import HarnessRequest, HarnessResult, ToolError, ToolSpec
+from .base import Answer, HarnessRequest, HarnessResult, Question, ToolError, ToolSpec
 
 SERVER = "vdept"
 BUILTIN_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "TodoWrite"]
+READ_ONLY_TOOLS = ["Read", "Glob", "Grep"]
+NO_GITHUB_TOKEN = {"GH_TOKEN": "", "GITHUB_TOKEN": ""}
 WEB_TOOLS = ["WebFetch", "WebSearch"]  # built into the SDK; an agent opts in with `web: true`
 
 
@@ -74,20 +76,48 @@ class ClaudeHarness:
             env=request.env,
             plugins=[{"type": "local", "path": str(p)} for p in request.plugins],
         )
-        result: ResultMessage | None = None
-        try:
-            async with asyncio.timeout(request.timeout_s):
-                async for message in query(prompt=request.prompt, options=options):
-                    if isinstance(message, ResultMessage):
-                        result = message
-        except TimeoutError:
-            return HarnessResult(text="", is_error=True, error=f"timed out after {request.timeout_s:.0f}s")
-        except ClaudeSDKError as e:
-            return HarnessResult(text="", is_error=True, error=f"{type(e).__name__}: {e}")
-        if result is None:
-            return HarnessResult(text="", is_error=True, error="the agent ended without a result")
+        result = await _last_result(request.prompt, options, request.timeout_s)
+        if isinstance(result, str):
+            return HarnessResult(text="", is_error=True, error=result)
         cost = result.total_cost_usd or 0.0
         if result.is_error:
             detail = "; ".join(result.errors or []) or result.subtype
             return HarnessResult(text=result.result or "", cost_usd=cost, is_error=True, error=detail)
         return HarnessResult(text=result.result or "", cost_usd=cost)
+
+    async def ask(self, question: Question) -> Answer:
+        options = ClaudeAgentOptions(
+            system_prompt=question.system_prompt,
+            model=question.model,
+            effort=question.effort,
+            cwd=str(question.cwd),
+            tools=READ_ONLY_TOOLS,
+            permission_mode="dontAsk",
+            max_budget_usd=question.max_budget_usd,
+            setting_sources=[],
+            verbatim_prompts=True,
+            output_format={"type": "json_schema", "schema": question.answer_schema},
+            env=NO_GITHUB_TOKEN,
+        )
+        result = await _last_result(question.prompt, options, question.timeout_s)
+        if isinstance(result, str):
+            return Answer(None, None, result)
+        cost = result.total_cost_usd or 0.0
+        if result.is_error or result.structured_output is None:
+            return Answer(None, cost, "; ".join(result.errors or []) or f"no answer ({result.subtype})")
+        return Answer(result.structured_output, cost)
+
+
+async def _last_result(prompt: str, options: ClaudeAgentOptions, timeout_s: float) -> ResultMessage | str:
+    """The run's result, or what went wrong."""
+    result: ResultMessage | None = None
+    try:
+        async with asyncio.timeout(timeout_s):
+            async for message in query(prompt=prompt, options=options):
+                if isinstance(message, ResultMessage):
+                    result = message
+    except TimeoutError:
+        return f"timed out after {timeout_s:.0f}s"
+    except ClaudeSDKError as e:
+        return result if result and result.is_error else f"{type(e).__name__}: {e}"
+    return result or "the agent ended without a result"

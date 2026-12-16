@@ -293,7 +293,7 @@ async def test_scope_delegation_respects_max_depth(department):
 def test_registry_written_read_only(department: Path):
     make_runtime(department, {})
     path = department / ".vdept" / "registry.json"
-    assert set(json.loads(path.read_text())["agents"]) == {"manager", "worker"}
+    assert set(json.loads(path.read_text())["agents"]) == {"manager", "reviewer", "worker"}
     assert path.stat().st_mode & 0o222 == 0
 
 

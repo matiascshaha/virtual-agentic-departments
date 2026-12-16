@@ -30,6 +30,7 @@ class Repo(_Strict):
     name: str
     url: str
     branch: str = "main"
+    review: Literal["quick", "standard", "deep"] = "standard"  # how deep the reviewer looks (R40)
 
 
 class Route(_Strict):
@@ -79,6 +80,14 @@ class CommonsRef(_Strict):
     plugins: list[str] = Field(default_factory=list)  # every agent gets these
 
 
+class ReviewSettings(_Strict):
+    """Who gets the lighter approval paths, and whether existing code is reviewed every night (R40)."""
+
+    trusted_authors: list[str] = Field(default_factory=list)  # GitHub logins; everyone else always needs a person
+    most_people: int = Field(default=2, ge=1, le=2)  # a High change never needs more people than this
+    nightly: bool = False
+
+
 class Project(_Strict):
     project: str
     repos: list[Repo] = Field(default_factory=list)
@@ -90,6 +99,7 @@ class Project(_Strict):
     limits: Limits = Field(default_factory=Limits)
     channels: list[Channel] = Field(default_factory=list)
     commons: CommonsRef | None = None
+    review: ReviewSettings = Field(default_factory=ReviewSettings)
 
     def repo(self, name: str) -> Repo | None:
         return next((r for r in self.repos if r.name == name), None)
@@ -101,7 +111,7 @@ class SoulHeader(_Strict):
     name: str
     purpose: str
     accepts: str
-    kind: Literal["manager", "worker"] = "worker"
+    kind: Literal["manager", "worker", "reviewer"] = "worker"
     model: str = DEFAULT_MODEL
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     repos: list[str] = Field(default_factory=list)
@@ -128,6 +138,14 @@ class AgentSpec(BaseModel):
     @property
     def is_manager(self) -> bool:
         return self.header.kind == "manager"
+
+    @property
+    def is_reviewer(self) -> bool:
+        return self.header.kind == "reviewer"
+
+    @property
+    def is_always_on(self) -> bool:
+        return self.is_manager or self.is_reviewer
 
 
 def _read_yaml(path: Path) -> dict:

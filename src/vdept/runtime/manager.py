@@ -19,10 +19,11 @@ from ..git import Git, GitError, clone, git_env, push_work, sync_team_branch
 from ..harness.base import HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, Event
 from ..messages.naming import JobKey, token
+from .heartbeat import heartbeat
 from .plan import branch_name, plan_path, skeleton
 from .shared import JobRecord, Runtime, Turn, log, system_prompt
 from .tools import manager_tools
-from .worker import backoff, checkout_repos, heartbeat
+from .worker import backoff, checkout_repos
 
 ROOT_SCOPE = "main"
 

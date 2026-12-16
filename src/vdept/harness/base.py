@@ -51,8 +51,31 @@ class HarnessResult:
     error: str | None = None
 
 
+@dataclass
+class Question:
+    """One question about the files in ``cwd``, answered in a fixed shape. It can read them and nothing else."""
+
+    prompt: str
+    system_prompt: str
+    cwd: Path
+    answer_schema: dict[str, Any]
+    model: str
+    effort: str
+    max_budget_usd: float
+    timeout_s: float
+
+
+@dataclass
+class Answer:
+    value: dict[str, Any] | None
+    cost_usd: float | None = 0.0
+    error: str | None = None
+
+
 class Harness(Protocol):
     async def run(self, request: HarnessRequest) -> HarnessResult: ...
+
+    async def ask(self, question: Question) -> Answer: ...
 
 
 def schema(properties: dict[str, dict[str, Any]], required: list[str] | None = None) -> dict[str, Any]:

@@ -139,6 +139,8 @@ To set it up:
    A new department starts with `most_people: 1`, for a team of one person. Set it to 2 when a second person can approve. Set `review: quick`, `standard` or `deep` on a repo to change how hard it looks.
 3. **In each repo**, add a short `REVIEW.md` (what matters in a review), `.github/RISK.md` (what belongs in
    each tier, and the paths that always need people) and a pull request template. This repo's own are examples.
+   Add a `.pre-commit-config.yaml` with your formatters and linters, and workers run them on the files they
+   change at every commit, whatever model they use. CI still has to run them too: a commit can skip them.
 4. **Protect `main`** on GitHub: require a pull request, the statuses `vd/review` and `vd/approval`, your CI
    checks, and all conversations resolved. Without this, the rules hold only for changes merged by a manager.
    Also require branches to be up to date, so that a merge by a person is tested on the latest `main`.

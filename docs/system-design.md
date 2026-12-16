@@ -352,7 +352,7 @@ workspace/
 
 One writer per plan, with git as the backstop: a conflicting push is rejected.
 
-**Repos:** each agent clones the repos it needs fresh for every task, into its own container. There is no shared volume. A node-level cache may come later if cloning gets slow.
+**Repos:** each agent clones the repos it needs fresh for every task, into its own container. There is no shared volume. A worker's clone gets the repo's `pre-commit` hooks when the repo has a `.pre-commit-config.yaml`, so its own formatters and linters run on the changed files at every commit, before any review; the first install downloads the hooks' tools, so a cluster without internet access goes without them. A node-level cache may come later if cloning gets slow.
 
 ## Architecture (consistent design across sessions)
 

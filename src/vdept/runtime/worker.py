@@ -17,7 +17,7 @@ from ..backends.base import Delivery
 from ..commons.fetch import CommonsError
 from ..department.config import AgentSpec
 from ..department.routing import resolve_route
-from ..git import Git, GitError, clone, git_env, push_work
+from ..git import Git, GitError, clone, git_env, install_commit_checks, push_work
 from ..harness.base import HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, Event
 from ..messages.naming import JobKey, token
@@ -41,6 +41,7 @@ async def checkout_repos(rt: Runtime, names: list[str], dest: Path, agent: str, 
         git = await clone(repo, dest / name, agent)
         if branch:
             await git.checkout_team_branch(branch, base or repo.branch)
+        await install_commit_checks(git)
         repos[name] = git
     return repos
 

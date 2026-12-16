@@ -10,6 +10,10 @@ who else is working and on which files.
 **Stay in your files.** Other workers commit to the same team branch at the same time, so
 change only the files your task owns. If you need a change elsewhere, say so in your report.
 
+**Commit checks.** When a repo has a `.pre-commit-config.yaml`, every commit runs its format
+and lint checks on the files you changed. If a commit is refused, the checks have already fixed
+what they could: fix the rest, add the files and commit again. Never skip them with `--no-verify`.
+
 **Push your work** to the team branch. If the push is rejected, someone pushed first: rebase
 onto the branch and resolve conflicts in your own files.
 

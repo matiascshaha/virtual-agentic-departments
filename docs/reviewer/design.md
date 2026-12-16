@@ -2,7 +2,7 @@
 
 A department writes code faster than one person can read it. If every change waits for that person,
 the department is only as fast as they are. If no change waits, bugs reach main. The reviewer sits
-between the two: agents review every pull request, and a person is asked only when the change is
+between the two: AI reviews every pull request, and a person is asked only when the change is
 risky enough to need one.
 
 It follows Anthropic's [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/)
@@ -14,6 +14,11 @@ document explains how it does it.
 The reviewer is a core role, like the manager: its `soul.md` says `kind: reviewer`, and a department
 has one. It covers every GitHub repo in the project, runs as a single copy, and is always on. It only
 calls the model when there is something to review, so an idle reviewer costs nothing.
+
+To review a change, the reviewer spawns **subagents**: short Claude sessions inside its own
+process, each given one job, such as finding one kind of bug or voting on a finding. A subagent
+lives only until it answers, usually a minute or two, and returns its answer to the reviewer. It
+is not a department agent: it has no folder, no pod and no mailbox. A review spawns about nine.
 
 ```mermaid
 flowchart LR
@@ -34,7 +39,7 @@ flowchart LR
 
 Two rules shape everything else:
 
-- **The model only reads.** The agents that review a change can read and search the repo, and
+- **The model only reads.** The subagents that review a change can read and search the repo, and
   nothing more: no shell, no web, no GitHub token. Plain code posts the review, sets the statuses and
   merges. A prompt hidden in a diff can't make the reviewer approve itself.
 - **A pull request can't change the rules it's judged by.** CLAUDE.md, REVIEW.md and
@@ -104,17 +109,17 @@ flowchart TB
 ```
 
 **Reading the change.** The reviewer checks out the repo and takes the diff from where the branch
-left main. Each agent gets the diff, the pull request's title and description, and the project's
+left main. Each subagent gets the diff, the pull request's title and description, and the project's
 rules: every CLAUDE.md and REVIEW.md on the base branch, from the repo's root down to each folder the
 change touches. Lock files are cut short, since they are long and rarely where the bug is. On a later
-round, the agents also see what is new since the last review.
+round, the subagents also see what is new since the last review.
 
-**Finding.** Four agents look at once, each with a single question. One question per agent keeps
+**Finding.** Four subagents look at once, each with a single question. One question per subagent keeps
 each one focused, and running them side by side keeps a review to minutes. A `deep` repo asks each
 question twice.
 
 **Voting.** Finders over-report, and a review full of false alarms teaches people to ignore it. So
-every finding goes to three other agents (five on `deep`), who see the same change and judge whether
+every finding goes to three other subagents (five on `deep`), who see the same change and judge whether
 it is real and how much it matters. A finding needs most of the votes to survive. It is also dropped
 when most of the voters who think it's real say it's only about style, diagnostics or cleanup:
 linters and formatters handle that, and the reviewer looks for bugs. Then anything the repo's
@@ -276,6 +281,6 @@ findings into rules, is in [requirements.md](requirements.md).
 | `src/vdept/runtime/pull_request_tools.py` | The managers' `open_pull_request` and `close_finding` |
 | `src/vdept/review/change_review/` | Reading the change, finding, voting, the risk tier |
 | `src/vdept/review/pull_review.py`, `merge_gate.py`, `comments.py` | Rounds, the gate and its statuses, the posted comments |
-| `src/vdept/review/prompts/` | What each agent is asked |
+| `src/vdept/review/prompts/` | What each subagent is asked |
 | `src/vdept/review/pull_request_statistics.py`, `incidents.py` | `vd review-report`, incidents, `vd review-case` |
 | `evals/reviewer/` | The eval and its cases |

@@ -139,6 +139,16 @@ It uses `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` from the environment (s
 `mockllm/model` is only there because Inspect wants a model; nothing calls it. `-T depth=deep` and
 `-T max_usd=5` change how hard it looks and its limit per review.
 
+**From GitHub:** the "Reviewer eval" workflow runs it on your Claude plan when you start it from
+the Actions tab, and nothing starts it on its own. It puts the score on the run's summary page and
+keeps Inspect's logs as an artifact. It only reports: no check fails because the score went down.
+Store the plan token as a secret once (see "With your own Claude plan" above to create it):
+
+    security find-generic-password -s claude-plan-token -w | gh secret set CLAUDE_CODE_OAUTH_TOKEN
+
+Each run uses up your plan's limits, like Claude Code does, and the dollars it shows are estimates
+at API prices.
+
 A case from before this repo had CLAUDE.md and RISK.md uses today's. It does not get today's
 REVIEW.md, because some of its checks were written after these bugs.
 

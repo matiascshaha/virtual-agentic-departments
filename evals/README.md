@@ -149,6 +149,13 @@ Store the plan token as a secret once (see "With your own Claude plan" above to 
 Each run uses up your plan's limits, like Claude Code does, and the dollars it shows are estimates
 at API prices.
 
+**The baseline:** `reviewer/baseline.json` holds the numbers to beat. The report shows each number
+next to the baseline's, as better, same or worse, when the run had the same cases. When a change
+to the reviewer is kept, its run becomes the new baseline, committed in the same pull request: take
+`baseline.json` from the run's logs on GitHub, or save it from a run on your machine:
+
+    uv run --group evals python evals/reviewer/report.py logs --save
+
 A case from before this repo had CLAUDE.md and RISK.md uses today's. It does not get today's
 REVIEW.md, because some of its checks were written after these bugs.
 

@@ -46,7 +46,7 @@ jobs:
             -T trials="$TRIALS" -T depth="$DEPTH" ${CASES:+--sample-id "$CASES"}
       - name: Report the score
         if: always()
-        run: uv run python evals/reviewer/report.py logs >> "$GITHUB_STEP_SUMMARY"
+        run: uv run python evals/reviewer/report.py logs --save logs/baseline.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

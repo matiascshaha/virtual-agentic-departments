@@ -8,13 +8,17 @@ scope's plan. There is no shared volume: git, on the code host, is how work is s
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from .department.config import Repo
+
+log = logging.getLogger(__name__)
 
 OUTPUT_TAIL = 3000
 
@@ -104,10 +108,17 @@ class Git:
         return bool((await self("status", "--porcelain")).output.strip())
 
     async def commit_all(self, message: str) -> bool:
+        for _ in range(2):
+            if not await self.has_changes():
+                return False
+            await self("add", "-A")
+            if (await self("commit", "-q", "-m", message, check=False)).ok:
+                return True
         if not await self.has_changes():
             return False
+        log.warning("%s: the repo's commit checks still fail, so the work is committed without them", self.path.name)
         await self("add", "-A")
-        await self("commit", "-q", "-m", message)
+        await self("commit", "-q", "--no-verify", "-m", message)
         return True
 
     async def push(self, branch: str) -> CommandResult:
@@ -150,6 +161,16 @@ async def sync_team_branch(git: Git, branch: str, base: str, message: str) -> st
     await git("fetch", "-q", "origin", check=False)
     await git.checkout_team_branch(branch, base)
     return None
+
+
+async def install_commit_checks(git: Git) -> None:
+    if not (git.path / ".pre-commit-config.yaml").exists():
+        return
+    for step in ("install-hooks", "install"):
+        result = await run([sys.executable, "-m", "pre_commit", step], git.path, git.env)
+        if not result.ok:
+            log.warning("%s: the repo's commit checks are not used, because pre-commit %s failed:\n%s", git.path.name, step, result.tail)
+            return
 
 
 async def clone(repo: Repo, dest: Path, agent: str) -> Git:

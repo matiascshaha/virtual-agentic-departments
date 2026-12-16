@@ -474,6 +474,30 @@ def status(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
     asyncio.run(main())
 
 
+@app.command("review-case")
+def review_case(
+    issue: str = typer.Argument(..., help="An incident issue: its URL, or owner/repo#number."),
+    cases: Path = typer.Option(Path("evals/reviewer/cases"), help="The reviewer eval's cases folder."),
+) -> None:
+    """Turn an incident issue into a case for the reviewer's eval, unconfirmed until someone checks it (R40)."""
+    import yaml
+
+    from .github import GitHubError
+    from .review.incidents import case_from_issue
+
+    if not cases.is_dir():
+        _fail(f"{cases} is not a folder. Run this in the VD repo, or give --cases.")
+    try:
+        case = asyncio.run(case_from_issue(issue))
+    except (ValueError, GitHubError) as e:
+        _fail(str(e))
+    path = cases / f"{case['id']}.yaml"
+    if path.exists():
+        _fail(f"{path} already exists.")
+    path.write_text(yaml.safe_dump(case, sort_keys=False, width=100, allow_unicode=True))
+    typer.echo(f"Wrote {path}. Check that the bug is described right, then set confirmed: true.")
+
+
 @app.command("review-report")
 def review_report(
     path: Path = PathArg,

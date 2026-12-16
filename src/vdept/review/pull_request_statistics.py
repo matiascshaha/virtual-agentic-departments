@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from ..github import PullRequest, SubmittedReview, Thread, read_activity, read_merged_pulls, read_submitted_reviews
 from .asking import Asker, prompt, tagged
 from .comments import ROUND_MARK, was_fixed
+from .incidents import Incident, caused_by, layers, read_incidents
 
 REVERT_TITLES = ("revert ", 'revert"', "revert:")
 MANY_ROUNDS = 5
@@ -36,6 +37,7 @@ class ThreadResponses(BaseModel):
 class PullStatistics:
     pulls: int = 0
     reverts: int = 0
+    incidents: list[Incident] = field(default_factory=list)
     approvals: list[int] = field(default_factory=list)
     human_comments: int = 0
     hours_waiting: list[float] = field(default_factory=list)
@@ -45,9 +47,10 @@ class PullStatistics:
 
 
 async def read_statistics(repo: str, last: int) -> PullStatistics:
-    statistics = PullStatistics()
-    for pull in await read_merged_pulls(repo, last):
+    statistics, merged = PullStatistics(), await read_merged_pulls(repo, last)
+    for pull in merged:
         add_pull(statistics, pull, await read_submitted_reviews(pull), (await read_activity(pull)).threads)
+    statistics.incidents = caused_by(await read_incidents(repo), {pull.number for pull in merged})
     return statistics
 
 
@@ -87,6 +90,7 @@ def statistics_text(repo: str, statistics: PullStatistics, responses: Counter[Re
     lines = [
         f"{repo}: the last {statistics.pulls} merged pull requests",
         f"  Reverts            {statistics.reverts} ({share:.0%}). If this rises, the rest does not count as saved time.",
+        f"  Incidents          {len(statistics.incidents)} ({len(statistics.incidents) / statistics.pulls:.0%}), from issues labelled incident{_by_layer(statistics)}",
         f"  People approving   median {median(statistics.approvals):g}, 95th percentile {_p95(statistics.approvals):g}",
         f"  Comments by people {statistics.human_comments}",
     ]
@@ -107,3 +111,8 @@ def _p95(values: list[int]) -> float:
 
 def _hours_between(start: str, end: str) -> float:
     return (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() / 3600
+
+
+def _by_layer(statistics: PullStatistics) -> str:
+    counted = layers(statistics.incidents)
+    return ". Should have been caught by: " + ", ".join(f"{layer} {n}" for layer, n in counted.most_common()) if counted else ""

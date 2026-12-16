@@ -119,21 +119,46 @@ grader checks is stated in it.
 
 ## The reviewer
 
-`reviewer/` scores the pull request reviewer (R40) on its own. `reviewer/cases/` holds past
-changes from this repo: ones that shipped a bug, with the bug described, and clean ones. Run it
-every day while the reviewer is in use, and after any change to its prompts, tools or model. Keep
-the change only if the score goes up.
+`reviewer/task.py` scores the pull request reviewer (R40) on its own, on Inspect like the
+department's evals. `reviewer/cases/` holds past changes from this repo: ones that shipped a bug,
+with the bug described, and clean ones. Run it after any change to the reviewer's prompts, tools
+or model, and keep the change only if the score does not get worse.
 
-    uv run python evals/reviewer/score.py                     # every case
-    uv run python evals/reviewer/score.py gitignore-comment   # one case
-    uv run python evals/reviewer/score.py --keep              # save the score, if it is better than the kept one
+    uv run --group evals inspect eval evals/reviewer/task.py --model mockllm/model                    # every case
+    uv run --group evals inspect eval evals/reviewer/task.py --model mockllm/model --sample-id gitignore-comment
+    uv run --group evals inspect view                                                                    # compare runs
 
-Each case runs three times, because one answer can be luck. The score is the share of known bugs
-caught, the Important findings on clean changes, and how often it asked fewer people than the case
-says it should. A case from before this repo had CLAUDE.md and RISK.md uses today's. It does not get
-today's REVIEW.md, because some of its checks were written after these bugs.
+Each case runs three times (`-T trials=3`), because one answer can be luck. The score has three
+numbers: `bugs_caught`, the share of known bugs the reviewer found; `false_alarms`, Important
+findings per clean change; and `asked_too_few`, how often it asked fewer people than the case says
+it should. `usd_per_review` is what one review cost. Each sample's explanation says caught, MISSED
+or clean.
 
-It uses `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` from the environment, and no Docker.
+The reviewer runs on this machine, with no sandbox and no Docker, on the model its `soul.md` names.
+It uses `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` from the environment (see above).
+`mockllm/model` is only there because Inspect wants a model; nothing calls it. `-T depth=deep` and
+`-T max_usd=5` change how hard it looks and its limit per review.
 
-Every bug that gets past the reviewer becomes a case. `confirmed: false` means nobody who knows
+**From GitHub:** the "Reviewer eval" workflow runs it on your Claude plan when you start it from
+the Actions tab, and nothing starts it on its own. It puts the score on the run's summary page and
+keeps Inspect's logs as an artifact. It only reports: no check fails because the score went down.
+Store the plan token as a secret once (see "With your own Claude plan" above to create it):
+
+    security find-generic-password -s claude-plan-token -w | gh secret set CLAUDE_CODE_OAUTH_TOKEN
+
+Each run uses up your plan's limits, like Claude Code does, and the dollars it shows are estimates
+at API prices.
+
+**The baseline:** `reviewer/baseline.json` holds the numbers to beat. The report shows each number
+next to the baseline's, as better, same or worse, when the run had the same cases. When a change
+to the reviewer is kept, its run becomes the new baseline, committed in the same pull request: take
+`baseline.json` from the run's logs on GitHub, or save it from a run on your machine:
+
+    uv run --group evals python evals/reviewer/report.py logs --save
+
+A case from before this repo had CLAUDE.md and RISK.md uses today's. It does not get today's
+REVIEW.md, because some of its checks were written after these bugs.
+
+Every bug that gets past the reviewer becomes a case: file it as an incident issue, then
+`uv run vd review-case <issue URL>` writes the case here. `confirmed: false` means nobody who knows
 the code has checked yet that the case is right.

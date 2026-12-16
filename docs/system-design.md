@@ -166,8 +166,8 @@ The orchestration lives in each manager's own agents.md: the sequence, the depen
 
 The reviewer (R40) is a core role, like the manager: its `soul.md` says `kind: reviewer`, and a
 department has at most one. It reviews every pull request in the project's repos and decides how many
-people must approve each. Its design, including incidents and its eval, is in
-[reviewer-design.md](reviewer-design.md).
+people must approve each. Its requirements and design, including incidents and its eval, are in
+[reviewer/requirements.md](reviewer/requirements.md) and [reviewer/design.md](reviewer/design.md).
 
 ## Session store
 

@@ -1,7 +1,7 @@
 # The reviewer: design (draft)
 
 The reviewer reviews every pull request in the project's GitHub repos, and decides how many people
-must approve each one. It implements R40 in [requirements.md](requirements.md), and follows only
+must approve each one. It meets the requirements in [requirements.md](requirements.md) (RV1–RV23), and follows only
 Anthropic's [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/)
 (October 2026). How to set it up is in the README, under "Pull request reviews".
 
@@ -135,7 +135,7 @@ they break in use or open a security hole, and opens an issue for what it finds.
 
 ## The eval (built)
 
-[evals/reviewer/](../evals/reviewer) scores the reviewer on past changes: ones that shipped a bug and
+[evals/reviewer/](../../evals/reviewer) scores the reviewer on past changes: ones that shipped a bug and
 clean ones. It is an Inspect task; each case runs three times.
 
 - **The score:** bugs caught, Important findings per clean change (false alarms), and how often it
@@ -187,7 +187,7 @@ the guardrail number and the eval.
 | "When you notice something broken on main, report it" | The shared instructions every agent gets (`runtime/shared.py`) |
 | Filing the issue and triggering the correction | The `report_incident` tool |
 | An incident request means diagnose, then fix and layer correction | The manager's instructions (`agents/manager/agents.md`) |
-| Pull requests reviewed and merged by tier | Already R40 |
+| Pull requests reviewed and merged by tier | Already built (RV9, RV10) |
 
 **To decide:** whether the correction starts by itself when an incident is filed, or waits for a
 person (for example, until someone adds a label). Starting by itself spends tokens on every report,

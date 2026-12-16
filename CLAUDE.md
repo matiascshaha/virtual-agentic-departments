@@ -5,7 +5,7 @@ workers build, and a reviewer reviews every pull request. They talk over NATS an
 
 - What it must do, and what it will not: [docs/requirements.md](docs/requirements.md), the source of
   truth. How it works: [docs/system-design.md](docs/system-design.md), and for the reviewer
-  [docs/reviewer-design.md](docs/reviewer-design.md). Where code lives: "Code layout"
+  [docs/reviewer/](docs/reviewer/), its own requirements and design. Where code lives: "Code layout"
   in [README.md](README.md).
 - Check your work: `uv run pytest -q`, `uv run ruff check src tests evals`,
   `uv run ruff format --check src tests evals`.

@@ -159,5 +159,6 @@ to the reviewer is kept, its run becomes the new baseline, committed in the same
 A case from before this repo had CLAUDE.md and RISK.md uses today's. It does not get today's
 REVIEW.md, because some of its checks were written after these bugs.
 
-Every bug that gets past the reviewer becomes a case. `confirmed: false` means nobody who knows
+Every bug that gets past the reviewer becomes a case: file it as an incident issue, then
+`uv run vd review-case <issue URL>` writes the case here. `confirmed: false` means nobody who knows
 the code has checked yet that the case is right.

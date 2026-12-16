@@ -188,6 +188,23 @@ async def open_pull(repo: str, branch: str, base: str, title: str, description: 
     return _pull(repo, json.loads(await gh("api", "-X", "POST", f"repos/{repo}/pulls", body=asked)))
 
 
+async def read_issues(repo: str, label: str) -> list[dict[str, Any]]:
+    found = await _every_page(f"repos/{repo}/issues?labels={label}&state=all&per_page=100")
+    return [issue for issue in found if "pull_request" not in issue]
+
+
+async def read_issue(repo: str, number: int) -> dict[str, Any]:
+    return json.loads(await gh("api", f"repos/{repo}/issues/{number}"))
+
+
+async def read_pull_fields(repo: str, number: int) -> dict[str, Any]:
+    return json.loads(await gh("api", f"repos/{repo}/pulls/{number}"))
+
+
+async def read_history(repo: str, sha: str, count: int) -> list[dict[str, Any]]:
+    return json.loads(await gh("api", f"repos/{repo}/commits?sha={sha}&per_page={count}"))
+
+
 async def read_activity(pull: PullRequest) -> PullActivity:
     owner, name = pull.repo.split("/")
     variables = ["-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={pull.number}"]

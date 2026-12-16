@@ -34,6 +34,7 @@ class Case(BaseModel):
     bug: str | None
     people: int | None = None
     fixed_by: str | None = None
+    incident: str | None = None
     confirmed: bool
 
 

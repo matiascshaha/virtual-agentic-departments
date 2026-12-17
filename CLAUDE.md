@@ -4,7 +4,7 @@ A Python library and the `vd` command. It runs a department of AI agents: manage
 workers build, and a reviewer reviews every pull request. They talk over NATS and share work through git.
 
 - What it must do, and what it will not: [docs/requirements.md](docs/requirements.md), the source of
-  truth. How it works: [docs/system-design.md](docs/system-design.md), and for the reviewer
+  truth. How it works: [docs/design.md](docs/design.md), and for the reviewer
   [docs/reviewer/](docs/reviewer/), its own requirements and design. Where code lives: "Code layout"
   in [README.md](README.md).
 - Check your work: `uv run pytest -q`, `uv run ruff check src tests evals`,

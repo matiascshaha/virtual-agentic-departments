@@ -3,7 +3,7 @@
 One AI assistant works on one thing at a time, and its context fills up as the work grows. A
 virtual department spreads a software project across many agents instead. Always-on **managers**
 own pieces of a request and see them through. Short-lived **workers** pick up tasks, change code
-and report back. One **reviewer** reads every pull request. The agents send small messages over a
+and report back. The agents send small messages over a
 message bus (NATS) and share the actual work through git. This document explains how the pieces
 fit and what happens when something fails. What the system must do is in
 [Requirements](requirements.md); R-numbers below point there.
@@ -17,8 +17,7 @@ In short:
   of work, such as `req-42/payments`, and plans live in a separate context repo. There is no
   shared disk: every task starts from a fresh clone.
 - **Nothing merges on someone's word.** A manager can merge or finish only when its success
-  criteria pass: commands that must succeed and reviews that must be ticked. On GitHub, every
-  change also goes through the reviewer, which decides whether 0, 1 or 2 people must approve.
+  criteria pass: commands that must succeed and reviews that must be ticked.
 - **Every run has limits, but the whole has not been measured yet.** Each model run is capped at
   $5 and 30 minutes, with 3 retries after 5, 10 and 20 seconds. The department eval has not had a
   real run, and only one of its tasks is complete.
@@ -28,19 +27,18 @@ In short:
 **Each agent is a folder, and the department is a folder of folders.** An agent's folder holds
 `soul.md`, a short header (name, purpose, what it accepts, kind, model, limits) followed by its
 persona, and `agents.md`, how it works. One `project.yaml` lists the repos, the agents, and
-optional routes, relationships, limits, channels and review settings. `vd validate` checks it all
+optional routes, relationships, limits and channels. `vd validate` checks it all
 and compiles a read-only registry that every agent reads to learn who else is in the department
 (R25 to R28).
 
-**There are three kinds of agent.** A **manager** is always on: it owns a piece of a request,
+**There are two kinds of agent.** A **manager** is always on: it owns a piece of a request,
 plans it, hands out work and merges the result. A **worker**, the default kind, starts for a task
-and stops after, so workers can scale to zero. The **reviewer** is always on and reviews pull
-requests. A department needs at least one manager and may have one reviewer. Agents run on
+and stops after, so workers can scale to zero. A department needs at least one manager. Agents run on
 `claude-opus-5-5` unless their header names another model.
 
 **Anything that must outlive a copy lives outside the agents.** A *copy* is one running instance of
 an agent; a role can have several. NATS holds the queues, mailboxes, leases, job records and saved
-model sessions. Git holds the code and the plans. GitHub holds pull requests and their statuses.
+model sessions. Git holds the code and the plans.
 
 ```mermaid
 flowchart LR
@@ -48,7 +46,6 @@ flowchart LR
     subgraph dept["The department"]
         mgr["Managers<br/>always on"]
         wrk["Workers<br/>0 or more copies"]
-        rev["Reviewer<br/>one copy"]
     end
     subgraph nats["NATS"]
         queues["Role queues and<br/>job mailboxes"]
@@ -60,7 +57,6 @@ flowchart LR
         code["Code repos<br/>team branches"]
         context["Context repo<br/>plans"]
     end
-    github[("GitHub<br/>pull requests, statuses")]
 
     person --> queues
     outbox --> person
@@ -70,7 +66,6 @@ flowchart LR
     dept --> outbox
     dept <--> code
     mgr <--> context
-    rev <--> github
 ```
 
 **Figure 1:** The pieces of a department and where their state lives. A copy can die at any time
@@ -253,7 +248,7 @@ flowchart TD
     m0 -->|delegate_scope| m1["Manager copy<br/>job req-42/payments/manager<br/>branch req-42/payments, depth 1"]
     m1 -->|assign_task| w2["worker<br/>commits to req-42/payments"]
     m1 -.->|"merge when its criteria pass"| m0
-    m0 -.->|"pull request, review, merge"| main[("main")]
+    m0 -.->|"merge when its criteria pass"| main[("main")]
 ```
 
 **Figure 6:** The tree of scopes and branches for one request. Each manager merges into its
@@ -273,62 +268,14 @@ pushed after every turn (R12, R14). A new owner uses it to pick up where the las
 
 A `run` item is a command that must pass within 30 minutes. A `review` item passes only when the
 manager ticks it. `check_criteria` brings the team branch up to date, runs the commands, then
-resets the clones so files the checks create are never pushed. `merge`, `finish(done)` and
-`open_pull_request` refuse unless the criteria pass (R33).
+resets the clones so files the checks create are never pushed. `merge` and `finish(done)`
+refuse unless the criteria pass (R33).
 
-**Merging is a manager tool.** Outside the reviewer's repos, and for a sub-scope merging into its
-parent, `merge` makes a merge commit of the team branch into its base and pushes it. A conflict
+**Merging is a manager tool.** `merge` makes a merge commit of the team branch into its base and pushes it. A conflict
 aborts the merge and asks the manager to rebase. If a protected branch rejects the push, `merge`
 opens and merges a pull request with `gh` instead.
 
-## 6. The reviewer reads every pull request before it merges
-
-**Every change to a GitHub repo's main branch goes through a pull request.** The reviewer covers
-every GitHub repo in the project except the context repo; other repos merge directly. This section
-is an overview; the full design is in [How the reviewer works](reviewer/design.md).
-
-**A manager can open a pull request only with evidence.** `open_pull_request` refuses unless the
-criteria pass and the plan has both a `run` criterion for that repo and a `review` criterion. The
-pull request says why, how it was tested, the risk, and how to revert. The reviewer also polls
-GitHub every 60 seconds, so pull requests that people open are reviewed too.
-
-```mermaid
-sequenceDiagram
-    participant M as Manager
-    participant GH as GitHub
-    participant R as Reviewer
-    participant P as Person
-    M->>GH: open_pull_request, only if criteria pass
-    M->>R: review task
-    R->>GH: findings, risk tier, statuses
-    R->>M: cannot merge yet, with the reasons
-    M->>GH: pushes fixes, or close_finding with a reason
-    M->>R: open_pull_request again
-    R->>M: reviewed and approved
-    P->>GH: approves, only when the risk needs a person
-    M->>GH: merge, re-tested on the latest main
-```
-
-**Figure 7:** The loop between a manager and the reviewer for one pull request.
-
-**A review is many small model calls that vote.** Four finders each ask one question: does the
-change solve its problem, fit the system, break something else, or open a security hole. Then 3
-voters (5 at the deep setting) judge each finding, and it stays only if most call it real. Another
-call picks a risk tier: Low needs 0 people, Medium 1, High 2. The reviewer never approves anything;
-only people approve, on GitHub (R40).
-
-**Nothing merges while anything blocks.** A change can merge only when its newest commit is
-reviewed, no review thread is open, nobody requested changes, enough people approved, and no other
-check is failing or running. The `merge` tool then takes a per-repo merge lease, merges onto the
-latest main locally, re-runs the plan's commands, and merges on GitHub only if main has not moved,
-up to 3 tries.
-
-**The reviewer has its own limits.** It runs as one copy, at most 3 reviews at a time, with $15 per
-review in the starter department. A failed review is retried after 1, 5 and 30 minutes. From the
-third round it judges only the new part of a change and tells the author to reconsider the
-approach.
-
-## 7. One folder is built into images and run on Kubernetes
+## 6. One folder is built into images and run on Kubernetes
 
 **Locally, the department runs in one process.** `vd dev-server` starts NATS, `vd run` starts every
 agent, and `vd ask` sends a request. The cluster runs the same code; only where it runs changes.
@@ -358,7 +305,6 @@ flowchart LR
         setup["Setup job<br/>creates streams and queues"]
         natsPod[("NATS<br/>1 replica, 5Gi disk")]
         mgrPod["Manager, 1 copy"]
-        revPod["Reviewer, 1 copy"]
         wrkPod["Worker, 0 to 3 copies"]
         keda["KEDA"]
         keda -->|"reads the queue backlog"| natsPod
@@ -366,21 +312,21 @@ flowchart LR
     end
 ```
 
-**Figure 8:** From department folder to running cluster. `vd ship` runs build, push and deploy at
+**Figure 7:** From department folder to running cluster. `vd ship` runs build, push and deploy at
 one version.
 
 **Kubernetes runs it with Helm and KEDA.** `vd generate` writes a Helm chart with one deployment
 per agent and an in-cluster NATS (R16, R18). A setup job creates the queues after each install or upgrade, so
 KEDA can watch them before any agent starts. KEDA scales workers from 0 to 3 copies as tasks wait;
-managers and the reviewer stay at 1. Pods get 30 minutes to stop, the task timeout, so scaling down
+managers stay at 1. Pods get 30 minutes to stop, the task timeout, so scaling down
 does not cut a task short. `vd deploy` stops if KEDA is missing.
 
 **Secrets stay out of images.** Agents read one shared Kubernetes secret plus an optional
-per-agent one, so the reviewer can have its own GitHub token. Terraform samples for GCP and AWS
+per-agent one. Terraform samples for GCP and AWS
 create the cluster, registry and KEDA; they are not part of the library (R19), and the cluster fee
 alone is about $73 a month on either cloud.
 
-## 8. When things fail, the lowest capable level handles it
+## 7. When things fail, the lowest capable level handles it
 
 **Most failures are retried where they happen; the rest go up one level.** The retry count is
 NATS's delivery count, so a crash mid-task also uses up an attempt. A manager's failed turn follows
@@ -395,15 +341,13 @@ the worker's rules but leaves the job open.
 | A push is rejected | Rebase once and push again; a failure is noted in the result |
 | Pre-commit hooks keep failing | Two tries, then commit without the hooks |
 | A merge conflicts | Aborted; the manager is asked to rebase |
-| Main moves during a reviewed merge | Re-test on the new main, up to 3 tries, then try later |
-| A review fails | Retried after 1, 5 and 30 minutes, then an error status |
 | NATS is not up yet | In the cluster, wait up to 300 s, backing off from 1 s to 10 s |
 
 **What cannot be retried becomes a manager's decision.** A blocked report arrives as a new turn
 with the failure details. The manager retries with feedback, reassigns, splits the work again, or
 asks the person, who is involved only for decisions or when limits are hit (R35).
 
-## 9. How you know it works: events, status and evals
+## 8. How you know it works: events, status and an eval
 
 **Every runner reports what it does as events.** Each start, finish, block, failure and manager
 turn becomes an event with the job, the agent and the cost. `vd status` replays them and prints
@@ -419,15 +363,10 @@ Docker sandbox, sends a request, and lets a model play the person. Graders then 
 move, how did the request end, do linters and hidden tests pass. Each task runs 3 trials of up to
 30 minutes; what counts is whether all of them pass.
 
-**The reviewer eval replays past mistakes.** It reviews 7 past changes from this repo, 5 with a
-known bug and 2 clean, and measures bugs caught, false alarms, too few people asked, and cost.
+**The eval has not proven much yet.** The department eval has only run against a mock model, and
+only one of its four tasks, `add-json-flag`, is complete.
 
-**Neither eval has proven much yet.** The department eval has only run against a mock model, and
-only one of its four tasks, `add-json-flag`, is complete. It never exercises the reviewer, because
-its repos are not on GitHub. Only 1 of the 7 reviewer cases is confirmed, and there is no saved
-baseline yet.
-
-## 10. Not built yet
+## 9. Not built yet
 
 **A consistent architecture (R38) is specified, not built.** Design decisions and the person's
 corrections are to carry over to every later session, and every change is to fit the project's
@@ -449,12 +388,11 @@ and `vd status`.
 
 **Some planned backends and protections are missing.** NATS is the only bus, though R11 allows
 others such as GCP Pub/Sub. Sessions are saved only in NATS; the Terraform samples create cloud
-buckets for them that the library does not use yet (R32). Agents share one GitHub token, apart from
-the reviewer's optional own, while R7 asks for one identity per agent.
+buckets for them that the library does not use yet (R32). Agents share one GitHub token, while R7
+asks for one identity per agent.
 
 **How well the department does real work is still unknown.** Every mechanism above is covered by
-tests with scripted agents, but no real request has been run through the department eval, and the
-reviewer eval rests on one confirmed case. Those runs, more than this design, will show whether it
+tests with scripted agents, but no real request has been run through the department eval. Those runs, more than this design, will show whether it
 holds up.
 
 ## Where it lives
@@ -464,12 +402,10 @@ holds up.
 | `cli.py` | The `vd` command |
 | `department/` | Loads and validates a department, its routes and relationships; compiles the registry |
 | `messages/` | The message format and every derived name: subjects, mailboxes, branches, images |
-| `runtime/` | The manager, worker and reviewer runners, their tools, plans and success criteria |
+| `runtime/` | The manager and worker runners, their tools, plans and success criteria |
 | `backends/` | The bus, leases, job records and session store: NATS, or in memory for tests |
 | `harness/` | The model loop: the Claude Agent SDK, or scripted agents for tests |
 | `git.py` | Clones, team branches, commits and pushes |
-| `github.py` | Pull requests, reviews, statuses and issues, through the `gh` CLI |
-| `review/` | One review: finding, voting, risk tiers, rounds, the merge gate and statistics |
 | `channels/` | The terminal channel (`vd ask`, `vd reply`) and `vd status` |
 | `commons/` | Authoring, checking and fetching the commons |
 | `deploy/` | Images, the Helm chart, deploy and ship |

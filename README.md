@@ -6,7 +6,7 @@ A department of AI agents that plans, builds, reviews and ships software togethe
 does most jobs; add another when a task needs different tools, access or context. The agents
 talk over a message bus, share work through git, and each runs under a dollar cap.
 
-Design docs: [Requirements](docs/requirements.md) and [Design](docs/design.md).
+Design docs: [Requirements](docs/requirements.md) and [Design](docs/design.md). Proposed next: [Database design](docs/database.md).
 
 The full department runs on one machine against a NATS server (milestone 1), and deploys
 to Kubernetes with Helm and KEDA (milestone 2). [Terraform samples](samples/terraform/) create

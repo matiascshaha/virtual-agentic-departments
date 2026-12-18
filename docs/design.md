@@ -424,6 +424,10 @@ the person's corrections. How often it runs, and what starts it, is not decided.
 department names a Slack channel (R31), but no adapter exists yet. People use `vd ask`, `vd reply`
 and `vd status`.
 
+**The central database (R48) is designed, not built.** Requests, agents, tasks, runs and messages are
+to be kept in Postgres, with the locks and the sessions. NATS would carry only messages.
+The tables are in [Database design](database.md).
+
 **Some planned backends and protections are missing.** NATS is the only bus, though R11 allows
 others such as GCP Pub/Sub. Sessions are saved only in NATS; the Terraform samples create cloud
 buckets for them that the library does not use yet (R32). Agents share one GitHub token, while R7

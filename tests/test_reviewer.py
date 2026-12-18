@@ -354,7 +354,7 @@ async def test_one_failed_renewal_does_not_lose_the_lease(department, monkeypatc
         return await real(key, owner)
 
     monkeypatch.setattr(rt.backend.leases, "renew", renew)
-    async with heartbeat(rt, None, "k") as lost:
+    async with heartbeat(rt, None, lambda: rt.backend.leases.renew("k", rt.copy_id)) as lost:
         await asyncio.sleep(0.1)
     assert len(calls) > 2 and not lost.is_set()
 

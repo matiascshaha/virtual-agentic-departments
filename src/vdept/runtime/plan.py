@@ -1,6 +1,6 @@
 """The manager's plan file (R12): the tracker and the team page (R23).
 
-One plan per scope, at context/<request>/<scope>/plan.md, written only by its manager.
+One plan per scope, at context/<team branch>/plan.md, for example context/req-42/main/plan.md, written only by its manager.
 The success criteria are a checklist (R33). Each item is either a command that must pass
 or a review that someone must approve:
 
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..harness.base import ToolError
-from ..messages.naming import JobKey, token
+from ..records.base import Agent
 from .shared import Turn
 
 _CRITERIA_HEADING = re.compile(r"^#{2,3}\s+success criteria\s*$", re.IGNORECASE)
@@ -39,19 +39,14 @@ class Criterion:
     command: str | None = None
 
 
-def plan_path(context_dir: Path, job: JobKey) -> Path:
-    return context_dir / token(job.request_id) / token(job.scope) / "plan.md"
+def plan_path(context_dir: Path, branch: str) -> Path:
+    return context_dir / branch / "plan.md"
 
 
 def plan_file(turn: Turn) -> Path:
     if turn.context is None:
         raise ToolError("this project has no context_repo in project.yaml, so there is nowhere to keep the plan")
-    return plan_path(turn.context.path, turn.job)
-
-
-def branch_name(job: JobKey) -> str:
-    """The team branch for an assignment, for example req-42/payments."""
-    return f"{token(job.request_id)}/{token(job.scope)}"
+    return plan_path(turn.context.path, turn.me.branch)
 
 
 def parse_criteria(markdown: str) -> list[Criterion]:
@@ -78,11 +73,11 @@ def parse_criteria(markdown: str) -> list[Criterion]:
     return criteria
 
 
-def skeleton(job: JobKey, parent: str | None, spec: str) -> str:
+def skeleton(manager: Agent, spec: str) -> str:
     return (
-        f"# Plan: {job.request_id} / {job.scope}\n\n"
-        f"Branch: {branch_name(job)}\n"
-        f"Parent: {parent or 'person (channel)'}\n\n"
+        f"# Plan: {manager.branch}\n\n"
+        f"Manager: {manager.id}\n"
+        f"Parent: {manager.manager_id or 'person (channel)'}\n\n"
         f"## Ask\n\n{spec.strip()}\n\n"
         "## Team\n\n(none yet)\n\n"
         "## Steps\n\n| # | Step | Owner | Status | Depends on |\n| --- | --- | --- | --- | --- |\n\n"

@@ -23,7 +23,7 @@ class FakeCluster:
 
     def __init__(self, keda: bool = True, secret: bool = True, reachable: bool = True, eso: bool = True):
         self.keda, self.secret, self.reachable, self.eso = keda, secret, reachable, eso
-        self.secret_keys = ["ANTHROPIC_API_KEY", "GH_TOKEN"]
+        self.secret_keys = ["ANTHROPIC_API_KEY", "GH_TOKEN", "VD_DATABASE"]
         self.calls: list[list[str]] = []
 
     def __call__(self, cmd):
@@ -57,7 +57,7 @@ def cluster(monkeypatch):
 
 GCP_SECRETS = {
     "provider": {"gcpsm": {"projectID": "my-project"}},
-    "keys": {"ANTHROPIC_API_KEY": "anthropic-api-key", "GH_TOKEN": "github-token"},
+    "keys": {"ANTHROPIC_API_KEY": "anthropic-api-key", "GH_TOKEN": "github-token", "VD_DATABASE": "vd-database"},
 }
 
 
@@ -110,12 +110,12 @@ def test_preflight_warns_about_a_missing_secret_in_the_namespace(cluster):
 
 def test_preflight_names_the_keys_a_secret_is_missing(cluster):
     assert helm.preflight(values(), Target()) == []
-    cluster.secret_keys = ["ANTHROPIC_API_KEY"]
+    cluster.secret_keys = ["ANTHROPIC_API_KEY", "VD_DATABASE"]
     [warning] = helm.preflight(values(), Target())
     assert "no GH_TOKEN" in warning and "push branches" in warning
     cluster.secret_keys = []
     [warning] = helm.preflight(values(), Target())
-    assert "no ANTHROPIC_API_KEY or GH_TOKEN" in warning
+    assert "no ANTHROPIC_API_KEY or GH_TOKEN or VD_DATABASE" in warning
 
 
 def test_preflight_needs_external_secrets_to_fill_the_secret_from_a_manager(cluster):
@@ -128,7 +128,7 @@ def test_preflight_needs_external_secrets_to_fill_the_secret_from_a_manager(clus
 
 
 def test_preflight_names_the_keys_a_secret_manager_does_not_fill(cluster):
-    only_claude = {**GCP_SECRETS, "keys": {"ANTHROPIC_API_KEY": "anthropic-api-key"}}
+    only_claude = {**GCP_SECRETS, "keys": {"ANTHROPIC_API_KEY": "anthropic-api-key", "VD_DATABASE": "vd-database"}}
     [warning] = helm.preflight(values(external=only_claude), Target())
     assert "secrets.external.keys" in warning and "no GH_TOKEN" in warning
 
@@ -198,17 +198,25 @@ def test_ship_stops_when_the_build_fails(department, cluster, monkeypatch):
     assert cluster.helm() == []
 
 
-def test_agents_wait_for_nats_when_told_to(monkeypatch):
-    """In a cluster the agents can start before NATS: with VD_NATS_WAIT they retry instead of crashing."""
+def test_agents_wait_for_nats_and_postgres_when_told_to(monkeypatch):
+    """In a cluster the agents can start before them: with VD_NATS_WAIT they retry instead of crashing."""
     import asyncio
 
     from vdept import cli
     from vdept.backends import nats as nats_backend
     from vdept.messages.naming import Names
+    from vdept.records import postgres
+    from vdept.records.memory import MemoryRecords
 
-    attempts = []
+    attempts, database = [], []
 
-    async def flaky(url, names):
+    async def slow_database(url, schema):
+        database.append(url)
+        if len(database) < 3:
+            raise postgres.RecordsUnavailable("Cannot reach Postgres")
+        return MemoryRecords()
+
+    async def flaky(url, names, records):
         attempts.append(url)
         if len(attempts) < 3:
             raise nats_backend.BackendUnavailable("Cannot reach NATS")
@@ -218,13 +226,14 @@ def test_agents_wait_for_nats_when_told_to(monkeypatch):
         return None
 
     monkeypatch.setattr(nats_backend, "nats_backend", flaky)
+    monkeypatch.setattr(postgres, "open_records", slow_database)
     monkeypatch.setattr(cli.asyncio, "sleep", no_sleep)
     monkeypatch.setenv("VD_NATS_WAIT", "60")
-    assert asyncio.run(cli._connect("nats://bus:4222", Names("demo"))) == "backend"
-    assert len(attempts) == 3
+    assert asyncio.run(cli._connect("nats://bus:4222", "postgresql://db", Names("demo"))) == "backend"
+    assert len(attempts) == 3 and len(database) == 3
 
     attempts.clear()
     monkeypatch.setenv("VD_NATS_WAIT", "0")
     with pytest.raises(cli.typer.Exit):
-        asyncio.run(cli._connect("nats://bus:4222", Names("demo")))
+        asyncio.run(cli._connect("nats://bus:4222", "postgresql://db", Names("demo")))
     assert len(attempts) == 1

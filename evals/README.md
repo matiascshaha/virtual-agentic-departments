@@ -7,7 +7,7 @@ and run on [Inspect AI](https://inspect.aisi.org.uk/).
 ## How a trial runs
 
 1. Inspect starts a fresh sandbox from `environment/compose.yaml`: the department's container
-   (the same base as the department's own image) and its own NATS bus.
+   (the same base as the department's own image) its own NATS bus and its own Postgres.
 2. The task's repo becomes a bare repo on a local git server in the sandbox, and the default
    department (`vd init`) points at it. No GitHub, no cluster.
 3. A solver works the task:

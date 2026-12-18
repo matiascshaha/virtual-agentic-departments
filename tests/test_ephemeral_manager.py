@@ -6,34 +6,29 @@ import asyncio
 import contextlib
 
 import pytest
-from conftest import make_runtime
+from conftest import make_backend, make_runtime
 from test_flow import TIMEOUT, collect_until_final, events, running
-from typer.testing import CliRunner
 
-from vdept.backends.memory import memory_backend
-from vdept.backends.nats import nats_backend
 from vdept.channels.terminal import is_final, outbox, send_answer, send_request
-from vdept.cli import app
 from vdept.deploy.chart import queues
 from vdept.messages.envelope import Envelope
-from vdept.messages.naming import JobKey, Names
-from vdept.runtime import jobs
+from vdept.messages.naming import Names
+from vdept.records.base import Agent, Task
+from vdept.runtime import sending
 from vdept.runtime.heartbeat import heartbeat
-from vdept.runtime.jobs import JobRecord, notify_about_waiting_mail, send_to_job
 from vdept.runtime.manager import ManagerRunner
+from vdept.runtime.sending import send_to_agent
 
 NAMES = Names("demo")
-JOB = "r1/main/manager"
-MAILBOX = NAMES.mailbox(JobKey.parse(JOB))
+MANAGERS = ["manager"]
+BOSS = "manager-1"
+MAILBOX = NAMES.mailbox(BOSS)
 NOTICES = NAMES.mail_notices("manager")
 
 
-@pytest.fixture(params=["memory", "nats"])
+@pytest.fixture(params=["memory", "real"])
 async def backend(request):
-    if request.param == "memory":
-        yield memory_backend(ack_wait=1.0)
-        return
-    b = await nats_backend(request.getfixturevalue("nats_url"), NAMES, ack_wait=1.0)
+    b = await make_backend(request, request.param, ack_wait=1.0)
     yield b
     await b.close()
 
@@ -109,10 +104,10 @@ async def test_manager_stopped_between_messages_wakes_for_each_one(department, b
         async for env in outbox(backend.bus, NAMES, request_id, from_start=True):
             if env.type == "human.question":
                 await scaler.at_zero.wait()
-                await send_answer(backend, NAMES, env.reply_to, "Yes")
+                await send_answer(backend, NAMES, MANAGERS, env.reply_to, "Yes")
                 return
 
-    request_id = await send_request(backend.bus, NAMES, "manager", "Build it")
+    request_id = await send_request(backend, NAMES, "manager", "Build it")
     scaling = asyncio.create_task(scaler.run())
     try:
         async with running(rt, ["worker"]), asyncio.timeout(TIMEOUT):
@@ -129,14 +124,20 @@ async def test_manager_stopped_between_messages_wakes_for_each_one(department, b
     assert scaler.copies >= 4, "a new copy for the request, the result, the failure and the answer"
 
 
-def message(job: str = JOB) -> Envelope:
-    key = JobKey.parse(job)
-    return Envelope(type="human.answer", request_id=key.request_id, from_="human", to=key.role, scope=key.scope, payload={"text": "yes"})
+def message() -> Envelope:
+    return Envelope(type="human.answer", request_id="r1", from_="human", to="manager", payload={"text": "yes"})
 
 
-async def add_job(backend, job: str = JOB, status: str = "open") -> None:
-    record = JobRecord(job=job, role="manager", reply_to=None, branch="r1/main", status=status)
-    await backend.jobs.put(job, record.to_bytes())
+async def add_manager(backend, agent_id: str = BOSS, request_id: str = "r1") -> None:
+    """A manager at work, whose own task was read before."""
+    manager = Agent(id=agent_id, request_id=request_id, role="manager", branch=f"{request_id}/main")
+    task = Task(manager.id, "Build it")
+    await backend.records.create_request("Build it", manager, task)
+    await backend.records.mark_sent(task.id)
+
+
+async def send(backend, agent_id: str = BOSS) -> None:
+    await send_to_agent(backend, NAMES, MANAGERS, agent_id, message())
 
 
 @pytest.fixture
@@ -162,42 +163,27 @@ async def wait_until(condition) -> None:
 
 
 async def test_mail_is_stored_before_its_notice(backend, published):
-    await add_job(backend)
-    await send_to_job(backend, NAMES, JOB, message())
+    await add_manager(backend)
+    await send(backend)
     assert published == [MAILBOX, NOTICES]
 
 
-@pytest.mark.parametrize("job", ["r1/main/worker", "r1/main/worker.api", "r1/closed/manager", "r1/unknown/manager"])
-async def test_only_an_open_manager_job_gets_a_notice(backend, published, job):
-    await add_job(backend, "r1/closed/manager", status="closed")
-    await send_to_job(backend, NAMES, job, message())
-    assert published == [NAMES.mailbox(JobKey.parse(job))]
-
-
-async def test_a_mistyped_address_reaches_the_same_job_with_a_notice(backend, published):
-    await add_job(backend, "r1/pay-ments/manager")
-    await send_to_job(backend, NAMES, "r1/pay ments/manager", message())
-    assert published == [NAMES.mailbox(JobKey.parse("r1/pay-ments/manager")), NOTICES]
-
-
-async def test_a_job_that_opens_while_its_mail_is_stored_gets_a_notice(backend, published, monkeypatch):
-    publish = backend.bus.publish
-
-    async def open_meanwhile(subject: str, data: bytes) -> None:
-        await publish(subject, data)
-        if subject == MAILBOX:
-            await add_job(backend)
-
-    monkeypatch.setattr(backend.bus, "publish", open_meanwhile)
-    await send_to_job(backend, NAMES, JOB, message())
-    assert published == [MAILBOX, NOTICES]
+async def test_only_a_manager_at_work_gets_a_notice(backend, published):
+    await add_manager(backend)
+    lock = await backend.records.take(BOSS, "a")
+    worker = Agent(id="worker-1", request_id="r1", role="worker", branch="r1/main", manager_id=BOSS)
+    await backend.records.start(lock, worker, Task(worker.id, "x"))
+    await backend.records.close(lock)
+    for agent_id in (BOSS, "worker-1", "nobody"):
+        await send(backend, agent_id)
+    assert published == [NAMES.mailbox(agent_id) for agent_id in (BOSS, "worker-1", "nobody")]
 
 
 @pytest.mark.parametrize("broken", ["lookup", "notice"])
 async def test_a_failed_notice_is_tried_again_without_storing_the_mail_twice(backend, published, monkeypatch, broken):
-    await add_job(backend)
-    monkeypatch.setattr(jobs, "NOTICE_RETRY_DELAYS", (0.01, 0.01))
-    target, name = (backend.jobs, "get") if broken == "lookup" else (backend.bus, "publish")
+    await add_manager(backend)
+    monkeypatch.setattr(sending, "NOTICE_RETRY_DELAYS", (0.01, 0.01))
+    target, name = (backend.records, "get_agent") if broken == "lookup" else (backend.bus, "publish")
     real, failures = getattr(target, name), []
 
     async def flaky(key: str, *args):
@@ -207,23 +193,23 @@ async def test_a_failed_notice_is_tried_again_without_storing_the_mail_twice(bac
         return await real(key, *args)
 
     monkeypatch.setattr(target, name, flaky)
-    await send_to_job(backend, NAMES, JOB, message())
+    await send(backend)
     assert len(failures) == 2 and published == [MAILBOX, NOTICES]
 
 
-async def test_a_notice_alone_makes_a_copy_take_the_job(department, backend):
-    await add_job(backend)
+async def test_a_notice_alone_makes_a_copy_take_the_manager(department, backend):
+    await add_manager(backend)
     handled = asyncio.Event()
 
     async def manager(request, call):
         handled.set()
         return "ok"
 
-    await send_to_job(backend, NAMES, JOB, message())
+    await send(backend)
     rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
     runner = ManagerRunner(rt, rt.agents["manager"])
     delivery = await backend.bus.pull(NOTICES, NAMES.mail_notices_consumer("manager"), 2)
-    await runner.take_mail(delivery, JobKey.parse(JOB))
+    await runner.take_mail(delivery, BOSS)
     await asyncio.wait_for(handled.wait(), TIMEOUT)
     [job] = runner.active.values()
     job.cancel()
@@ -231,20 +217,20 @@ async def test_a_notice_alone_makes_a_copy_take_the_job(department, backend):
     assert job.cancelled()
 
 
-async def test_two_notices_at_once_start_a_job_once(department, backend, monkeypatch):
-    await add_job(backend)
-    await send_to_job(backend, NAMES, JOB, message())
-    await send_to_job(backend, NAMES, JOB, message())
-    acquire = backend.leases.acquire
+async def test_two_notices_at_once_start_a_manager_once(department, backend, monkeypatch):
+    await add_manager(backend)
+    await send(backend)
+    await send(backend)
+    take = backend.records.take
 
-    async def slow_acquire(key: str, owner: str) -> bool:
+    async def slow_take(agent_id: str, machine: str):
         await asyncio.sleep(0.2)
-        return await acquire(key, owner)
+        return await take(agent_id, machine)
 
     async def manager(request, call):
         return "ok"
 
-    monkeypatch.setattr(backend.leases, "acquire", slow_acquire)
+    monkeypatch.setattr(backend.records, "take", slow_take)
     rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
     async with running(rt, ["manager"]):
         await wait_until(lambda: has_turn(rt))
@@ -264,28 +250,28 @@ async def test_a_stop_gets_through_while_a_heartbeat_ends(department):
     assert task.cancelled()
 
 
-async def test_waking_up_leaves_jobs_without_mail_alone(department, backend):
-    await add_job(backend)
-    await add_job(backend, "r2/idle/manager")
+async def test_waking_up_leaves_managers_without_mail_alone(department, backend):
+    await add_manager(backend)
+    await add_manager(backend, "manager-idle", "r2")
 
     async def manager(request, call):
         return "ok"
 
     rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
-    await send_to_job(backend, NAMES, JOB, message())
+    await send(backend)
     async with running(rt, ["manager"]):
         await wait_until(lambda: has_turn(rt))
         await asyncio.sleep(3 * rt.renew_every)
-    assert {e.job for e in await events(rt) if e.type == "started"} == {JOB}
+    assert {e.job for e in await events(rt) if e.type == "started"} == {BOSS}
 
 
 async def has_turn(rt) -> bool:
     return any(e.type == "turn" for e in await events(rt))
 
 
-async def test_a_job_that_cannot_start_is_reported_once_and_finishes_when_it_can(department, remotes, backend):
-    await add_job(backend)
-    await send_to_job(backend, NAMES, JOB, message())
+async def test_a_manager_that_cannot_start_is_reported_once_and_finishes_when_it_can(department, remotes, backend):
+    await add_manager(backend)
+    await send(backend)
     handled: list[str] = []
 
     async def manager(request, call):
@@ -296,7 +282,7 @@ async def test_a_job_that_cannot_start_is_reported_once_and_finishes_when_it_can
     (remotes / "backend.git").rename(remotes / "gone.git")
 
     async def failed_often() -> bool:
-        return (await rt.get_record(JOB)).failed_starts >= 7
+        return (await rt.records.get_agent(BOSS)).failed_starts >= 7
 
     async with running(rt, ["manager"]):
         await wait_until(failed_often)
@@ -305,56 +291,10 @@ async def test_a_job_that_cannot_start_is_reported_once_and_finishes_when_it_can
         (remotes / "gone.git").rename(remotes / "backend.git")
         await wait_until(lambda: has_turn(rt))
 
-    assert len(handled) == 1 and (await rt.get_record(JOB)).failed_starts == 0
+    assert len(handled) == 1 and (await rt.records.get_agent(BOSS)).failed_starts == 0
     assert [e.type for e in await events(rt) if e.type == "failed"] == ["failed"]
     stream = outbox(backend.bus, NAMES, "r1", from_start=True)
     blocked = await asyncio.wait_for(anext(stream), TIMEOUT)
     assert blocked.type == "task.blocked" and "cloning backend" in blocked.payload["summary"]
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(anext(stream), 0.5)
-
-
-async def test_mail_from_before_notices_wakes_a_manager_after_setup(department, backend):
-    await add_job(backend)
-    await add_job(backend, "r2/idle/manager")
-    await backend.bus.publish(MAILBOX, message().to_bytes())
-    handled = asyncio.Event()
-
-    async def manager(request, call):
-        handled.set()
-        return "ok"
-
-    scaler = Autoscaler(department, backend, manager)
-    await notify_about_waiting_mail(backend, NAMES)
-    scaling = asyncio.create_task(scaler.run())
-    try:
-        async with asyncio.timeout(TIMEOUT):
-            await handled.wait()
-            await scaler.at_zero.wait()
-    finally:
-        scaling.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await scaling
-    assert not await backend.bus.has_messages(MAILBOX)
-
-
-def test_setup_sends_the_missing_notices(department, nats_url):
-    async def on_nats(step):
-        backend = await nats_backend(nats_url, NAMES)
-        try:
-            return await step(backend)
-        finally:
-            await backend.close()
-
-    async def store_old_mail(backend) -> None:
-        await add_job(backend)
-        await backend.bus.publish(MAILBOX, message().to_bytes())
-
-    async def watched(backend) -> dict[str, int]:
-        return {queue.consumer: await waiting(backend, queue) for queue in queues(NAMES, "manager", True)}
-
-    asyncio.run(on_nats(store_old_mail))
-    result = CliRunner().invoke(app, ["setup", "-p", str(department), "--nats", nats_url])
-    assert result.exit_code == 0, result.output
-    on_queues_old_managers_do_not_read = {"requests-manager": 0, "role-manager": 0, "mail-manager": 1}
-    assert asyncio.run(on_nats(watched)) == on_queues_old_managers_do_not_read

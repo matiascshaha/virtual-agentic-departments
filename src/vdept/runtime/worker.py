@@ -1,9 +1,9 @@
 """The worker runner: pulls one task at a time from its role's queue and runs it (R20).
 
-Per task: take the job's lease, clone the repos fresh onto the team branch (R15), resume
-the job's session (R32), run the harness under a dollar cap and a timeout (R4, R35),
-push leftover work, then send the result where its route says (R21), by default back to
-the job that assigned it. Transient failures are retried with backoff; once retries run
+Per task: take the agent's lock, read the task from the records (R48), clone the repos fresh
+onto the team branch (R15), resume the agent's session (R32), run the harness under a dollar
+cap and a timeout (R4, R35), push leftover work, save the result, then send it where its
+route says (R21), by default back to the agent that assigned it. Transient failures are retried with backoff; once retries run
 out, the failure goes to the assigning manager with what was tried (R35).
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..backends.base import Delivery
@@ -18,9 +19,10 @@ from ..department.config import AgentSpec
 from ..department.routing import resolve_route
 from ..git import Git, GitError, clone, git_env, install_commit_checks, push_work
 from ..harness.base import HarnessRequest, HarnessResult
-from ..messages.envelope import Envelope, Event
-from ..messages.naming import JobKey, token
-from .heartbeat import heartbeat
+from ..messages.envelope import Envelope, new_id
+from ..messages.naming import session_id, token
+from ..records.base import Agent, Lock, LockLost, Task
+from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
 from .shared import Outcome, Runtime, Turn, log, system_prompt
 from .tools import worker_tools
@@ -46,6 +48,16 @@ async def checkout_repos(rt: Runtime, names: list[str], dest: Path, agent: str, 
     return repos
 
 
+@dataclass
+class Work:
+    """One task, the agent this machine is while it does it, and that agent's lock."""
+
+    me: Agent
+    lock: Lock
+    task: Task
+    manager: Agent
+
+
 class WorkerRunner:
     def __init__(self, rt: Runtime, agent: AgentSpec):
         self.rt, self.agent = rt, agent
@@ -68,58 +80,67 @@ class WorkerRunner:
                 log.exception("%s: unexpected error; continuing", self.role)
                 await asyncio.sleep(1)
 
-    def job_for(self, env: Envelope) -> JobKey:
-        label = env.payload.get("worker") or ""
-        agent = f"{self.role}.{token(label)}" if label else self.role
-        return JobKey(env.request_id, env.scope or "main", agent)
-
     async def handle(self, delivery: Delivery) -> None:
-        rt = self.rt
+        rt, records = self.rt, self.rt.records
         try:
             env = Envelope.from_bytes(delivery.data)
         except ValueError:
             log.error("%s: dropping a message that is not a valid envelope", self.role)
             await delivery.ack()
             return
-        job = self.job_for(env)
-        lease_key = str(job)
-        if not await rt.backend.leases.acquire(lease_key, rt.copy_id):
-            await delivery.nak(delay=5.0)  # another copy is working on this job; try later
+        me = await records.get_agent(env.agent_id or "")
+        if me is None or await records.get_task(env.task_id or "") is None:
+            log.error("%s: dropping a message about task %s, which is not in the records", self.role, env.task_id)
+            await delivery.ack()
             return
-        workspace = rt.workdir / "tasks" / f"{token(env.task_id or env.id)}-{rt.copy_id[-6:]}"
+        lock = await records.take(me.id, rt.copy_id)
+        if lock is None:
+            await delivery.nak(delay=5.0)  # another copy is this agent now; try later
+            return
+        work = Work(me, lock, await records.get_task(env.task_id), await records.get_agent(me.manager_id))
+        workspace = rt.workdir / "tasks" / f"{token(work.task.id)}-{rt.copy_id[-6:]}"
+        is_mine = True
         try:
-            await rt.event(
-                Event(type="started", agent=self.role, job=str(job), request_id=env.request_id, task_id=env.task_id, copy_id=rt.copy_id)
-            )
-            async with heartbeat(rt, delivery, lease_key):
-                result, outcome, push_note = await self.execute(env, job, workspace)
-            await self.settle(delivery, env, job, result, outcome, push_note)
-        except GitError as e:
-            await self.fail_or_retry(delivery, env, job, HarnessResult(text="", is_error=True, error=str(e)))
+            if work.task.is_finished:  # sent twice, or the copy that did it crashed before it told the manager
+                await self.tell(me, work.task)
+                await delivery.ack()
+                return
+            await records.begin(lock, work.task.id)
+            await rt.agent_event("started", me, work.task.id)
+            try:
+                async with while_locked(rt, lock, delivery):
+                    result, outcome, push_note = await self.execute(work, workspace)
+            except GitError as e:
+                result, outcome, push_note = HarnessResult(text="", is_error=True, error=str(e)), None, ""
+            await self.settle(delivery, work, result, outcome, push_note)
+        except LockLost as e:
+            is_mine = False
+            log.warning("%s: %s; its result is dropped", self.role, e)
+            await delivery.nak(delay=5.0)
         finally:
-            # The mailbox first: once the lease is free, another copy may already be reading it.
-            await rt.backend.bus.delete_consumer(rt.names.mailbox(job), rt.names.mailbox_consumer(job))
-            await rt.backend.leases.release(lease_key, rt.copy_id)
             shutil.rmtree(workspace, ignore_errors=True)
+            if is_mine:  # the mailbox first: once the lock is free, another copy may already be reading it
+                await rt.backend.bus.delete_consumer(rt.names.mailbox(me.id), rt.names.mailbox_consumer(me.id))
+                await records.release(lock)
 
-    async def execute(self, env: Envelope, job: JobKey, workspace: Path) -> tuple[HarnessResult, Outcome | None, str]:
-        rt, header = self.rt, self.agent.header
+    async def execute(self, work: Work, workspace: Path) -> tuple[HarnessResult, Outcome | None, str]:
+        rt, header, me, task = self.rt, self.agent.header, work.me, work.task
         workspace.mkdir(parents=True, exist_ok=True)
         library = [rt.project.shared_library] if rt.project.shared_library else []
-        wanted = list(dict.fromkeys(header.repos + list(env.payload.get("repos") or []) + library))
-        repos = await checkout_repos(rt, wanted, workspace / "repos", self.role, env.branch, env.payload.get("base_branch"))
+        wanted = list(dict.fromkeys(header.repos + list(task.details.get("repos") or []) + library))
+        repos = await checkout_repos(rt, wanted, workspace / "repos", self.role, me.branch, me.base_branch)
         context = None
         if rt.project.context_repo and rt.project.repo(rt.project.context_repo):
             context = await clone(rt.project.repo(rt.project.context_repo), workspace / "context", self.role)
-        turn = Turn(rt=rt, agent=self.agent, job=job, env=env, workspace=workspace, repos=repos, context=context)
-        resume = await rt.sessions.exists(job.session_id)
+        turn = Turn(rt=rt, agent=self.agent, me=me, lock=work.lock, workspace=workspace, repos=repos, context=context)
+        session = session_id(me.id)
         request = HarnessRequest(
             agent=self.agent,
             system_prompt=system_prompt(rt, self.agent),
-            prompt=self.prompt(env, job, repos),
+            prompt=self.prompt(work, repos),
             cwd=workspace,
-            session_id=job.session_id,
-            resume=resume,
+            session_id=session,
+            resume=await rt.sessions.exists(session),
             tools=worker_tools(turn),
             max_budget_usd=header.max_budget_usd,
             timeout_s=header.timeout_minutes * 60,
@@ -129,9 +150,9 @@ class WorkerRunner:
         )
         result = await rt.harness.run(request)
         push_note = ""
-        if env.branch and not result.is_error:
-            push_note = await self.push_leftovers(repos, env, job)
-        if context is not None and not result.is_error and await context.commit_all(f"{job.agent}: {env.task_id} context"):
+        if not result.is_error:
+            push_note = await self.push_leftovers(repos, work)
+        if context is not None and not result.is_error and await context.commit_all(f"{me.label}: {task.id} context"):
             pushed = await context.push(rt.project.repo(rt.project.context_repo).branch)
             if not pushed.ok:
                 push_note += f"\nCould not push the context repo: {pushed.output.strip()[-500:]}"
@@ -139,135 +160,75 @@ class WorkerRunner:
             await acknowledge_mail(turn)
         return result, turn.outcome, push_note.strip()
 
-    async def push_leftovers(self, repos: dict[str, Git], env: Envelope, job: JobKey) -> str:
-        notes = []
+    async def push_leftovers(self, repos: dict[str, Git], work: Work) -> str:
+        notes, me = [], work.me
         for name, git in repos.items():
-            base = env.payload.get("base_branch") or self.rt.project.repo(name).branch
-            note = await push_work(git, env.branch, base, f"{job.agent}: {env.task_id} (work left uncommitted at the end of the task)")
+            base = me.base_branch or self.rt.project.repo(name).branch
+            note = await push_work(git, me.branch, base, f"{me.label}: {work.task.id} (work left uncommitted at the end of the task)")
             if note:
                 notes.append(f"{name}: {note}")
         return "\n".join(notes)
 
-    def prompt(self, env: Envelope, job: JobKey, repos: dict[str, Git]) -> str:
-        p = env.payload
+    def prompt(self, work: Work, repos: dict[str, Git]) -> str:
+        me, task, manager = work.me, work.task, work.manager
         lines = []
-        if p.get("kind") == "message":
-            lines.append(f"Message from {env.from_} (job {env.reply_to}) about request {env.request_id}:\n\n{p.get('input', '')}")
+        if task.details.get("kind") == "question":
+            lines.append(f"Message from {manager.role} (agent {manager.id}) about request {me.request_id}:\n\n{task.instructions}")
             lines.append("Answer it with finish_task(status='done', summary=<your answer>).")
         else:
-            lines.append(f"Task {env.task_id} from {env.from_} for request {env.request_id}, scope {job.scope}:\n\n{p.get('input', '')}")
-        if p.get("criteria"):
-            lines.append("Success criteria:\n" + "\n".join(f"- {c}" for c in p["criteria"]))
-        if env.branch:
-            lines.append(f"Team branch: {env.branch}, checked out in each repo under repos/ ({', '.join(repos) or 'none'}).")
+            lines.append(f"Task {task.id} from {manager.role} for request {me.request_id}:\n\n{task.instructions}")
+        if task.details.get("criteria"):
+            lines.append("Success criteria:\n" + "\n".join(f"- {c}" for c in task.details["criteria"]))
+        lines.append(f"Team branch: {me.branch}, checked out in each repo under repos/ ({', '.join(repos) or 'none'}).")
         if self.rt.project.context_repo:
-            lines.append(f"Context (requirements, specs, plans) is in context/{token(env.request_id)}/.")
-        lines.append(f"Your job address: {job}. Your manager's job address: {env.reply_to}.")
+            lines.append(f"Context (requirements, specs, plans) is in context/{token(me.request_id)}/.")
+        lines.append(f"Your agent id: {me.id}. Your manager's agent id: {manager.id}.")
         return "\n\n".join(lines)
 
-    async def settle(
-        self, delivery: Delivery, env: Envelope, job: JobKey, result: HarnessResult, outcome: Outcome | None, push_note: str
-    ) -> None:
+    async def settle(self, delivery: Delivery, work: Work, result: HarnessResult, outcome: Outcome | None, push_note: str) -> None:
         if result.is_error:
-            await self.fail_or_retry(delivery, env, job, result)
+            await self.fail_or_retry(delivery, work, result)
             return
         outcome = outcome or Outcome("done", result.text or "(no summary)")
         summary = outcome.summary + (f"\n\nNote: {push_note}" if push_note else "")
-        await self.deliver(env, job, outcome.status, summary)
+        await self.deliver(work, outcome.status, summary)
         await delivery.ack()
-        await self.rt.event(
-            Event(
-                type=outcome.status,
-                agent=self.role,
-                job=str(job),
-                request_id=env.request_id,
-                task_id=env.task_id,
-                copy_id=self.rt.copy_id,
-                cost_usd=result.cost_usd,
-                summary=outcome.summary[:300],
-            )
-        )
+        await self.rt.agent_event(outcome.status, work.me, work.task.id, outcome.summary, result.cost_usd)
 
-    async def deliver(self, env: Envelope, job: JobKey, status: str, summary: str, extra: dict | None = None) -> None:
-        """Send the result where its route says; by default back to the job that assigned it."""
-        rt = self.rt
-        target = resolve_route(rt.registry.routes, self.role, status)
-        parent_role = JobKey.parse(env.reply_to).role if env.reply_to else None
-        payload = {"summary": summary, "job": str(job), **(extra or {})}
-        if target is None or target == parent_role or env.reply_to is None:
-            reply = Envelope(
-                type=f"task.{status}",
-                request_id=env.request_id,
-                task_id=env.task_id,
-                from_=self.role,
-                to=parent_role or "human",
-                scope=env.scope,
-                branch=env.branch,
-                depth=env.depth,
-                payload=payload,
-            )
-            if env.reply_to:
-                await rt.send_to_job(env.reply_to, reply)
-            else:
-                await rt.send(rt.names.humans_outbox, reply)
-            return
-        next_role_label = "" if rt.registry.is_manager(target) else job.label
-        next_job = JobKey(job.request_id, job.scope, f"{target}.{next_role_label}" if next_role_label else target)
-        note = Envelope(
-            type=f"task.{status}",
-            request_id=env.request_id,
-            task_id=env.task_id,
-            from_=self.role,
-            to=parent_role or "human",
-            scope=env.scope,
-            branch=env.branch,
-            payload={**payload, "routed_to": target, "routed_job": str(next_job)},
+    async def deliver(self, work: Work, status: str, summary: str, details: dict | None = None) -> None:
+        """Save the result, then send it where its route says; by default back to the agent that assigned the task."""
+        me, details, following = work.me, details or {}, None
+        target = resolve_route(self.rt.registry.routes, self.role, status)
+        if target is not None and target != work.manager.role:
+            agent = replace(me, id=new_id(target), role=target)
+            task = Task(agent.id, f"Result from {self.role} (task {work.task.id}, {status}):\n\n{summary}")
+            following = (agent, task)
+            details["routed"] = {"role": target, "agent_id": agent.id, "task_id": task.id}
+        await self.rt.records.report(
+            work.lock, work.task.id, status, summary, finished=True, agent_status=status, details=details, following=following
         )
-        await rt.send_to_job(env.reply_to, note)  # first, so the manager knows the next job before that job reports
-        forward = Envelope(
-            type="task.assigned",
-            request_id=env.request_id,
-            task_id=env.task_id,
-            from_=self.role,
-            to=target,
-            reply_to=env.reply_to,
-            scope=env.scope,
-            branch=env.branch,
-            depth=env.depth,
-            payload={
-                "input": f"Result from {self.role} (task {env.task_id}, {status}):\n\n{summary}",
-                "kind": "task",
-                "worker": next_role_label,
-                "base_branch": env.payload.get("base_branch"),
-            },
-        )
-        await rt.send(rt.names.tasks(target), forward)
+        await self.tell(me, await self.rt.records.get_task(work.task.id))
 
-    async def fail_or_retry(self, delivery: Delivery, env: Envelope, job: JobKey, result: HarnessResult) -> None:
-        rt, attempts = self.rt, delivery.num_delivered
+    async def tell(self, me: Agent, task: Task) -> None:
+        await self.rt.report_back(me, task)
+        if routed := task.details.get("routed"):
+            following = await self.rt.records.get_task(routed["task_id"])
+            if not following.is_sent:
+                await self.rt.send_task(following)
+
+    async def fail_or_retry(self, delivery: Delivery, work: Work, result: HarnessResult) -> None:
+        attempts = delivery.num_delivered
         error = result.error or "unknown error"
         final = any(word in error.lower() for word in FINAL_ERRORS)
         if not final and attempts <= self.agent.header.retries:
-            log.warning("%s: %s failed (attempt %d): %s; retrying", self.role, env.task_id, attempts, error)
-            await delivery.nak(delay=backoff(attempts, rt.retry_base))
+            log.warning("%s: %s failed (attempt %d): %s; retrying", self.role, work.task.id, attempts, error)
+            await delivery.nak(delay=backoff(attempts, self.rt.retry_base))
             return
         failure = {
             "tried": f"{attempts} attempt(s) by {self.role}",
             "failed": error,
             "next_step": "raise the budget or split the task" if final else "retry with more context, reassign, or re-split the task",
         }
-        summary = f"Task failed: {error}"
-        await self.deliver(env, job, "blocked", summary, extra={"failure": failure})
+        await self.deliver(work, "blocked", f"Task failed: {error}", {"failure": failure})
         await delivery.ack()
-        await rt.event(
-            Event(
-                type="failed",
-                agent=self.role,
-                job=str(job),
-                request_id=env.request_id,
-                task_id=env.task_id,
-                copy_id=rt.copy_id,
-                cost_usd=result.cost_usd,
-                summary=error[:300],
-            )
-        )
+        await self.rt.agent_event("failed", work.me, work.task.id, error, result.cost_usd)

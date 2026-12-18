@@ -5,7 +5,9 @@ import contextlib
 
 import pytest
 from review_helpers import (
+    MANAGER,
     Model,
+    add_manager,
     ask_for_review,
     head_of,
     look,
@@ -20,7 +22,6 @@ from vdept.review.change_review.risk import Tier
 from vdept.review.reviewed_repos import reviewed_repos
 from vdept.review.storage import Requester, load_requester, save_requester
 from vdept.runtime import reviewer as reviewer_module
-from vdept.runtime.jobs import JobRecord
 
 
 async def test_the_manager_hears_once_when_every_try_failed(department, remotes, on_github, monkeypatch):
@@ -31,7 +32,8 @@ async def test_the_manager_hears_once_when_every_try_failed(department, remotes,
     model.error = "the model API is down"
     runner, rt = reviewer(department, model)
     sent = messages_to_jobs(rt, monkeypatch)
-    await save_requester(rt.backend.blobs, "acme/backend", number, Requester(job="r/main/manager", commit=await head_of(number)))
+    await add_manager(rt)
+    await save_requester(rt.backend.blobs, "acme/backend", number, Requester(job=MANAGER, commit=await head_of(number)))
     for _ in range(7):
         await look(runner)
     assert on_github.status("vd/review")[0] == "error" and on_github.status("vd/approval") == ("", "")
@@ -43,10 +45,11 @@ async def test_old_findings_never_answer_a_new_request(department, remotes, on_g
     number = on_github.open("backend", "typo")["number"]
     runner, rt = reviewer(department, Model())
     sent = messages_to_jobs(rt, monkeypatch)
+    await add_manager(rt)
     await look(runner)
     seen_before_the_push = await github.read_pull("acme/backend", number)
     push(remotes, "typo", {"hello.txt": "hello\n"})
-    await save_requester(rt.backend.blobs, "acme/backend", number, Requester(job="r/main/manager", commit=await head_of(number)))
+    await save_requester(rt.backend.blobs, "acme/backend", number, Requester(job=MANAGER, commit=await head_of(number)))
     ((repo, _),) = reviewed_repos(rt.project)
     await runner.look_at(repo, seen_before_the_push)
     assert sent == []
@@ -58,12 +61,13 @@ async def test_news_is_sent_again_when_sending_failed(department, remotes, on_gi
     push(remotes, "change", {"a.txt": "a\n"})
     number = on_github.open("backend", "change")["number"]
     runner, rt = reviewer(department, Model())
-    await save_requester(rt.backend.blobs, "acme/backend", number, Requester(job="r/main/manager", commit=await head_of(number)))
+    await add_manager(rt)
+    await save_requester(rt.backend.blobs, "acme/backend", number, Requester(job=MANAGER, commit=await head_of(number)))
 
     async def broken(job, env):
         raise ConnectionError
 
-    monkeypatch.setattr(rt, "send_to_job", broken)
+    monkeypatch.setattr(rt, "send_to_agent", broken)
     with pytest.raises(ConnectionError):
         await look(runner)
     assert (await load_requester(rt.backend.blobs, "acme/backend", number)).told is None
@@ -74,14 +78,14 @@ async def test_pushes_are_reviewed_only_when_the_manager_asks(department, remote
     number = on_github.open("backend", "typo")["number"]
     model = Model()
     runner, rt = reviewer(department, model)
-    await rt.put_record(JobRecord(job="r/main/manager", role="manager", reply_to=None, branch="typo"))
-    await save_requester(rt.backend.blobs, "acme/backend", number, Requester(job="r/main/manager", commit=await head_of(number)))
+    await add_manager(rt)
+    await save_requester(rt.backend.blobs, "acme/backend", number, Requester(job=MANAGER, commit=await head_of(number)))
     await look(runner)
     asked = len(model.asked)
     push(remotes, "typo", {"hello.txt": "half a fix\n"})
     await look(runner)
     assert len(model.asked) == asked and on_github.status("vd/review")[0] == "pending"
-    await save_requester(rt.backend.blobs, "acme/backend", number, Requester(job="r/main/manager", commit=await head_of(number)))
+    await save_requester(rt.backend.blobs, "acme/backend", number, Requester(job=MANAGER, commit=await head_of(number)))
     await look(runner)
     assert len(model.asked) > asked
 
@@ -163,7 +167,7 @@ async def test_a_request_during_an_answer_is_not_lost(department, remotes, on_gi
             asking.append(asyncio.create_task(runner._take_one_message()))
             await asyncio.sleep(0.05)
 
-    monkeypatch.setattr(rt, "send_to_job", send)
+    monkeypatch.setattr(rt, "send_to_agent", send)
     await ask_for_review(rt, number)
     for _ in range(3):
         await look(runner)

@@ -9,10 +9,10 @@ from test_flow import TIMEOUT
 from vdept import github
 from vdept.harness.base import Question
 from vdept.messages.envelope import Envelope
+from vdept.records.base import Agent, Task
 from vdept.review.change_review.findings import Finding, Kind, Severity
 from vdept.review.change_review.risk import Tier
 from vdept.review.reviewed_repos import reviewed_repos
-from vdept.runtime.jobs import JobRecord
 from vdept.runtime.review_requests import take_request
 from vdept.runtime.reviewer import ReviewerRunner
 
@@ -112,15 +112,23 @@ def messages_to_jobs(rt, monkeypatch) -> list[Envelope]:
     async def send(job: str, env: Envelope) -> None:
         sent.append(env)
 
-    monkeypatch.setattr(rt, "send_to_job", send)
+    monkeypatch.setattr(rt, "send_to_agent", send)
     return sent
 
 
 PLAN = "# Plan\n\n## Success criteria\n\n- [ ] run backend: test -f hello.txt\n- [x] review: the diff, by a worker\n"
 
 
+MANAGER = "manager-1"
+
+
+async def add_manager(rt) -> None:
+    if await rt.records.get_agent(MANAGER) is None:
+        await rt.records.create_request("x", Agent(id=MANAGER, request_id="r", role="manager", branch="typo"), Task(MANAGER, "x"))
+
+
 async def ask_for_review(rt, number: int, take=take_request) -> None:
     payload = {"kind": "pull_request", "github_repo": "acme/backend", "number": number, "commit": await head_of(number)}
-    given = dict(type="task.assigned", request_id="r", from_="manager", to="reviewer", reply_to="r/main/manager", scope="main")
-    await rt.put_record(JobRecord(job="r/main/manager", role="manager", reply_to=None, branch="typo"))
+    given = dict(type="task.assigned", request_id="r", from_="manager", to="reviewer", reply_to=MANAGER)
+    await add_manager(rt)
     await take(rt, "reviewer", Envelope(**given, payload=payload))

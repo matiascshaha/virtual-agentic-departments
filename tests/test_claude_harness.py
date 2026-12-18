@@ -11,7 +11,7 @@ from conftest import make_runtime, read_remote_file
 from vdept.channels.terminal import is_final, outbox, send_request
 from vdept.harness.base import ToolError, ToolSpec, schema
 from vdept.harness.claude import ClaudeHarness, _sdk_tool
-from vdept.messages.naming import JobKey
+from vdept.messages.naming import session_id
 from vdept.runtime.department import start
 
 
@@ -55,7 +55,7 @@ async def test_live_worker_task(department, remotes):
     stop = asyncio.Event()
     tasks = start(rt, stop, ["manager", "worker"])
     try:
-        req = await send_request(rt.backend.bus, rt.names, "manager", "hello file")
+        req = await send_request(rt.backend, rt.names, "manager", "hello file")
         async with asyncio.timeout(600):
             async for env in outbox(rt.backend.bus, rt.names, req, from_start=True):
                 if is_final(env) or env.type == "task.blocked":
@@ -65,4 +65,4 @@ async def test_live_worker_task(department, remotes):
         await asyncio.gather(*tasks, return_exceptions=True)
     assert "worker reports done" in env.payload["summary"], env.payload["summary"]
     assert (read_remote_file(remotes / "backend.git", f"{req}/main", "hello.txt") or "").strip() == "hello"
-    assert await rt.sessions.exists(JobKey(req, "main", "worker").session_id)  # the session was stored for resume
+    assert await rt.sessions.exists(session_id((await rt.records.team(env.reply_to))[0].agent.id))  # the session was stored for resume

@@ -18,12 +18,15 @@ import typer
 from .channels import terminal
 from .department.config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, load_project
 from .messages.naming import Names
+from .records.local import PORT as DATABASE_PORT
+from .records.local import NoPostgres, local_url, start_postgres, stop_postgres, wait_until_ready
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Virtual Department: run a department of agents.")
 
 DEFAULT_NATS = os.environ.get("VD_NATS", "nats://localhost:4222")
 PathArg = typer.Option(Path("."), "--path", "-p", help="Department folder (holds project.yaml).")
 NatsOpt = typer.Option(DEFAULT_NATS, "--nats", help="NATS server URL (or set VD_NATS).")
+DatabaseOpt = typer.Option(local_url(), "--database", envvar="VD_DATABASE", show_envvar=False, help="Postgres URL (or set VD_DATABASE).")
 
 
 def _fail(message: str) -> None:
@@ -264,11 +267,10 @@ def ship(
 
 
 @app.command()
-def setup(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
-    """Create every stream, bucket and role queue on the bus (the one-time setup step, R16). Idempotent."""
+def setup(path: Path = PathArg, nats_url: str = NatsOpt, database: str = DatabaseOpt) -> None:
+    """Create the database's tables, and every stream, bucket and role queue on the bus (the one-time setup step, R16). Idempotent."""
     from .department.validate import validate
     from .deploy.chart import queues
-    from .runtime.jobs import notify_about_waiting_mail
 
     dept, issues = validate(path.resolve())
     if dept is None:
@@ -276,15 +278,14 @@ def setup(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
 
     async def main() -> None:
         names = Names(dept.project.project)
-        backend = await _connect(nats_url, names)  # connecting creates the streams and buckets
-        await notify_about_waiting_mail(backend, names)  # first: KEDA stops no copy while a queue it watches is missing
+        backend = await _connect(nats_url, database, names)  # connecting creates the tables, streams and buckets
         count = 0
         for name, spec in dept.agents.items():
             for q in queues(names, name, spec.is_manager):
                 await backend.bus.ensure_consumer(q.subject, q.consumer)
                 count += 1
         await backend.close()
-        typer.secho(f"OK: streams, buckets and {count} role queues ready on {nats_url}.", fg="green")
+        typer.secho(f"OK: tables, streams, buckets and {count} role queues ready on {nats_url}.", fg="green")
 
     asyncio.run(main())
 
@@ -293,17 +294,18 @@ def setup(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
 def run(
     path: Path = PathArg,
     nats_url: str = NatsOpt,
+    database: str = DatabaseOpt,
     role: list[str] = typer.Option(None, "--role", "-r", help="Run only these roles (repeatable). Default: all."),
     copies: int = typer.Option(1, help="Copies of each role in this process."),
-    workdir: Path = typer.Option(None, help="Where task workspaces go. Default: a temp folder."),
+    workdir: Path = typer.Option(None, resolve_path=True, help="Where task workspaces go. Default: a temp folder."),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
-    """Run the department's agents against a NATS server, until Ctrl-C."""
+    """Run the department's agents against a NATS server and a Postgres database, until Ctrl-C."""
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    asyncio.run(_run(path.resolve(), nats_url, role or None, copies, workdir))
+    asyncio.run(_run(path.resolve(), nats_url, database, role or None, copies, workdir))
 
 
-async def _run(root: Path, nats_url: str, roles: list[str] | None, copies: int, workdir: Path | None) -> None:
+async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None, copies: int, workdir: Path | None) -> None:
     from .backends.sessions import BlobSessionStore
     from .deploy.images import SKILLS_DIR
     from .harness.claude import ClaudeHarness
@@ -313,7 +315,7 @@ async def _run(root: Path, nats_url: str, roles: list[str] | None, copies: int, 
         project = load_project(root)
     except ConfigError as e:
         _fail(str(e))
-    backend = await _connect(nats_url, Names(project.project))
+    backend = await _connect(nats_url, database, Names(project.project))
     work = workdir or Path(tempfile.mkdtemp(prefix="vdept-"))
     try:
         rt = load_runtime(root, backend, ClaudeHarness(BlobSessionStore(backend.blobs)), work)
@@ -341,7 +343,7 @@ async def _run(root: Path, nats_url: str, roles: list[str] | None, copies: int, 
     tasks = start(rt, stop, roles, copies)
     typer.echo(f"Running {', '.join(roles or rt.agents)} ({copies} copy each) on {nats_url}. Workspaces in {work}. Ctrl-C to stop.")
     await stop.wait()
-    typer.echo("Stopping: open scopes stay in the job registry and resume on the next run.")
+    typer.echo("Stopping: open work stays in the records and resumes on the next run.")
     for t in tasks:
         t.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
@@ -349,9 +351,9 @@ async def _run(root: Path, nats_url: str, roles: list[str] | None, copies: int, 
 
 
 def _nats_wait() -> float:
-    """How long to wait for NATS to come up: VD_NATS_WAIT seconds. 0 (the default) fails at once.
+    """How long to wait for NATS and Postgres to come up: VD_NATS_WAIT seconds. 0 (the default) fails at once.
 
-    In a cluster the agents can start before NATS is ready; the chart sets this so they
+    In a cluster the agents can start before they are ready; the chart sets this so they
     wait instead of crashing and restarting.
     """
     try:
@@ -360,30 +362,34 @@ def _nats_wait() -> float:
         _fail(f"VD_NATS_WAIT must be a number of seconds, not {os.environ['VD_NATS_WAIT']!r}.")
 
 
-async def _connect(nats_url: str, names: Names):
+async def _connect(nats_url: str, database: str, names: Names):
     from .backends.nats import BackendUnavailable, nats_backend
+    from .records.postgres import RecordsUnavailable, open_records
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _nats_wait()
-    delay = 1.0
+    delay, records = 1.0, None
     while True:
         try:
-            return await nats_backend(nats_url, names)
-        except BackendUnavailable as e:
+            records = records or await open_records(database, names.schema)
+            return await nats_backend(nats_url, names, records)
+        except (BackendUnavailable, RecordsUnavailable) as e:
             if loop.time() + delay > deadline:
+                if records:
+                    await records.aclose()
                 _fail(str(e))
-            typer.echo(f"Waiting for NATS at {nats_url} ...", err=True)
+            typer.echo(f"Waiting for {f'NATS at {nats_url}' if records else 'Postgres'} ...", err=True)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 10.0)
 
 
-async def _bus(root: Path, nats_url: str):
+async def _bus(root: Path, nats_url: str, database: str):
     try:
         project = load_project(root)
     except ConfigError as e:
         _fail(str(e))
     names = Names(project.project)
-    return project, names, await _connect(nats_url, names)
+    return project, names, await _connect(nats_url, database, names)
 
 
 @app.command()
@@ -391,25 +397,27 @@ def ask(
     text: str = typer.Argument(..., help="What you want built or done."),
     path: Path = PathArg,
     nats_url: str = NatsOpt,
+    database: str = DatabaseOpt,
     target: str = typer.Option(None, help="The manager to send it to. Default: the first channel's target."),
     wait: bool = typer.Option(True, help="Stay and print updates until the request is done."),
 ) -> None:
     """Send a request to the department, as a channel message (the terminal channel)."""
 
     async def main() -> None:
-        project, names, backend = await _bus(path.resolve(), nats_url)
+        project, names, backend = await _bus(path.resolve(), nats_url, database)
         manager = target or (project.channels[0].target if project.channels else "manager")
         stream = terminal.outbox(backend.bus, names)
-        request_id = await terminal.send_request(backend.bus, names, manager, text)
+        request_id = await terminal.send_request(backend, names, manager, text)
         typer.echo(f"Sent {request_id} to {manager}.")
         if wait:
             with contextlib.suppress(KeyboardInterrupt, asyncio.CancelledError):
-                async for env in stream:
-                    if env.request_id != request_id:
-                        continue
-                    typer.echo("\n" + terminal.render(env))
-                    if terminal.is_final(env):
-                        break
+                async with contextlib.aclosing(stream):  # before the connection it reads from closes
+                    async for env in stream:
+                        if env.request_id != request_id:
+                            continue
+                        typer.echo("\n" + terminal.render(env))
+                        if terminal.is_final(env):
+                            break
         await backend.close()
 
     asyncio.run(main())
@@ -417,29 +425,40 @@ def ask(
 
 @app.command()
 def reply(
-    job: str = typer.Argument(..., help="The job address shown with the question."),
+    agent: str = typer.Argument(..., help="The agent id shown with the question."),
     text: str = typer.Argument(...),
     path: Path = PathArg,
     nats_url: str = NatsOpt,
+    database: str = DatabaseOpt,
 ) -> None:
     """Answer a question an agent asked you."""
+    from .department.validate import validate
+
+    dept, issues = validate(path.resolve())
+    if dept is None:
+        _fail(f"Validation failed ({len(issues)} error(s)). Run `vd validate`.")
+    managers = [name for name, spec in dept.agents.items() if spec.is_manager]
 
     async def main() -> None:
-        _, names, backend = await _bus(path.resolve(), nats_url)
-        await terminal.send_answer(backend, names, job, text)
-        typer.echo(f"Answer sent to {job}.")
-        await backend.close()
+        _, names, backend = await _bus(path.resolve(), nats_url, database)
+        try:
+            await terminal.send_answer(backend, names, managers, agent, text)
+        except terminal.NoSuchAgent as e:
+            _fail(str(e))
+        finally:
+            await backend.close()
+        typer.echo(f"Answer sent to {agent}.")
 
     asyncio.run(main())
 
 
 @app.command()
-def status(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
+def status(path: Path = PathArg, nats_url: str = NatsOpt, database: str = DatabaseOpt) -> None:
     """Show what is running: started, done, blocked, failed and cost (R36)."""
     from .channels.status import render, snapshot
 
     async def main() -> None:
-        _, names, backend = await _bus(path.resolve(), nats_url)
+        _, names, backend = await _bus(path.resolve(), nats_url, database)
         typer.echo(render(await snapshot(backend.bus, names)))
         await backend.close()
 
@@ -501,15 +520,31 @@ def review_report(
 
 
 @app.command("dev-server")
-def dev_server(port: int = typer.Option(4222), store: Path = typer.Option(Path(".vdept/nats"), help="JetStream storage folder.")) -> None:
-    """Start a local NATS server with JetStream, for local runs without Docker."""
+def dev_server(
+    port: int = typer.Option(4222, help="NATS port."),
+    database_port: int = typer.Option(DATABASE_PORT, help="Postgres port."),
+    store: Path = typer.Option(Path(".vdept/nats"), help="JetStream storage folder. Postgres gets the folder `postgres` next to it."),
+) -> None:
+    """Start NATS and Postgres on this machine, for local runs. Postgres comes from this machine or, if it has none, from Docker."""
     binary = shutil.which("nats-server")
     if binary is None:
         _fail("nats-server is not installed. Install it with `pip install nats-server-bin`, or run NATS in Docker.")
     store.mkdir(parents=True, exist_ok=True)
-    typer.echo(f"NATS with JetStream on nats://localhost:{port} (storage: {store}). Ctrl-C to stop.")
-    with contextlib.suppress(KeyboardInterrupt):
+    records = store.parent / "postgres"
+    try:
+        postgres = start_postgres(records, database_port)
+    except (NoPostgres, subprocess.CalledProcessError) as e:
+        _fail(str(e))
+    try:
+        if not asyncio.run(wait_until_ready(postgres, database_port)):
+            _fail(f"Postgres did not start. Its log is {records.with_suffix('.log')}.")
+        typer.echo(f"Postgres on {local_url(database_port)} (log: {records.with_suffix('.log')}).")
+        typer.echo(f"NATS with JetStream on nats://localhost:{port} (storage: {store}). Ctrl-C to stop both.")
         subprocess.run([binary, "-js", "-p", str(port), "-sd", str(store)], check=False)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_postgres(postgres)
 
 
 if __name__ == "__main__":

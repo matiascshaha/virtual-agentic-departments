@@ -9,22 +9,35 @@ in the department (R40) open_pull_request and close_finding.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 from ..department.routing import HUMAN, can_message
 from ..git import run
 from ..harness.base import ToolError, ToolSpec, schema
 from ..messages.envelope import Envelope, new_id
-from ..messages.naming import JobKey, token
+from ..messages.naming import token
+from ..records.base import Agent, LockLost, Task, TooManyOpen
 from .criteria import check_criteria
 from .mail import next_message
-from .plan import branch_name, plan_file
+from .plan import plan_file
 from .pull_request_tools import close_finding, merge_reviewed, open_pull_request
-from .shared import Outcome, Turn
+from .shared import Outcome, Turn, log
 
 
-def _unique(name: str) -> str:
-    """The agent names the work so people can read it; the code makes the name unique (R46)."""
-    return new_id(token(name[:40]).lower())
+async def _start(turn: Turn, agent: Agent, task: Task, limit: int | None = None) -> None:
+    """Save the task, then send it. If sending fails, the task goes out later."""
+    try:
+        await turn.rt.records.start(turn.lock, agent, task, limit)
+    except TooManyOpen as e:
+        raise ToolError(
+            f"{limit} of your agents have not reported back yet (limits.max_reports); wait for one, or add to one of them"
+        ) from e
+    except LockLost as e:
+        raise ToolError("another copy has taken over your work, so nothing was started. End your turn now.") from e
+    try:
+        await turn.rt.send_task(task)
+    except Exception:
+        log.exception("could not send %s; trying again later", task.id)
 
 
 # --- every agent -------------------------------------------------------------------------
@@ -68,72 +81,49 @@ async def _wait_for_reply(turn: Turn, minutes: float) -> str:
     return f"No reply within {minutes:g} minutes. Carry on, or finish as blocked."
 
 
-async def _is_job(turn: Turn, job: JobKey) -> bool:
-    """Whether a manager started this job or a copy works on it, so a mistyped address is an error, not mail nobody reads."""
-    rt, address = turn.rt, str(job)
-    if turn.record and address in turn.record.reports:
-        return True
-    if await rt.backend.leases.holder(address) is not None:
-        return True
-    for manager in rt.registry.managers():
-        record = await rt.get_record(str(JobKey(job.request_id, job.scope, manager)))
-        if record and address in record.reports:
-            return True
-    return False
-
-
 def _send_message(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
-        rt, to, text = turn.rt, args["to"].strip(), args["text"]
+        rt, me, to, text = turn.rt, turn.me, args["to"].strip(), args["text"]
         wait = float(args.get("wait_minutes") or 0)
         if turn.agent.is_manager:
             wait = 0  # a manager's replies arrive as new messages
         if to == HUMAN:
             return await _ask_human(turn, text, expects_reply=wait > 0, wait=wait)
-        env_common = dict(
-            request_id=turn.env.request_id,
-            task_id=new_id("msg"),
-            from_=turn.agent.name,
-            reply_to=turn.address,
-            scope=turn.job.scope,
-            branch=turn.env.branch,
-            depth=turn.env.depth,
-        )
-        if "/" in to:  # a job address: request/scope/agent
-            try:
-                target = JobKey.parse(to)
-            except ValueError as e:
-                raise ToolError(f"{to!r} is not a job address (request/scope/agent)") from e
-            if not can_message(rt.registry, turn.agent.name, target.role):
-                raise ToolError(f"you may not message {target.role} (relationships in project.yaml)")
-            job = await rt.get_record("/".join(token(part) for part in to.split("/", 2)))
-            if job and job.status == "closed":
-                raise ToolError(f"{to} is already finished and reads no more messages")
-            if not job and not await _is_job(turn, target):
-                raise ToolError(f"there is no job {to!r}; copy the address exactly as you were given it")
-            await rt.send_to_job(
-                to, Envelope(type="task.assigned", to=target.role, payload={"input": text, "kind": "message"}, **env_common)
-            )
+        target = None if to in rt.registry.agents else await rt.records.get_agent(to)
+        role = target.role if target else to
+        if role not in rt.registry.agents:
+            raise ToolError(f"there is no agent {to!r}; copy the id exactly as you were given it, or name a role")
+        if not can_message(rt.registry, turn.agent.name, role):
+            raise ToolError(f"you may not message {role} (relationships in project.yaml)")
+        sent = f"Sent to {to}. The reply comes back to you."
+        if target is None:
+            if rt.registry.is_manager(role):
+                raise ToolError("a manager is reached by its agent id, not by its role; use the id you were given")
+            if rt.reviewer and role == rt.reviewer.name:
+                raise ToolError("the reviewer only reviews pull requests")
+            agent = replace(me, id=new_id(role), role=role, manager_id=me.id, name="question")
+            await _start(turn, agent, Task(agent.id, text, {"kind": "question"}))  # a new agent, so it never waits for another task
         else:
-            if to not in rt.registry.agents:
-                raise ToolError(f"no agent named {to!r}")
-            if not can_message(rt.registry, turn.agent.name, to):
-                raise ToolError(f"you may not message {to} (relationships in project.yaml)")
-            if rt.registry.is_manager(to):
-                raise ToolError("managers are addressed by job (request/scope/agent); use the job address you were given")
-            payload = {"input": text, "kind": "message", "worker": _unique("question")}  # a new job, so it never waits for another
-            env = Envelope(type="task.assigned", to=to, payload=payload, **env_common)
-            await rt.send(rt.names.tasks(to), env)
-        if wait > 0:
-            return await _wait_for_reply(turn, wait)
-        sent = f"Sent to {to}. The reply comes back to {turn.address}."
-        if "/" in to and not rt.registry.is_manager(target.role) and await rt.backend.leases.holder(str(target)) is None:
-            sent += " No copy is working on that job now: the message waits for the job's next task."
-        return sent
+            if rt.registry.is_manager(role) and target.status == "done":
+                raise ToolError(f"{to} is already finished and reads no more messages")
+            payload = {"input": text, "kind": "message"}
+            env = Envelope(
+                type="task.assigned",
+                request_id=me.request_id,
+                task_id=new_id("msg"),
+                from_=turn.agent.name,
+                to=role,
+                reply_to=me.id,
+                payload=payload,
+            )
+            await rt.send_to_agent(target.id, env)
+            if not rt.registry.is_manager(role) and target.machine is None:
+                sent += " It is not working now: the message waits for its next task."
+        return await _wait_for_reply(turn, wait) if wait > 0 else sent
 
     return ToolSpec(
         "send_message",
-        "Send a message to another agent (by name), to a specific job (request/scope/agent), or to 'human'. "
+        "Send a message to an agent at work (by its agent id), to a role (a new agent answers), or to 'human'. "
         "Workers may wait up to wait_minutes for the reply.",
         schema(
             {
@@ -153,11 +143,10 @@ async def _ask_human(turn: Turn, text: str, expects_reply: bool, wait: float = 0
         raise ToolError("you may not message people (relationships in project.yaml)")
     env = Envelope(
         type="human.question",
-        request_id=turn.env.request_id,
+        request_id=turn.me.request_id,
         from_=turn.agent.name,
         to=HUMAN,
-        reply_to=turn.address,
-        scope=turn.job.scope,
+        reply_to=turn.me.id,
         payload={"text": text, "expects_reply": expects_reply},
     )
     await rt.send(rt.names.humans_outbox, env)
@@ -204,30 +193,25 @@ def _finish_task(turn: Turn) -> ToolSpec:
 # --- managers ----------------------------------------------------------------------------
 
 
-async def _start_task(turn: Turn, job: JobKey, env: Envelope) -> None:
-    """Send the task, then record it: a crash in between may start it twice, but never leaves a job that nobody works on."""
-    rt, record = turn.rt, turn.record
-    assert record is not None and env.task_id is not None
-    limit = rt.registry.limits.max_reports
-    if str(job) not in record.open_jobs and len(record.open_jobs) >= limit:
-        raise ToolError(f"{limit} of your jobs have not reported back yet (limits.max_reports); wait for one, or add to one of them")
-    await rt.send(rt.names.tasks(env.to), env)
-    record.add_task(env.task_id, str(job))
-    await rt.put_record(record)
-
-
-def _job_to_continue(turn: Turn, role: str, address: str) -> JobKey:
-    started = [job for job in turn.record.reports if JobKey.parse(job).role == role] if turn.record else []
-    if address not in started:
+async def _agent_to_continue(turn: Turn, role: str, agent_id: str) -> Agent:
+    started = {member.agent.id: member.agent for member in await turn.rt.records.team(turn.me.id) if member.agent.role == role}
+    if agent_id not in started:
         raise ToolError(
-            f"{address!r} is not a {role} job you started; yours: {', '.join(started) or 'none'}. Leave job out to start a new one"
+            f"{agent_id!r} is not a {role} you started; yours: {', '.join(started) or 'none'}. Leave agent out to start a new one"
         )
-    return JobKey.parse(address)
+    return started[agent_id]
+
+
+async def _levels_above(turn: Turn) -> int:
+    levels, manager_id = 0, turn.me.manager_id
+    while manager_id:
+        levels, manager_id = levels + 1, (await turn.rt.records.get_agent(manager_id)).manager_id
+    return levels
 
 
 def _assign_task(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
-        rt, record = turn.rt, turn.record
+        rt, me = turn.rt, turn.me
         role = args["role"]
         if role not in rt.registry.agents:
             raise ToolError(f"no agent named {role!r}; deployed agents: {', '.join(rt.registry.agents)}")
@@ -241,48 +225,30 @@ def _assign_task(turn: Turn) -> ToolSpec:
         unknown = [r for r in repos if rt.project.repo(r) is None]
         if unknown:
             raise ToolError(f"unknown repos {unknown}; project repos: {', '.join(r.name for r in rt.project.repos)}")
-        if args.get("job"):
-            job = _job_to_continue(turn, role, args["job"].strip())
+        if args.get("agent"):
+            agent = await _agent_to_continue(turn, role, args["agent"].strip())
         else:
-            job = JobKey(turn.job.request_id, turn.job.scope, f"{role}.{_unique(args.get('name') or 'task')}")
-        task_id = new_id("task")
-        env = Envelope(
-            type="task.assigned",
-            request_id=turn.job.request_id,
-            task_id=task_id,
-            from_=turn.agent.name,
-            to=role,
-            reply_to=turn.address,
-            scope=turn.job.scope,
-            branch=record.branch,
-            depth=record.depth,
-            payload={
-                "input": args["task"],
-                "kind": "task",
-                "worker": job.label,
-                "criteria": args.get("criteria") or [],
-                "repos": repos,
-                "base_branch": record.base_branch,
-            },
-        )
-        await _start_task(turn, job, env)
+            name = (args.get("name") or "")[:40]
+            agent = replace(me, id=new_id(role), role=role, manager_id=me.id, name=name)
+        task = Task(agent.id, args["task"], {"criteria": args.get("criteria") or [], "repos": repos})
+        await _start(turn, agent, task, rt.registry.limits.max_reports)
         return (
-            f"Assigned {task_id} on branch {record.branch}. The result comes back as a new message. Its job address is {job}: use it "
-            "with send_message to correct the task while it runs, and as job in assign_task to give the same worker more work later."
+            f"Assigned {task.id} on branch {me.branch}. The result comes back as a new message. The agent id is {agent.id}: use it "
+            "with send_message to correct the task while it runs, and as agent in assign_task to give the same worker more work later."
         )
 
     return ToolSpec(
         "assign_task",
-        "Assign a task to a worker role, naming the repos it needs. It starts a new job with no memory of earlier ones, and new jobs "
-        "run in parallel. Give it a short name (for example 'checkout'); the answer has its address. For follow-up work that needs "
-        "what an earlier worker knows, pass that job's address as job: it keeps its memory, and its tasks run one after another.",
+        "Assign a task to a worker role, naming the repos it needs. It starts a new agent with no memory of earlier work, and new "
+        "agents run in parallel. Give it a short name (for example 'checkout'); the answer has its agent id. For follow-up work that "
+        "needs what an earlier worker knows, pass its id as agent: it keeps its memory, and its tasks run one after another.",
         schema(
             {
                 "role": {"type": "string"},
                 "task": {"type": "string"},
                 "repos": {"type": "array", "items": {"type": "string"}},
                 "name": {"type": "string"},
-                "job": {"type": "string"},
+                "agent": {"type": "string"},
                 "criteria": {"type": "array", "items": {"type": "string"}},
             },
             required=["role", "task"],
@@ -293,37 +259,29 @@ def _assign_task(turn: Turn) -> ToolSpec:
 
 def _delegate_scope(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
-        rt, record = turn.rt, turn.record
+        rt, me = turn.rt, turn.me
         managers = rt.registry.managers()
         role = args.get("manager") or turn.agent.name
         if role not in managers:
             raise ToolError(f"{role!r} is not a manager role; managers: {', '.join(managers)}")
-        depth = record.depth + 1
-        if depth >= rt.registry.limits.max_depth:
-            raise ToolError(f"that would be {depth + 1} levels of managers; the limit is {rt.registry.limits.max_depth}")
-        scope = _unique(args["name"])
-        child = JobKey(turn.job.request_id, scope, role)
-        env = Envelope(
-            type="task.assigned",
-            request_id=turn.job.request_id,
-            task_id=new_id("scope"),
-            from_=turn.agent.name,
-            to=role,
-            reply_to=turn.address,
-            scope=scope,
-            branch=branch_name(child),
-            depth=depth,
-            payload={
-                "input": args["task"],
-                "kind": "scope",
-                "criteria": args.get("criteria") or [],
-                "base_branch": None if args.get("own_pull_request") else record.branch,
-            },
+        levels = await _levels_above(turn) + 2
+        if levels > rt.registry.limits.max_depth:
+            raise ToolError(f"that would be {levels} levels of managers; the limit is {rt.registry.limits.max_depth}")
+        name, agent_id = token(args["name"][:40]).lower(), new_id(role)
+        agent = Agent(
+            id=agent_id,
+            request_id=me.request_id,
+            role=role,
+            branch=f"{token(me.request_id)}/{name}-{agent_id.rsplit('-', 1)[1]}",
+            base_branch=None if args.get("own_pull_request") else me.branch,
+            manager_id=me.id,
+            name=name,
         )
-        await _start_task(turn, child, env)
+        task = Task(agent.id, args["task"], {"criteria": args.get("criteria") or []})
+        await _start(turn, agent, task, rt.registry.limits.max_reports)
         return (
-            f"Delegated scope {scope!r}. Its manager's job address is {child}: use send_message to add to it. "
-            f"Its team branch is {branch_name(child)}."
+            f"Delegated scope {name!r}. Its manager's agent id is {agent.id}: use send_message to add to it. "
+            f"Its team branch is {agent.branch}."
         )
 
     return ToolSpec(
@@ -375,7 +333,7 @@ def _check_criteria(turn: Turn) -> ToolSpec:
 
 def _merge(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
-        rt, record = turn.rt, turn.record
+        rt, me = turn.rt, turn.me
         name = args["repo"]
         git = turn.repos.get(name)
         if git is None:
@@ -383,14 +341,14 @@ def _merge(turn: Turn) -> ToolSpec:
         ok, report = await check_criteria(turn)
         if not ok:
             raise ToolError("criteria are not met, so nothing was merged:\n" + report)
-        base = record.base_branch or rt.project.repo(name).branch
-        branch = record.branch
-        if rt.reviewed_github_name(name) and not record.base_branch:
+        base = me.base_branch or rt.project.repo(name).branch
+        branch = me.branch
+        if rt.reviewed_github_name(name) and not me.base_branch:
             return await merge_reviewed(turn, name, git)
         if not await git.remote_branch_exists(branch):
             raise ToolError(f"team branch {branch} does not exist on the remote")
         await git("checkout", "-q", "-B", base, f"origin/{base}")
-        merged = await git("merge", "--no-ff", "-m", f"Merge {branch} ({turn.address})", f"origin/{branch}", check=False)
+        merged = await git("merge", "--no-ff", "-m", f"Merge {branch} ({me.id})", f"origin/{branch}", check=False)
         if not merged.ok:
             await git("merge", "--abort", check=False)
             raise ToolError(

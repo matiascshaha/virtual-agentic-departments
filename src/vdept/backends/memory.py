@@ -13,6 +13,7 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
+from ..records.memory import MemoryRecords
 from .base import LEASE_TTL_SECONDS, Backend
 
 
@@ -182,26 +183,16 @@ class MemoryLeases:
         return lease[0] if lease else None
 
 
-class MemoryKV:
+class MemoryBlobs:
     def __init__(self) -> None:
         self._data: dict[str, bytes] = {}
 
-    async def put(self, key: str, value: bytes) -> None:
-        self._data[key] = value
+    async def put(self, name: str, data: bytes) -> None:
+        self._data[name] = data
 
-    async def get(self, key: str) -> bytes | None:
-        return self._data.get(key)
-
-    async def delete(self, key: str) -> None:
-        self._data.pop(key, None)
-
-    async def keys(self) -> list[str]:
-        return sorted(self._data)
-
-
-class MemoryBlobs(MemoryKV):
-    pass
+    async def get(self, name: str) -> bytes | None:
+        return self._data.get(name)
 
 
 def memory_backend(lease_ttl: float = LEASE_TTL_SECONDS, ack_wait: float = 60.0) -> Backend:
-    return Backend(bus=MemoryBus(ack_wait=ack_wait), leases=MemoryLeases(lease_ttl), jobs=MemoryKV(), blobs=MemoryBlobs())
+    return Backend(bus=MemoryBus(ack_wait=ack_wait), leases=MemoryLeases(lease_ttl), blobs=MemoryBlobs(), records=MemoryRecords(lease_ttl))

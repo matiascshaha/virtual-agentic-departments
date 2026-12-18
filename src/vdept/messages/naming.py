@@ -1,11 +1,10 @@
 """Derived names and addresses (R27). Users never write addresses by hand.
 
-Everything comes from the project name plus agent, request and scope names.
+Everything comes from the project name plus the name of a role or the id of an agent.
 """
 
 from __future__ import annotations
 
-import hashlib
 import re
 import uuid
 from dataclasses import dataclass
@@ -19,42 +18,9 @@ def token(value: str) -> str:
     return cleaned or "x"
 
 
-@dataclass(frozen=True)
-class JobKey:
-    """A job: one agent's piece of a request. Sessions and leases are keyed by it (R32)."""
-
-    request_id: str
-    scope: str
-    agent: str  # a manager role, or a worker role and a label the code made, such as worker.api-1a2b3c4d5e (R46)
-
-    def __str__(self) -> str:
-        return f"{self.request_id}/{self.scope}/{self.agent}"
-
-    @classmethod
-    def parse(cls, value: str) -> JobKey:
-        request_id, scope, agent = value.split("/", 2)
-        return cls(request_id, scope, agent)
-
-    @property
-    def tokens(self) -> str:
-        return f"{token(self.request_id)}.{token(self.scope)}.{token(self.agent)}"
-
-    @property
-    def digest(self) -> str:
-        return hashlib.sha256(str(self).encode()).hexdigest()[:16]
-
-    @property
-    def session_id(self) -> str:
-        """A stable session id, so a job resumes the same session wherever it runs."""
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"vdept:{self}"))
-
-    @property
-    def role(self) -> str:
-        return self.agent.split(".", 1)[0]
-
-    @property
-    def label(self) -> str:
-        return self.agent.partition(".")[2]
+def session_id(agent_id: str) -> str:
+    """A stable session id, so an agent goes on with the same session wherever it runs (R32)."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"vdept:{agent_id}"))
 
 
 @dataclass(frozen=True)
@@ -79,8 +45,8 @@ class Names:
     def mail_notices(self, manager_role: str) -> str:
         return f"{self.prefix}.requests.{token(manager_role)}_mail"  # agent names have no underscore
 
-    def mailbox(self, job: JobKey) -> str:
-        return f"{self.prefix}.job.{job.tokens}"
+    def mailbox(self, agent_id: str) -> str:
+        return f"{self.prefix}.job.{token(agent_id)}"
 
     @property
     def humans_outbox(self) -> str:
@@ -112,8 +78,9 @@ class Names:
         return f"{self.stream_prefix}_LEASES"
 
     @property
-    def jobs_bucket(self) -> str:
-        return f"{self.stream_prefix}_JOBS"
+    def schema(self) -> str:
+        """The project's own schema in the database (R48)."""
+        return f"vd_{token(self.project).lower()}"
 
     @property
     def session_bucket(self) -> str:
@@ -129,8 +96,8 @@ class Names:
     def mail_notices_consumer(self, role: str) -> str:
         return f"mail-{token(role)}"
 
-    def mailbox_consumer(self, job: JobKey) -> str:
-        return f"job-{job.digest}"
+    def mailbox_consumer(self, agent_id: str) -> str:
+        return f"job-{token(agent_id)}"
 
     # Images and deployments (used by build and generate)
     def image(self, registry: str, agent: str, version: str) -> str:

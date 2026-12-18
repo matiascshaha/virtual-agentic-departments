@@ -3,7 +3,7 @@
 Each task folder in evals/tasks/ holds a task.yaml (the request and its graders), the repo
 the department starts from, the hidden tests, and a reference solution. One trial:
 
-1. Inspect starts a fresh sandbox (environment/compose.yaml): the department's container and its own NATS.
+1. Inspect starts a fresh sandbox (environment/compose.yaml): the department's container, its own NATS and Postgres.
 2. setup: the task's repo becomes a bare repo on a local git server, and the department points at it.
 3. A solver works the task: the department itself, the reference solution (`oracle`), or nothing (`noop`).
 4. The graders check the outcome on main, and Inspect throws the sandbox away.

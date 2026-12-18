@@ -32,3 +32,7 @@ spec:
           command: ["vd", "setup", "--path", "/dept"]
           env:
             {{- include "vd.env" . | nindent 12 }}
+          envFrom:  # VD_DATABASE
+            - secretRef:
+                name: {{ .Values.secrets.name }}
+                optional: true

@@ -1,17 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 import shutil
 import socket
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from pathlib import Path
 
+import asyncpg
 import pytest
 import yaml
 
 from vdept.backends.memory import memory_backend
+from vdept.backends.nats import nats_backend
 from vdept.harness.scripted import ScriptedHarness
+from vdept.messages.naming import Names
+from vdept.records.local import NoPostgres, local_url, start_postgres, stop_postgres, volume_name, wait_until_ready
+from vdept.records.postgres import open_records
 from vdept.runtime.department import load_runtime
 
 
@@ -117,6 +124,52 @@ def nats_url(tmp_path: Path):
     yield f"nats://127.0.0.1:{port}"
     proc.terminate()
     proc.wait(5)
+
+
+def _run(coroutine):
+    """Run it to the end, also when the caller is inside an event loop."""
+    with ThreadPoolExecutor(1) as thread:
+        return thread.submit(asyncio.run, coroutine).result()
+
+
+@pytest.fixture(scope="session")
+def postgres(tmp_path_factory):
+    """One server for the whole run, because starting it takes seconds."""
+    store, port = tmp_path_factory.mktemp("records") / "postgres", _free_port()
+    try:
+        process = start_postgres(store, port)
+    except NoPostgres as e:
+        pytest.skip(str(e))
+    try:
+        assert _run(wait_until_ready(process, port)), store.with_suffix(".log").read_text()
+        yield local_url(port)
+    finally:
+        stop_postgres(process)
+        if shutil.which("docker"):
+            subprocess.run(["docker", "volume", "rm", "-f", volume_name(store)], capture_output=True)
+
+
+@pytest.fixture
+def database(postgres):
+    """The url of a database without tables."""
+    yield postgres
+
+    async def drop() -> None:
+        db = await asyncpg.connect(postgres)
+        for row in await db.fetch("select nspname from pg_namespace where nspname like 'vd\\_%'"):
+            await db.execute(f'drop schema "{row["nspname"]}" cascade')
+        await db.close()
+
+    _run(drop())
+
+
+async def make_backend(request, kind: str, lease_ttl: float = 30.0, ack_wait: float = 60.0):
+    """In memory, or "real": NATS and Postgres."""
+    if kind == "memory":
+        return memory_backend(lease_ttl=lease_ttl, ack_wait=ack_wait)
+    names = Names("demo")
+    records = await open_records(request.getfixturevalue("database"), names.schema, lease_ttl)
+    return await nats_backend(request.getfixturevalue("nats_url"), names, records, lease_ttl=lease_ttl, ack_wait=ack_wait)
 
 
 @pytest.fixture

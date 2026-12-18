@@ -30,16 +30,16 @@ HEADER = """\
 # always_on in the agent's file; alwaysOn here only records that setting. Install KEDA
 # once per cluster for roles whose maxReplicas is above minReplicas.
 #
-# Secrets: the agents read ANTHROPIC_API_KEY (and GH_TOKEN) from the secret secrets.name.
+# Secrets: the agents read ANTHROPIC_API_KEY, VD_DATABASE (and GH_TOKEN) from the secret secrets.name.
 # Either create it once yourself:
 #   kubectl create secret generic {project}-secrets \\
-#     --from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=...
+#     --from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=... --from-literal=VD_DATABASE=...
 # or have External Secrets fill it from a secret manager, and keep it in sync, with
 # secrets.external: `provider` is an External Secrets provider and `keys` maps each
 # variable to its name in the manager. For Google Cloud Secret Manager:
 #   external:
 #     provider: {{gcpsm: {{projectID: my-project}}}}
-#     keys: {{ANTHROPIC_API_KEY: anthropic-api-key}}
+#     keys: {{ANTHROPIC_API_KEY: anthropic-api-key, VD_DATABASE: vd-database}}
 """
 
 

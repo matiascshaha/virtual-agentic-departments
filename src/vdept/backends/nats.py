@@ -1,5 +1,5 @@
-"""NATS JetStream backend: streams for tasks and mailboxes, KV with expiry for scope
-leases, KV for the job registry, and the object store for sessions (one dependency).
+"""NATS JetStream backend: streams for tasks and mailboxes, KV with expiry for the merge and
+review leases, and the object store for sessions. The records are in Postgres (R48).
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from nats.js.errors import (
 )
 
 from ..messages.naming import Names
+from ..records.base import Records
 from .base import LEASE_TTL_SECONDS, Backend
 
 ACK_WAIT_SECONDS = 60.0
@@ -155,7 +156,7 @@ class NatsBus:
 
 
 class NatsLeases:
-    """Scope leases on a KV bucket whose entries expire after the lease TTL."""
+    """Leases on a KV bucket whose entries expire after the lease TTL."""
 
     def __init__(self, kv):
         self.kv = kv
@@ -211,32 +212,6 @@ class NatsLeases:
         return entry.value.decode() if entry is not None and entry.value else None
 
 
-class NatsKV:
-    def __init__(self, kv):
-        self.kv = kv
-
-    async def put(self, key: str, value: bytes) -> None:
-        await self.kv.put(key, value)
-
-    async def get(self, key: str) -> bytes | None:
-        try:
-            entry = await self.kv.get(key)
-        except KeyNotFoundError:
-            return None
-        return entry.value
-
-    async def delete(self, key: str) -> None:
-        await self.kv.delete(key)
-
-    async def keys(self) -> list[str]:
-        try:
-            return sorted(await self.kv.keys())
-        except Exception as e:  # nats-py raises NoKeysError for an empty bucket
-            if type(e).__name__ == "NoKeysError":
-                return []
-            raise
-
-
 class NatsBlobs:
     def __init__(self, obs):
         self.obs = obs
@@ -286,7 +261,9 @@ async def _log_error(e: Exception) -> None:
     log.warning("nats: %s", e or type(e).__name__)
 
 
-async def nats_backend(url: str, names: Names, lease_ttl: float = LEASE_TTL_SECONDS, ack_wait: float = ACK_WAIT_SECONDS) -> Backend:
+async def nats_backend(
+    url: str, names: Names, records: Records, lease_ttl: float = LEASE_TTL_SECONDS, ack_wait: float = ACK_WAIT_SECONDS
+) -> Backend:
     """Connect, create every stream and bucket (the one-time setup step), and return the backend."""
     if not await _reachable(url):
         raise BackendUnavailable(f"Cannot reach NATS at {url}. Start one with `vd dev-server`, or pass --nats / set VD_NATS.")
@@ -296,6 +273,5 @@ async def nats_backend(url: str, names: Names, lease_ttl: float = LEASE_TTL_SECO
     bus = NatsBus(nc, js, names, ack_wait=ack_wait)
     await bus.setup()
     leases = await js.create_key_value(KeyValueConfig(bucket=names.lease_bucket, ttl=lease_ttl))
-    jobs = await js.create_key_value(KeyValueConfig(bucket=names.jobs_bucket))
     sessions = await js.create_object_store(names.session_bucket)
-    return Backend(bus=bus, leases=NatsLeases(leases), jobs=NatsKV(jobs), blobs=NatsBlobs(sessions))
+    return Backend(bus=bus, leases=NatsLeases(leases), blobs=NatsBlobs(sessions), records=records)

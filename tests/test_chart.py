@@ -137,8 +137,8 @@ def test_queues_match_what_runners_pull(department):
     assert dept.agents["manager"].is_manager
 
 
-def test_setup_creates_the_role_queues(department, nats_url):
-    result = CliRunner().invoke(app, ["setup", "-p", str(department), "--nats", nats_url])
+def test_setup_creates_the_role_queues(department, nats_url, database):
+    result = CliRunner().invoke(app, ["setup", "-p", str(department), "--nats", nats_url, "--database", database])
     assert result.exit_code == 0, result.output
 
     async def names() -> set[str]:
@@ -149,7 +149,7 @@ def test_setup_creates_the_role_queues(department, nats_url):
 
     consumers = asyncio.run(names())
     assert consumers == {"mail-manager", "requests-manager", "role-manager", "role-reviewer", "role-worker"}
-    again = CliRunner().invoke(app, ["setup", "-p", str(department), "--nats", nats_url])
+    again = CliRunner().invoke(app, ["setup", "-p", str(department), "--nats", nats_url, "--database", database])
     assert again.exit_code == 0, again.output
 
 

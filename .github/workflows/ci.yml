@@ -13,7 +13,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # The agents run on Linux. macOS is where people run VD themselves: it is checked once a change is
+        # on main, because GitHub is often short of Macs and a pull request would wait for one.
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -21,6 +23,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - if: runner.os == 'macOS'  # no Docker there, so the tests use an installed Postgres
+        run: |
+          brew install postgresql@18
+          echo "$(brew --prefix postgresql@18)/bin" >> "$GITHUB_PATH"
       - run: uv sync --locked
       - run: uv run ruff check src tests evals
       - run: uv run ruff format --check src tests evals

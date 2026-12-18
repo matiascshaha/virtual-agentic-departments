@@ -1,8 +1,8 @@
 """The message envelope: the fixed core shape every bus message takes.
 
-Only ``payload`` changes from one type to another, and types come from a short fixed list.
-Every task carries ``reply_to`` (the sender's job mailbox) so done, blocked and replies find
-their way back along any chain, and ``branch`` (the team branch for the assignment, R23).
+Types come from a short fixed list. A task's message holds only ids, because the task itself is
+in the records (R48): ``agent_id`` is the agent that gets it. ``reply_to`` is the id of the agent
+that sent the message, so answers find their way back along any chain.
 """
 
 from __future__ import annotations
@@ -38,14 +38,12 @@ class Envelope(BaseModel):
     id: str = Field(default_factory=lambda: new_id("msg"))
     type: MessageType
     request_id: str
+    agent_id: str | None = None
     task_id: str | None = None
     from_: str = Field(alias="from")
     to: str
     sent_at: str = Field(default_factory=now)
     reply_to: str | None = None
-    scope: str | None = None
-    branch: str | None = None
-    depth: int = 0
     payload: dict[str, Any] = Field(default_factory=dict)
 
     def to_bytes(self) -> bytes:
@@ -66,8 +64,9 @@ class Event(BaseModel):
     """
 
     type: EventType
-    agent: str
-    job: str
+    agent: str  # the role
+    job: str  # the agent's id, or what a reviewer looks at
+    name: str = ""
     request_id: str
     task_id: str | None = None
     copy_id: str

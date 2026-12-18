@@ -6,9 +6,9 @@ A department of AI agents that plans, builds, reviews and ships software togethe
 does most jobs; add another when a task needs different tools, access or context. The agents
 talk over a message bus, share work through git, and each runs under a dollar cap.
 
-Design docs: [Requirements](docs/requirements.md) and [Design](docs/design.md). Proposed next: [Database design](docs/database.md).
+Design docs: [Requirements](docs/requirements.md) and [Design](docs/design.md). The records: [Database design](docs/database.md).
 
-The full department runs on one machine against a NATS server (milestone 1), and deploys
+The full department runs on one machine against a NATS server and a Postgres database (milestone 1), and deploys
 to Kubernetes with Helm and KEDA (milestone 2). [Terraform samples](samples/terraform/) create
 the cloud infrastructure on GCP or AWS. The Slack channel comes next.
 
@@ -18,7 +18,10 @@ the cloud infrastructure on GCP or AWS. The Slack channel comes next.
 - git (and the `gh` CLI if your repos protect their default branch)
 - Claude credentials for the agents: set `ANTHROPIC_API_KEY`
 
-The NATS server comes with the dev dependencies (`nats-server-bin`), so you don't need Docker.
+- Postgres, for the records: `vd dev-server` starts the one installed on your machine (macOS:
+  `brew install postgresql@18`) or, if there is none, runs it in Docker
+
+The NATS server comes with the dev dependencies (`nats-server-bin`).
 
 ## Quick start
 
@@ -28,7 +31,7 @@ uv run vd init my-dept                  # a department with a manager, a general
 cd my-dept
 # edit project.yaml: add your repos, the shared library and the context repo
 uv run vd validate                      # check every agent and reference
-uv run vd dev-server                    # terminal 1: NATS with JetStream on localhost:4222
+uv run vd dev-server                    # terminal 1: NATS on localhost:4222, Postgres on 5442
 uv run vd run                           # terminal 2: run every agent
 uv run vd ask "Add a /health endpoint to the backend"   # terminal 3: send a request and watch it
 ```
@@ -36,7 +39,7 @@ uv run vd ask "Add a /health endpoint to the backend"   # terminal 3: send a req
 When an agent asks you a question, `vd ask` prints the command to answer it:
 
 ```sh
-uv run vd reply req-1a2b3c4d5e/main/manager "Yes, return the build version too"
+uv run vd reply manager-1a2b3c4d5e "Yes, return the build version too"
 uv run vd status                        # what started, finished, got blocked or failed, and the cost
 ```
 
@@ -45,7 +48,10 @@ correct it while it works.
 
 `vd run --role worker --copies 3` runs only some roles, or several copies of a role.
 Copies of a role split its queue between them. Use `--nats URL` or `VD_NATS` to reach
-a NATS server somewhere else.
+a NATS server somewhere else, and `--database URL` or `VD_DATABASE` for Postgres.
+
+**Upgrading from a version without Postgres:** let open requests finish first. Their records were in
+NATS, and the new version does not read them.
 
 ## A department
 
@@ -82,7 +88,7 @@ retries: 3
 Main `project.yaml` keys: `repos`, `shared_library` (the repo for code more than one
 service uses), `context_repo` (where plans and specs live), `agents`, `routes` (where a
 result goes next), `relationships` (who may message whom; leave it out and anyone can
-message anyone), `limits` (`max_depth` levels of managers, `max_reports` open jobs per manager)
+message anyone), `limits` (`max_depth` levels of managers, `max_reports` agents at work per manager)
 and `channels`.
 
 ## Skills and MCP servers
@@ -184,7 +190,7 @@ validates first. Kubernetes is the only target; for local runs use kind or minik
 ```sh
 uv run vd generate --registry ghcr.io/you     # Chart.yaml, templates/ and values.yaml
 kubectl create secret generic my-dept-secrets \
-  --from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=...
+  --from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=... --from-literal=VD_DATABASE=...
 helm upgrade --install my-dept deploy/chart
 ```
 
@@ -194,7 +200,9 @@ The chart has:
   its NATS queue (install KEDA once per cluster)
 - NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own);
   agents wait up to `nats.waitSeconds` (300) for it at startup instead of crashing
-- a setup job that creates the streams and role queues (`vd setup`) on every install and upgrade
+- a setup job that creates the tables, streams and role queues (`vd setup`) on every install and upgrade
+
+It does not have Postgres: bring your own and put its URL in the secret as `VD_DATABASE`.
 
 `values.yaml` holds the deployment settings: the registry, the image version and the copies
 and resources per role. Edit it freely: running `vd generate` again keeps your values and
@@ -208,9 +216,9 @@ default and workers are not; the reviewer has to be. Changing `always_on` resets
 `minReplicas` the next time you run `vd generate`, which prints the change. Until then, a `minReplicas`
 you set yourself is kept. `maxReplicas` starts at 3 for workers and 1 for the others.
 
-More than one copy of a manager helps only when it has separate jobs, because one copy at a time owns a
-job and handles its messages in order. KEDA counts messages, not jobs, so several messages for one job
-can start extra copies that have nothing to do.
+More than one copy of a manager helps only when there are separate requests or scopes, because one copy
+at a time is a given manager and handles its messages in order. KEDA counts messages, not managers, so
+several messages for one manager can start extra copies that have nothing to do.
 
 `vd deploy` and `vd ship` are shortcuts on top of `generate` (R18), using your own kube
 context and Helm:
@@ -224,17 +232,19 @@ uv run vd deploy -n agents --context kind-dev --wait   # another namespace or cl
 Before installing, `vd deploy` stops if a role can scale but KEDA is not in the cluster
 (and prints the command to install it), or if `keda.enabled` is false and an agent's `minReplicas` is 0,
 because nothing would start it. It warns if the `<project>-secrets` secret is
-missing or lacks one of its two keys. The Helm release is named after the project.
+missing or lacks one of its three keys. The Helm release is named after the project.
 
 ## Secrets
 
-Every agent reads two keys from its environment. That is all the library asks for: where you
+Every agent reads three keys from its environment. That is all the library asks for: where you
 keep them is up to you.
 
 - `ANTHROPIC_API_KEY`, for Claude.
 - `GH_TOKEN`, for GitHub. The images set git up to use it, through `gh`, so agents clone
   private repos, push branches and open and merge pull requests with it (R23). On your own
   machine, `vd run` uses your normal git login instead.
+- `VD_DATABASE`, the Postgres URL, such as `postgresql://user:password@host:5432/vd`. **Not safe with
+  real data yet:** agents run shell commands in the same container, so they can read this password (R48).
 
 **The GitHub token.** Create a fine-grained personal access token at
 <https://github.com/settings/personal-access-tokens/new>:
@@ -297,13 +307,13 @@ secrets:
 
 External Secrets must be installed in the cluster, with read access to those secrets; the
 [GCP Terraform sample](samples/terraform/gcp/) does both. `vd deploy` stops if `keys` is set
-but External Secrets is missing, and warns if `keys` leaves out one of the two. A changed key
+but External Secrets is missing, and warns if `keys` leaves out one of the three. A changed key
 is copied in within `refreshInterval`, and the agents pick it up when their pods next start.
 
 ## How a request flows
 
-1. `vd ask` puts the request on the entry manager's queue. A manager copy takes it by
-   taking a lease on the job `<request>/main/manager`.
+1. `vd ask` saves the request and its manager, and puts a message on the manager queue. The copy
+   that gets it takes that manager's lock.
 2. The manager writes its plan to `context/<request>/main/plan.md` in the context repo,
    with a `## Success criteria` checklist:
    ```
@@ -311,12 +321,12 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    - [ ] review: a worker who did not write it approves the API
    ```
 3. It assigns tasks to workers (`assign_task`) or hands a sub-scope to another manager
-   copy (`delegate_scope`). The manager names the work and VD makes the name unique. Workers clone
-   the repos fresh onto the team branch `<request>/<scope>`, do the work, push and report back. Each job has its own mailbox.
+   copy (`delegate_scope`). VD makes each agent's id. Workers clone
+   the repos fresh onto the team branch `<request>/<scope>`, do the work, push and report back. Each agent has its own mailbox.
 4. When `check_criteria` passes, the manager opens a pull request, merges it and reports done: to its parent manager, or to you. A repo that is not on
    GitHub has no pull request, so there it merges the team branch directly.
 
-If a manager copy dies, its lease expires and another copy takes the job over. It picks
+If a manager copy dies, its lock runs out and another copy takes over. It picks
 up the plan from git and the conversation from the session store. A failed task is
 retried with backoff. After the last retry, it goes back to the manager with what was tried.
 
@@ -330,7 +340,8 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `department/` | Load and check a department, its environments, routes and relationships, and compile the agent registry |
 | `messages/` | The message envelope and subject names |
 | `runtime/` | Running the agents: worker and manager runners, their tools and plan files |
-| `backends/` | The bus, leases, job registry and session store: NATS, or in memory for tests |
+| `records/` | Requests, agents, tasks and locks: Postgres, or in memory for tests; the local Postgres |
+| `backends/` | The bus, the merge and review leases, and the session store: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
 | `channels/` | The terminal channel and the status view |
 | `deploy/` | The base image, one image per environment and one per agent; the Helm chart; deploy and ship |
@@ -339,7 +350,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 ## Tests
 
 ```sh
-uv run pytest                           # in-memory and real-NATS tests, with scripted agents
+uv run pytest                           # in memory, and on real NATS and Postgres (skipped without Docker or Postgres)
 VD_LIVE=1 uv run pytest tests/test_claude_harness.py   # one real Claude task (costs money)
 uv run ruff check src tests && uv run ruff format --check src tests
 ```

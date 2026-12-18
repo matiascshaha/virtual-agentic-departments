@@ -2,8 +2,8 @@
 
 Implements the Claude Agent SDK's SessionStore protocol (append and load) on top of the
 backend's blob store (the NATS object store, or memory in tests). Sessions are keyed by a
-stable id derived from request/scope/agent, so a job resumes wherever it runs; the scope
-lease stops two copies from loading the same session.
+stable id derived from the agent's id, so an agent resumes wherever it runs; the agent's
+lock stops two copies from loading the same session.
 """
 
 from __future__ import annotations

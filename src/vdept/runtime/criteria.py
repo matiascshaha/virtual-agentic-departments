@@ -25,11 +25,10 @@ async def check_criteria(turn: Turn) -> tuple[bool, str]:
     criteria = [c for c in parse_criteria(path.read_text()) if c.kind in ("run", "review")]
     if not criteria:
         return False, "The plan has no run or review criteria. Add them to its '## Success criteria' checklist."
-    record = turn.record
     lines, all_ok = [], True
     prepared: dict[str, str | None] = {}
     for c in criteria:
-        ok, detail = await _check_one(turn, c, record.branch if record else turn.env.branch or "", prepared)
+        ok, detail = await _check_one(turn, c, turn.me.branch, prepared)
         all_ok &= ok
         lines.append(f"[{'PASS' if ok else 'FAIL'}] {c.text}" + (f"\n{detail}" if detail else ""))
     for name, problem in prepared.items():
@@ -45,7 +44,7 @@ async def discard_leftovers(git: Git) -> None:
 
 async def is_already_merged(turn: Turn, repo: str, branch: str) -> bool:
     github_repo = turn.rt.reviewed_github_name(repo)
-    if github_repo is None or (turn.record and turn.record.base_branch):
+    if github_repo is None or turn.me.base_branch:
         return False
     found = await turn.repos[repo]("ls-remote", "--heads", "origin", f"refs/heads/{branch}")
     tip = found.output.split()[0] if found.output.strip() else None
@@ -69,7 +68,7 @@ async def _check_one(turn: Turn, c: Criterion, branch: str, prepared: dict[str, 
     if git is None:
         return False, f"repo {repo_name!r} is not in this workspace"
     if repo_name not in prepared:
-        base = (turn.record.base_branch if turn.record else None) or turn.rt.project.repo(repo_name).branch
+        base = turn.me.base_branch or turn.rt.project.repo(repo_name).branch
         prepared[repo_name] = await prepare_repo(git, branch, base, turn.agent.name)
         if prepared[repo_name] and await is_already_merged(turn, repo_name, branch):
             await git("checkout", "-q", "--detach", f"origin/{base}")

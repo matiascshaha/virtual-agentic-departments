@@ -14,7 +14,7 @@ repos: []
 
 # Agents are split by what they need, not by job title: know-how such as code review,
 # testing or system design is a skill, listed in an agent's file (R10). Add another agent only when
-# it needs something a worker does not have: other tools in its image (a browser, say),
+# it needs something a worker does not have: another environment (a browser, say),
 # other access, or another model.
 agents:
   - manager

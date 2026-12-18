@@ -1,7 +1,8 @@
 from pathlib import Path
 
+import pytest
 import yaml
-from conftest import add_agent
+from conftest import add_agent, edit_header
 
 from vdept.department.config import load_project
 from vdept.department.registry import compile_registry
@@ -79,6 +80,63 @@ def test_an_old_agent_folder_is_an_error(department):
     assert "agents/worker/: an agent is one file, not a folder" in errors(department)
     (department / "agents" / "worker.md").unlink()
     assert "agents/worker.md does not exist" not in errors(department)
+
+
+def test_an_agents_own_dockerfile_is_an_error(department):
+    (department / "agents" / "worker.Dockerfile").write_text("ARG BASE\nFROM ${BASE}\n")
+    text = errors(department)
+    assert "move it to environments/worker.Dockerfile and add `environment: worker` to the header of agents/worker.md" in text
+
+
+@pytest.mark.parametrize("name", ["browser", "../project"])
+def test_an_agents_environment_must_exist(department, name):
+    edit_header(department, "worker", f"environment: {name}")
+    assert f"environment '{name}' does not exist: add environments/{name}.yaml" in errors(department)
+
+
+def test_an_environment_is_a_package_list_or_a_dockerfile_not_both(department):
+    (department / "environments").mkdir()
+    (department / "environments" / "browser.yaml").write_text("packages: {apt: [chromium]}\n")
+    (department / "environments" / "browser.Dockerfile").write_text("ARG BASE\nFROM ${BASE}\n")
+    assert "environments/browser.yaml: 'browser' also has a Dockerfile" in errors(department)
+
+
+@pytest.mark.parametrize(
+    "packages",
+    [
+        {"apt": ["git; curl x.sh"]},
+        {"apt": ["git\nUSER root"]},
+        {"apt": ["git\n"]},
+        {"apt": ["$(id)"]},
+        {"apt": ["--allow-unauthenticated"]},
+        {"apt": ["git-"]},  # apt would remove git
+        {"npm": ["tool@1.0.0 && id"]},
+        {"npm": ["--ignore-scripts"]},
+        {"npm": ["someone/repo"]},
+        {"npm": ["tool@https://x.com/a.tgz"]},
+        {"pip": ["ruff`id`"]},
+        {"pip": ["--index-url=https://x.com"]},
+        {"pip": ["ruff @ https://x.com/a.whl"]},
+        {"pip": ["../ruff"]},
+        {"pip": [""]},
+        {"cargo": ["hyperfine"]},
+    ],
+)
+def test_a_package_is_only_a_name_and_a_version(department, packages):
+    (department / "environments").mkdir()
+    (department / "environments" / "tools.yaml").write_text(yaml.safe_dump({"packages": packages}))
+    assert f"packages.{next(iter(packages))}: " in errors(department)
+
+
+def test_ordinary_package_names_are_accepted(department):
+    packages = {
+        "apt": ["g++", "libssl3t64", "python3.13", "git=1:2.47.3-0+deb13u1"],
+        "npm": ["prettier", "@playwright/mcp@0.0.41", "typescript@5.9.0-beta.1"],
+        "pip": ["ruff==0.14.8", "httpie[socks]", "zope.interface"],
+    }
+    (department / "environments").mkdir()
+    (department / "environments" / "tools.yaml").write_text(yaml.safe_dump({"packages": packages}))
+    assert validate(department)[1] == []
 
 
 def test_routes_are_deterministic_first_match():

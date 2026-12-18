@@ -22,7 +22,7 @@ agents:
   - reviewer    # reviews every pull request in the GitHub repos above (R40)
 
 # Where a finished result goes next (R21). With no matching rule it goes back to the
-# job that assigned the task, which is usually what you want.
+# agent that assigned the task, which is usually what you want.
 routes: []
 #  - from: worker
 #    on: done
@@ -42,7 +42,7 @@ review:
 
 limits:
   max_depth: 3      # levels of managers
-  max_reports: 10   # jobs a manager can have open at once
+  max_reports: 10   # agents a manager can have at work at once
 
 channels:
   - adapter: slack

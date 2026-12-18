@@ -11,16 +11,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from ..backends.base import LEASE_RENEW_SECONDS, Backend, Delivery
+from ..backends.base import Backend, Delivery
 from ..backends.sessions import BlobSessionStore
 from ..department.config import AgentSpec, Project
 from ..department.registry import Registry
 from ..git import Git
 from ..harness.base import Harness
-from ..messages.envelope import Envelope, Event
-from ..messages.naming import JobKey, Names
+from ..messages.envelope import Envelope, Event, EventType
+from ..messages.naming import Names
+from ..records.base import RENEW_SECONDS, Agent, Lock, Records, Task
 from ..review.reviewed_repos import reviewed_repos
-from .jobs import JobRecord, send_to_job
+from .sending import send_task, send_to_agent
 
 REVIEW_RULE = (
     "Changes reach the main branch of a GitHub repo only through a pull request: open_pull_request, then the reviewer's result, "
@@ -51,7 +52,7 @@ class Runtime:
     workdir: Path
     skills_dir: Path | None = None  # each agent's skills, in <agent>/skills/<name>/ (R10)
     copy_id: str = field(default_factory=new_copy_id)
-    renew_every: float = LEASE_RENEW_SECONDS
+    renew_every: float = RENEW_SECONDS
     poll_timeout: float = 1.0
     retry_base: float = 5.0  # first retry delay in seconds; doubles each attempt, capped at 60
     review_every: float = 60.0  # seconds between looks at the open pull requests (R40)
@@ -79,8 +80,32 @@ class Runtime:
     async def send(self, subject: str, env: Envelope) -> None:
         await self.backend.bus.publish(subject, env.to_bytes())
 
-    async def send_to_job(self, job: str, env: Envelope) -> None:
-        await send_to_job(self.backend, self.names, job, env)
+    @property
+    def records(self) -> Records:
+        return self.backend.records
+
+    async def send_task(self, task: Task) -> None:
+        await send_task(self.backend, self.names, task)
+
+    async def send_to_agent(self, agent_id: str, env: Envelope) -> None:
+        await send_to_agent(self.backend, self.names, self.registry.managers(), agent_id, env)
+
+    async def report_back(self, agent: Agent, task: Task) -> None:
+        """Tell whoever gave the task how it went: the agent's manager or, for a request's first manager, the person."""
+        env = Envelope(
+            type=f"task.{task.status}",
+            request_id=agent.request_id,
+            task_id=task.id,
+            from_=agent.role,
+            to="human",
+            reply_to=agent.id,
+            payload={"summary": task.result, "name": agent.name, **{k: v for k, v in task.details.items() if k in ("failure", "routed")}},
+        )
+        if agent.manager_id is None:
+            await self.send(self.names.humans_outbox, env)
+            return
+        manager = await self.records.get_agent(agent.manager_id)
+        await self.send_to_agent(manager.id, env.model_copy(update={"to": manager.role}))
 
     async def event(self, event: Event) -> None:
         try:
@@ -88,12 +113,22 @@ class Runtime:
         except Exception:  # observability must never stop work
             log.exception("could not publish event")
 
-    async def get_record(self, job: str) -> JobRecord | None:
-        data = await self.backend.jobs.get(job)
-        return JobRecord.from_bytes(data) if data else None
-
-    async def put_record(self, record: JobRecord) -> None:
-        await self.backend.jobs.put(record.job, record.to_bytes())
+    async def agent_event(
+        self, type: EventType, agent: Agent, task_id: str | None = None, summary: str = "", cost_usd: float = 0.0
+    ) -> None:
+        await self.event(
+            Event(
+                type=type,
+                agent=agent.role,
+                job=agent.id,
+                name=agent.name,
+                request_id=agent.request_id,
+                task_id=task_id,
+                copy_id=self.copy_id,
+                cost_usd=cost_usd,
+                summary=summary[:300],
+            )
+        )
 
 
 @dataclass
@@ -102,20 +137,15 @@ class Turn:
 
     rt: Runtime
     agent: AgentSpec
-    job: JobKey
-    env: Envelope
+    me: Agent
+    lock: Lock
     workspace: Path
     repos: dict[str, Git]
     context: Git | None
-    record: JobRecord | None = None
     outcome: Outcome | None = None
     closed: bool = False
     mail: dict[str, Delivery] = field(default_factory=dict)  # what a worker has read during this run, by message id
     reading_mail: asyncio.Lock = field(default_factory=asyncio.Lock)
-
-    @property
-    def address(self) -> str:
-        return str(self.job)
 
 
 def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
@@ -154,9 +184,9 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "must pass, '- [ ] review: <what>' for a review, which you tick once it approves.",
             "merge and finish(status='done') work only once check_criteria passes, so the evidence, not a report, decides done.",
             *([REVIEW_RULE] if rt.reviewer else []),
-            "The system makes each job's address; you only name the work. Copy addresses exactly as the tools, reports and your job list "
+            "The system makes each agent's id; you only name the work. Copy ids exactly as the tools, reports and your list of agents "
             "give them, and put them in your plan, so that workers can reach each other.",
-            f"Limits: at most {limits.max_depth} levels of managers, and {limits.max_reports} jobs per manager that have not reported back.",
+            f"Limits: at most {limits.max_depth} levels of managers, and {limits.max_reports} agents per manager that have not reported back.",
         ]
     else:
         rules.append(
@@ -164,8 +194,8 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "If you cannot continue without a decision, call finish_task with status 'blocked' and the question."
         )
         rules.append(
-            "Messages for your job can arrive while you work, and are shown to you after a tool call. When your manager corrects "
-            "or narrows your task, follow the correction. To reach another agent that is working, use send_message with its job address."
+            "Messages for you can arrive while you work, and are shown to you after a tool call. When your manager corrects "
+            "or narrows your task, follow the correction. To reach another agent that is working, use send_message with its agent id."
         )
     parts += [
         "# Your department",

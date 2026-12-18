@@ -292,15 +292,15 @@ async def test_a_uvx_server_runs_offline_only_in_an_image(department, monkeypatc
     assert (await options_for(request, monkeypatch)).mcp_servers["time"]["env"] == {"UV_OFFLINE": "1"}
 
 
-def test_run_stops_when_a_servers_variable_is_not_set(department, nats_url, monkeypatch):
+def test_run_stops_when_a_servers_variable_is_not_set(department, nats_url, database, monkeypatch):
     monkeypatch.delenv("TICKETS_TOKEN", raising=False)
     edit_header(department, "worker", "mcp_servers: {tickets: {url: 'https://x.com', headers: {Authorization: '${TICKETS_TOKEN}'}}}")
-    result = CliRunner().invoke(app, ["run", "-p", str(department), "--nats", nats_url, "--role", "worker"])
+    result = CliRunner().invoke(app, ["run", "-p", str(department), "--nats", nats_url, "--database", database, "--role", "worker"])
     assert result.exit_code == 1 and "the MCP server tickets needs TICKETS_TOKEN in the environment" in result.output
 
 
 @pytest.mark.parametrize("in_image", [False, True])
-def test_run_gives_the_agents_their_skills(department, nats_url, monkeypatch, in_image):
+def test_run_gives_the_agents_their_skills(department, nats_url, database, monkeypatch, in_image):
     (department / "skills/deploy").mkdir(parents=True)
     (department / "skills/deploy/SKILL.md").write_text(skill("From the department"))
     built = department / ".vdept/skills/worker/skills/deploy"
@@ -317,6 +317,6 @@ def test_run_gives_the_agents_their_skills(department, nats_url, monkeypatch, in
     monkeypatch.setattr("vdept.runtime.department.start", start)
     if in_image:
         monkeypatch.setenv("VD_AGENT", "worker")
-    result = CliRunner().invoke(app, ["run", "-p", str(department), "--nats", nats_url])
+    result = CliRunner().invoke(app, ["run", "-p", str(department), "--nats", nats_url, "--database", database])
     assert result.exit_code == 0, result.output
     assert found == [skill("From the image" if in_image else "From the department")]

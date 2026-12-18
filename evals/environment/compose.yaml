@@ -1,4 +1,4 @@
-# One trial: the department's container and its own NATS bus. Inspect starts a fresh copy for
+# One trial: the department's container, its own NATS bus and its own Postgres. Inspect starts a fresh copy for
 # every trial and removes it afterwards, so nothing carries over between trials.
 services:
   default:
@@ -7,7 +7,13 @@ services:
       dockerfile: evals/environment/Dockerfile
     init: true
     command: ["tail", "-f", "/dev/null"]
-    depends_on: [nats]
+    depends_on: [nats, postgres]
+    environment:
+      VD_DATABASE: postgresql://postgres@postgres:5432/postgres
+      VD_NATS_WAIT: "60"
   nats:
     image: nats:2.11-alpine
     command: ["-js"]
+  postgres:
+    image: postgres:18-alpine
+    environment: {POSTGRES_HOST_AUTH_METHOD: trust}  # only this trial's containers can reach it

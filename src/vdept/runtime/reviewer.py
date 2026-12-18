@@ -129,7 +129,7 @@ class ReviewerRunner:
         if not await self.rt.backend.leases.acquire(key, self.rt.copy_id):
             return
         try:
-            async with heartbeat(self.rt, None, key) as lost:
+            async with heartbeat(self.rt, None, lambda: self.rt.backend.leases.renew(key, self.rt.copy_id)) as lost:
                 await self._bring_up_to_date(repo, pull, shares_its_commit, lost)
         finally:
             await self.rt.backend.leases.release(key, self.rt.copy_id)

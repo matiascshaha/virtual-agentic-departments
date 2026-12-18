@@ -1,4 +1,4 @@
-"""Small pluggable interfaces behind the bus, scope leases, the job registry and blob storage.
+"""Small pluggable interfaces behind the bus, leases and blob storage.
 
 R11: the bus sits behind a small interface so backends are pluggable. NATS JetStream ships
 first; the in-memory backend is for tests and single-process runs.
@@ -10,8 +10,9 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Protocol
 
+from ..records.base import Records
+
 LEASE_TTL_SECONDS = 30.0
-LEASE_RENEW_SECONDS = 10.0
 
 
 class Delivery(Protocol):
@@ -50,7 +51,7 @@ class Bus(Protocol):
 
 
 class LeaseLock(Protocol):
-    """One owner per scope (R22). Leases expire unless renewed."""
+    """One owner per key: a repo being merged into, or a pull request being reviewed. Leases expire unless renewed."""
 
     async def acquire(self, key: str, owner: str) -> bool: ...
 
@@ -59,16 +60,6 @@ class LeaseLock(Protocol):
     async def release(self, key: str, owner: str) -> None: ...
 
     async def holder(self, key: str) -> str | None: ...
-
-
-class KeyValue(Protocol):
-    async def put(self, key: str, value: bytes) -> None: ...
-
-    async def get(self, key: str) -> bytes | None: ...
-
-    async def delete(self, key: str) -> None: ...
-
-    async def keys(self) -> list[str]: ...
 
 
 class BlobStore(Protocol):
@@ -81,10 +72,11 @@ class BlobStore(Protocol):
 class Backend:
     bus: Bus
     leases: LeaseLock
-    jobs: KeyValue
     blobs: BlobStore
+    records: Records
 
     async def close(self) -> None:
         closer = getattr(self.bus, "close", None)
         if closer:
             await closer()
+        await self.records.aclose()

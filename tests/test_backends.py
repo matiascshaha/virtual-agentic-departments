@@ -5,23 +5,17 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from conftest import make_backend
 
-from vdept.backends.memory import memory_backend
-from vdept.backends.nats import nats_backend
 from vdept.backends.sessions import BlobSessionStore
-from vdept.messages.naming import JobKey, Names
+from vdept.messages.naming import Names
 
 NAMES = Names("demo")
 
 
-@pytest.fixture(params=["memory", "nats"])
+@pytest.fixture(params=["memory", "real"])
 async def backend(request):
-    if request.param == "memory":
-        b = memory_backend(lease_ttl=1.0, ack_wait=1.0)
-        yield b
-        return
-    url = request.getfixturevalue("nats_url")
-    b = await nats_backend(url, NAMES, lease_ttl=1.0, ack_wait=1.0)
+    b = await make_backend(request, request.param, lease_ttl=1.0, ack_wait=1.0)
     yield b
     await b.close()
 
@@ -82,9 +76,8 @@ async def test_fan_out_subscribers_each_see_every_event(backend):
     assert a == b == [b"e1", b"e2"]
 
 
-async def test_mailbox_per_job(backend):
-    job = JobKey("req-1", "payments", "manager")
-    other = JobKey("req-1", "search", "manager")
+async def test_mailbox_per_agent(backend):
+    job, other = "manager-1", "manager-2"
     await backend.bus.publish(NAMES.mailbox(job), b"for-payments")
     await backend.bus.publish(NAMES.mailbox(other), b"for-search")
     d = await backend.bus.pull(NAMES.mailbox(job), NAMES.mailbox_consumer(job), 2)
@@ -95,7 +88,7 @@ async def test_mailbox_per_job(backend):
 
 
 async def test_lease_is_exclusive_renewable_and_expires(backend):
-    leases, key = backend.leases, "req-1/payments/manager"
+    leases, key = backend.leases, "merge/acme/backend"
     assert await leases.acquire(key, "copy-a")
     assert await leases.acquire(key, "copy-a")  # re-entrant for the holder
     assert not await leases.acquire(key, "copy-b")
@@ -109,14 +102,6 @@ async def test_lease_is_exclusive_renewable_and_expires(backend):
     assert await leases.holder(key) == "copy-b"
     await leases.release(key, "copy-b")
     assert await leases.acquire(key, "copy-c")
-
-
-async def test_job_registry(backend):
-    assert await backend.jobs.keys() == []
-    await backend.jobs.put("req-1/main/manager", b"{}")
-    assert await backend.jobs.get("req-1/main/manager") == b"{}"
-    assert await backend.jobs.keys() == ["req-1/main/manager"]
-    assert await backend.jobs.get("missing") is None
 
 
 async def test_session_store_appends_dedupes_and_loads(backend):
@@ -152,7 +137,7 @@ async def test_reading_while_another_task_overwrites_gets_a_whole_value(backend)
 
 async def test_acknowledged_mail_is_gone_after_its_reader_is_deleted(backend):
     """A worker's mailbox reader is deleted after each task, and the next task must get only what is new."""
-    job = JobKey("req-1", "main", "worker.api")
+    job = "worker-1"
     subject, durable = NAMES.mailbox(job), NAMES.mailbox_consumer(job)
     await backend.bus.publish(subject, b"read")
     await backend.bus.publish(subject, b"not acknowledged")

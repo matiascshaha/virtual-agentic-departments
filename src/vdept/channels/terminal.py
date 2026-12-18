@@ -2,30 +2,39 @@
 
 It follows the one adapter contract (R31): a channel message becomes a bus task for the
 target manager, and messages for people on humans.outbox come back to the channel. A
-person's reply is published to the inbox of the job that asked.
+person's reply goes to the mailbox of the agent that asked.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 
 from ..backends.base import Backend, Bus
 from ..messages.envelope import Envelope, new_id
-from ..messages.naming import JobKey, Names
-from ..runtime.jobs import send_to_job
+from ..messages.naming import Names, token
+from ..records.base import Agent, Task
+from ..runtime.sending import send_task, send_to_agent
 
 
-async def send_request(bus: Bus, names: Names, target: str, text: str, channel: str = "cli") -> str:
+class NoSuchAgent(Exception):
+    pass
+
+
+async def send_request(backend: Backend, names: Names, target: str, text: str, channel: str = "cli") -> str:
     request_id = new_id("req")
-    env = Envelope(type="request.new", request_id=request_id, from_="human", to=target, payload={"text": text, "channel": channel})
-    await bus.publish(names.requests(target), env.to_bytes())
+    manager = Agent(id=new_id(token(target)), request_id=request_id, role=target, branch=f"{request_id}/main")
+    task = Task(manager.id, text, {"channel": channel})
+    await backend.records.create_request(text, manager, task)
+    await send_task(backend, names, task)
     return request_id
 
 
-async def send_answer(backend: Backend, names: Names, job: str, text: str) -> None:
-    key = JobKey.parse(job)
-    env = Envelope(type="human.answer", request_id=key.request_id, from_="human", to=key.role, scope=key.scope, payload={"text": text})
-    await send_to_job(backend, names, job, env)
+async def send_answer(backend: Backend, names: Names, managers: Collection[str], agent_id: str, text: str) -> None:
+    agent = await backend.records.get_agent(agent_id)
+    if agent is None:
+        raise NoSuchAgent(f"There is no agent {agent_id!r}. Copy the id shown with the question.")
+    env = Envelope(type="human.answer", request_id=agent.request_id, from_="human", to=agent.role, payload={"text": text})
+    await send_to_agent(backend, names, managers, agent_id, env)
 
 
 async def outbox(bus: Bus, names: Names, request_id: str | None = None, from_start: bool = False) -> AsyncIterator[Envelope]:
@@ -48,4 +57,4 @@ def render(env: Envelope) -> str:
 
 def is_final(env: Envelope) -> bool:
     """The entry manager's done closes the request for the person."""
-    return env.type == "task.done" and env.to == "human" and (env.scope or "main") == "main"
+    return env.type == "task.done" and env.to == "human"

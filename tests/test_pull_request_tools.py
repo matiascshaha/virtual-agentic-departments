@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 
 import pytest
-from conftest import git, make_runtime, read_remote_file
+from conftest import git, make_backend, make_runtime, read_remote_file
 from fake_github import BOT
 from review_helpers import (
     PLAN,
@@ -15,13 +15,11 @@ from review_helpers import (
 from test_flow import TIMEOUT, collect_until_final, running
 
 from vdept import github
-from vdept.backends.nats import nats_backend
 from vdept.channels.terminal import is_final, send_request
-from vdept.messages.naming import Names
 from vdept.review.change_review.risk import Tier
 
 
-@pytest.mark.parametrize("over", ["memory", "nats"])
+@pytest.mark.parametrize("over", ["memory", "real"])
 async def test_the_manager_merges_only_through_the_reviewer(department, remotes, on_github, over, request):
     log: list[str] = []
     pull = dict(repo="backend", title="Say hello", why="Needed", risk="None", how_to_revert="Revert the merge")
@@ -50,12 +48,12 @@ async def test_the_manager_merges_only_through_the_reviewer(department, remotes,
         return "ok"
 
     backend = None
-    if over == "nats":
-        backend = await nats_backend(request.getfixturevalue("nats_url"), Names("demo"))
+    if over == "real":
+        backend = await make_backend(request, "real")
     rt, harness = make_runtime(department, {"manager": manager}, backend=backend, review_every=0.1)
     harness.answers = Model(Tier.MEDIUM)
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "Say hello")
+        req = await send_request(rt.backend, rt.names, "manager", "Say hello")
         seen = []
         with contextlib.suppress(TimeoutError):
             seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
@@ -93,7 +91,7 @@ async def test_the_merge_runs_the_checks_again_with_the_latest_main(department, 
     rt, harness = make_runtime(department, {"manager": manager}, review_every=0.1)
     harness.answers = Model()
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "Say hello")
+        req = await send_request(rt.backend, rt.names, "manager", "Say hello")
         await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert "fails once the change is merged with the latest main" in log[0]
     assert read_remote_file(remotes / "backend.git", "main", "hello.txt") is None
@@ -122,7 +120,7 @@ async def test_a_person_can_stop_a_merge_while_the_checks_run(department, remote
     rt, harness = make_runtime(department, {"manager": manager}, review_every=0.1)
     harness.answers = Model()
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "Say hello")
+        req = await send_request(rt.backend, rt.names, "manager", "Say hello")
         await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert "ana asked for changes: STOP" in log[0]
     assert read_remote_file(remotes / "backend.git", "main", "hello.txt") is None
@@ -146,7 +144,7 @@ async def test_the_manager_closes_the_reviewers_threads_but_not_a_persons(depart
     rt, harness = make_runtime(department, {"manager": manager}, review_every=0.1)
     harness.answers = Model()
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "Say hello")
+        req = await send_request(rt.backend, rt.names, "manager", "Say hello")
         await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert log[0] == "Closed." and "only a person can close it" in log[1]
     assert [thread["isResolved"] for thread in on_github.threads[1]] == [True, False]
@@ -171,7 +169,7 @@ async def test_no_pull_request_without_a_check_and_a_second_reader(department, r
 
     rt, _ = make_runtime(department, {"manager": manager})
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "Say hello")
+        req = await send_request(rt.backend, rt.names, "manager", "Say hello")
         await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert answer in log[0] and not on_github.pulls
 
@@ -188,16 +186,16 @@ async def test_two_merges_wait_for_each_other(department, remotes, on_github):
         merging = asyncio.create_task(call("merge", repo="backend"))
         await asyncio.sleep(0.3)
         assert not merging.done()
-        await rt.backend.leases.release("merge/acme/backend", "other/main/manager")
+        await rt.backend.leases.release("merge/acme/backend", "manager-other")
         log.append(await merging)
         await call("finish", status="done", summary="merged")
         return "ok"
 
     rt, harness = make_runtime(department, {"manager": manager}, review_every=0.1, renew_every=10)
     harness.answers = Model()
-    await rt.backend.leases.acquire("merge/acme/backend", "other/main/manager")
+    await rt.backend.leases.acquire("merge/acme/backend", "manager-other")
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "Say hello")
+        req = await send_request(rt.backend, rt.names, "manager", "Say hello")
         await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert log[0].startswith("Merged")
 
@@ -226,7 +224,7 @@ async def test_the_manager_can_finish_after_a_person_merged(department, remotes,
     rt, harness = make_runtime(department, {"manager": manager}, review_every=0.1)
     harness.answers = Model(Tier.MEDIUM)
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "Say hello")
+        req = await send_request(rt.backend, rt.names, "manager", "Say hello")
         await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert "already merged" in log[0] and "ERROR" not in log[1]
 
@@ -245,7 +243,7 @@ async def test_files_the_checks_leave_behind_are_not_pushed(department, remotes,
     rt, harness = make_runtime(department, {"manager": manager}, review_every=0.1)
     harness.answers = Model()
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "Say hello")
+        req = await send_request(rt.backend, rt.names, "manager", "Say hello")
         await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert read_remote_file(remotes / "backend.git", "main", "hello.txt") == "hello\n"
     for branch in ("main", on_github.pulls[1]["head"]["ref"]):

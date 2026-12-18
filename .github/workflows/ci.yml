@@ -21,6 +21,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - if: runner.os == 'macOS'  # no Docker there, so the tests use an installed Postgres
+        run: |
+          brew install postgresql@18
+          echo "$(brew --prefix postgresql@18)/bin" >> "$GITHUB_PATH"
       - run: uv sync --locked
       - run: uv run ruff check src tests evals
       - run: uv run ruff format --check src tests evals

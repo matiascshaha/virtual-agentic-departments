@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from ..github import PullRequest, read_pull
 from ..messages.envelope import Envelope
-from ..messages.naming import JobKey
 from ..review.merge_gate import Gate
 from ..review.storage import (
     FailedTries,
@@ -41,8 +40,8 @@ async def is_waiting_for_manager(rt: Runtime, pull: PullRequest) -> bool:
     requester = await load_requester(rt.backend.blobs, pull.repo, pull.number)
     if requester is None or requester.commit == pull.head:
         return False
-    record = await rt.get_record(requester.job)
-    return record is not None and record.status == "open"
+    manager = await rt.records.get_agent(requester.job)
+    return manager is not None and manager.status != "done"
 
 
 async def tell_about_push(rt: Runtime, reviewer: str, pull: PullRequest) -> None:
@@ -114,14 +113,10 @@ def gate_message(pull: PullRequest, gate: Gate) -> str:
     return "\n".join(lines)
 
 
-async def _send(rt: Runtime, reviewer: str, job: str, status: str, summary: str) -> None:
-    target = JobKey.parse(job)
-    env = Envelope(
-        type=f"task.{status}",
-        request_id=target.request_id,
-        from_=reviewer,
-        to=target.role,
-        scope=target.scope,
-        payload={"summary": summary, "job": reviewer},
-    )
-    await rt.send_to_job(job, env)
+async def _send(rt: Runtime, reviewer: str, agent_id: str, status: str, summary: str) -> None:
+    manager = await rt.records.get_agent(agent_id)
+    if manager is None:
+        return
+    payload = {"summary": summary}
+    env = Envelope(type=f"task.{status}", request_id=manager.request_id, from_=reviewer, to=manager.role, payload=payload)
+    await rt.send_to_agent(agent_id, env)

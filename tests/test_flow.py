@@ -9,15 +9,12 @@ from pathlib import Path
 
 import pytest
 import yaml
-from conftest import make_runtime, read_remote_file
+from conftest import make_backend, make_runtime, read_remote_file
 
-from vdept.backends.memory import memory_backend
-from vdept.backends.nats import nats_backend
 from vdept.channels.terminal import is_final, outbox, send_request
 from vdept.department.config import load_agent
 from vdept.harness.base import HarnessRequest
 from vdept.messages.envelope import Event
-from vdept.messages.naming import Names
 from vdept.runtime.department import start
 
 TIMEOUT = 30
@@ -36,14 +33,14 @@ async def collect_until_final(rt, request_id: str) -> list:
     return seen
 
 
-async def wait_closed(rt, job: str) -> None:
-    """The manager reports before it marks the scope closed (a crash in between re-reports rather than losing it)."""
+async def wait_closed(rt, agent_id: str) -> None:
+    """The manager reports before it is marked done (after a crash in between it reports again, rather than never)."""
     for _ in range(100):
-        record = await rt.get_record(job)
-        if record and record.status == "closed":
+        agent = await rt.records.get_agent(agent_id)
+        if agent and agent.status == "done":
             return
         await asyncio.sleep(0.05)
-    raise AssertionError(f"{job} never closed")
+    raise AssertionError(f"{agent_id} never closed")
 
 
 async def events(rt) -> list[Event]:
@@ -97,12 +94,12 @@ def manager_script(log: list[str]):
             log.append(await call("finish", status="done", summary="too early"))  # refused: criteria unmet
             log.append(await call("assign_task", role="worker", task="Add hello.txt", repos=["backend"], name="hello"))
             return "planned"
-        if "reports done" in p and "/worker.hello-" in p.split("\n")[0]:
+        if "reports done" in p and ", hello)" in p.split("\n")[0]:
             log.append(
                 await call("assign_task", role="worker", task="Review hello.txt on the team branch", repos=["backend"], name="review")
             )
             return "sent to review"
-        if "reports done" in p and "/worker.review-" in p.split("\n")[0]:
+        if "reports done" in p and ", review)" in p.split("\n")[0]:
             log.append(await call("update_plan", markdown=PLAN.format(dev="done", rev="done", tick="x")))
             log.append(await call("merge", repo="backend"))
             log.append(await call("finish", status="done", summary="hello.txt is on main"))
@@ -137,7 +134,7 @@ async def test_each_agent_is_given_the_text_of_its_file_and_its_skills(departmen
     for name in ("manager", "worker"):
         (rt.skills_dir / name).mkdir(parents=True)
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "Add a hello file")
+        req = await send_request(rt.backend, rt.names, "manager", "Add a hello file")
         await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     for name in ("manager", "worker"):
         assert load_agent(department / "agents" / f"{name}.md").prompt.strip() in given[name].system_prompt
@@ -148,9 +145,9 @@ async def test_request_planned_built_reviewed_merged(department, remotes):
     log: list[str] = []
     rt, harness = make_runtime(department, {"manager": manager_script(log), "worker": worker})
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "Add a hello file")
+        req = await send_request(rt.backend, rt.names, "manager", "Add a hello file")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
-        await wait_closed(rt, f"{req}/main/manager")
+        await wait_closed(rt, seen[-1].reply_to)
 
     final = seen[-1]
     assert is_final(final), [e.type for e in seen]
@@ -169,9 +166,10 @@ async def test_request_planned_built_reviewed_merged(department, remotes):
 
     agents = [a for a, _ in harness.calls]
     assert agents == ["manager", "worker", "manager", "worker", "manager"]
-    record = await rt.get_record(f"{req}/main/manager")
-    assert record.status == "closed" and record.open_tasks == {}
-    assert [job.rsplit("-", 1)[0] for job in record.reports] == [f"{req}/main/worker.hello", f"{req}/main/worker.review"]
+    assert await rt.records.request_status(req) == "done"
+    team = await rt.records.team(final.reply_to)
+    assert [(m.agent.role, m.agent.name, m.is_open) for m in team] == [("worker", "hello", False), ("worker", "review", False)]
+    assert [(m.task.status, m.task.result) for m in team] == [("done", "added hello.txt"), ("done", "approved")]
 
     evs = await events(rt)
     done = [(e.agent, e.type) for e in evs if e.type in ("done", "failed", "blocked")]
@@ -197,7 +195,7 @@ async def test_failing_worker_is_retried_then_reported_blocked(department):
 
     rt, _ = make_runtime(department, {"manager": manager, "worker": flaky})
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "x")
+        req = await send_request(rt.backend, rt.names, "manager", "x")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert seen[-1].type == "task.blocked" and seen[-1].payload["summary"] == "the worker keeps failing"
     assert len(attempts) == 4  # the first try and 3 retries (the header's default)
@@ -220,19 +218,16 @@ async def test_budget_errors_are_not_retried(department):
 
     rt, _ = make_runtime(department, {"manager": manager, "worker": broke})
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "x")
+        req = await send_request(rt.backend, rt.names, "manager", "x")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert len(attempts) == 1
     assert "budget" in seen[-1].payload["summary"]
 
 
-@pytest.mark.parametrize("bus", ["memory", "nats"])
-async def test_manager_job_taken_over_after_its_copy_dies(department, bus, request):
-    """Copy A hangs mid-turn without renewing; its lease expires and copy B takes the job, resuming the session."""
-    if bus == "memory":
-        backend = memory_backend(lease_ttl=1.0, ack_wait=1.5)
-    else:
-        backend = await nats_backend(request.getfixturevalue("nats_url"), Names("demo"), lease_ttl=1.0, ack_wait=1.5)
+@pytest.mark.parametrize("kind", ["memory", "real"])
+async def test_manager_taken_over_after_its_copy_dies(department, kind, request):
+    """Copy A hangs mid-turn without renewing; its lock runs out and copy B becomes that manager, resuming the session."""
+    backend = await make_backend(request, kind, lease_ttl=1.0, ack_wait=1.5)
     hung = asyncio.Event()
     resumed = []
 
@@ -251,7 +246,7 @@ async def test_manager_job_taken_over_after_its_copy_dies(department, bus, reque
     rt_a, _ = make_runtime(department, {"manager": stuck}, backend=backend, renew_every=60.0, copy_id="copy-a")
     rt_b, _ = make_runtime(department, {"manager": healthy}, backend=backend, renew_every=0.2, copy_id="copy-b")
     async with running(rt_a, ["manager"]):
-        req = await send_request(backend.bus, rt_a.names, "manager", "x")
+        req = await send_request(backend, rt_a.names, "manager", "x")
         await asyncio.wait_for(hung.wait(), TIMEOUT)
         async with running(rt_b, ["manager"]):
             seen = await asyncio.wait_for(collect_until_final(rt_b, req), TIMEOUT)
@@ -270,7 +265,7 @@ async def test_relationships_limit_who_may_message_whom(department):
     async def dev(request, call):
         replies.append(await call("send_message", to="worker", text="please test"))
         replies.append(await call("send_message", to="human", text="hi"))
-        replies.append(await call("send_message", to=request.prompt.split("Your manager's job address: ")[1].rstrip(".\n"), text="fyi"))
+        replies.append(await call("send_message", to=request.prompt.split("Your manager's agent id: ")[1].rstrip(".\n"), text="fyi"))
         return await call("finish_task", status="done", summary="ok")
 
     async def manager(request, call):
@@ -285,7 +280,7 @@ async def test_relationships_limit_who_may_message_whom(department):
 
     rt, _ = make_runtime(department, {"manager": manager, "worker": dev})
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "x")
+        req = await send_request(rt.backend, rt.names, "manager", "x")
         await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert replies[0].startswith("ERROR: you may not message worker")
     assert replies[1].startswith("ERROR: you may not message people")
@@ -303,7 +298,7 @@ async def test_scope_delegation_respects_max_depth(department):
         if "A person sent a new request" in p:
             replies.append(await call("delegate_scope", name="payments", task="build payments"))
             return "delegated"
-        if "gave you the scope `payments-" in p:
+        if "gave you the scope `payments`" in p:
             replies.append(await call("delegate_scope", name="refunds", task="too deep"))
             await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
             await call("finish", status="done", summary="payments done")
@@ -315,10 +310,10 @@ async def test_scope_delegation_respects_max_depth(department):
 
     rt, _ = make_runtime(department, {"manager": manager})
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "payments")
+        req = await send_request(rt.backend, rt.names, "manager", "payments")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert is_final(seen[-1]) and seen[-1].payload["summary"] == "all done"
-    assert f"Its manager's job address is {req}/payments-" in replies[0]
+    assert f"Its team branch is {req}/payments-" in replies[0]
     assert replies[1].startswith("ERROR: that would be 3 levels")
 
 
@@ -329,15 +324,15 @@ def test_registry_written_read_only(department: Path):
     assert path.stat().st_mode & 0o222 == 0
 
 
-async def test_full_flow_over_nats(department, remotes, nats_url):
-    backend = await nats_backend(nats_url, Names("demo"))
+async def test_full_flow_over_nats_and_postgres(department, remotes, request):
+    backend = await make_backend(request, "real")
     log: list[str] = []
     rt, harness = make_runtime(department, {"manager": manager_script(log), "worker": worker}, backend=backend)
     try:
         async with running(rt):
-            req = await send_request(rt.backend.bus, rt.names, "manager", "Add a hello file")
+            req = await send_request(rt.backend, rt.names, "manager", "Add a hello file")
             seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
-            await wait_closed(rt, f"{req}/main/manager")
+            await wait_closed(rt, seen[-1].reply_to)
         assert is_final(seen[-1]), [e.type for e in seen]
         assert read_remote_file(remotes / "backend.git", "main", "hello.txt") == "hello\n"
         assert [a for a, _ in harness.calls] == ["manager", "worker", "manager", "worker", "manager"]
@@ -363,9 +358,9 @@ async def test_manager_does_small_work_itself(department, remotes):
 
     rt, harness = make_runtime(department, {"manager": manager, "worker": worker})
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "Add a notes file")
+        req = await send_request(rt.backend, rt.names, "manager", "Add a notes file")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
-        await wait_closed(rt, f"{req}/main/manager")
+        await wait_closed(rt, seen[-1].reply_to)
     assert is_final(seen[-1]) and seen[-1].payload["summary"] == "fixed it myself", log
     assert log[1].startswith("All criteria met."), log[1]
     assert "Merged" in log[2], log[2]
@@ -397,7 +392,7 @@ async def test_manager_picks_up_workers_pushes_on_its_next_turn(department, remo
 
     rt, _ = make_runtime(department, {"manager": manager, "worker": worker})
     async with running(rt):
-        req = await send_request(rt.backend.bus, rt.names, "manager", "x")
+        req = await send_request(rt.backend, rt.names, "manager", "x")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert is_final(seen[-1]), seen[-1].payload
     assert seen_on_branch == [True]

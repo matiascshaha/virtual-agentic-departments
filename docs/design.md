@@ -10,8 +10,8 @@ fit and what happens when something fails. What the system must do is in
 
 In short:
 
-- **Managers own work, and any copy can take it over.** A manager holds each piece of work with a
-  30-second lease that it renews every 10 seconds. If a copy dies, another copy takes the work
+- **Managers own work, and any copy can take it over.** A copy holds each agent it runs with a
+  30-second lock that it renews every 10 seconds. If a copy dies, another copy takes the work
   within about a minute and resumes the same conversation.
 - **Messages go over the bus; the work goes through git.** Code lives on one team branch per piece
   of work, such as `req-42/payments`, and plans live in a separate context repo. There is no
@@ -38,8 +38,8 @@ managers are always on and workers scale to zero (R1). A department needs at lea
 `claude-opus-5-5` unless their header names another model.
 
 **Anything that must outlive a copy lives outside the agents.** A *copy* is one running instance of
-an agent; a role can have several. NATS holds the queues, mailboxes, leases, job records and saved
-model sessions. Git holds the code and the plans.
+a role; a role can have several. Postgres holds the records and the locks: every request, agent and
+task. NATS holds the queues, mailboxes and saved model sessions. Git holds the code and the plans.
 
 ```mermaid
 flowchart LR
@@ -49,10 +49,12 @@ flowchart LR
         wrk["Workers<br/>0 or more copies"]
     end
     subgraph nats["NATS"]
-        queues["Role queues and<br/>job mailboxes"]
-        state["Leases and<br/>job records"]
+        queues["Role queues and<br/>agent mailboxes"]
         sessions["Saved sessions"]
         outbox["Human outbox<br/>and events"]
+    end
+    subgraph postgres["Postgres"]
+        state["Requests, agents,<br/>tasks and locks"]
     end
     subgraph gitHost["Git host"]
         code["Code repos<br/>team branches"]
@@ -74,31 +76,35 @@ without losing anything.
 
 **NATS keeps each kind of data only as long as needed.** Queues and mailboxes drop a message once
 an agent acknowledges it. The human outbox keeps messages for 30 days and the events stream for 7.
-Leases expire after 30 seconds. Job records are never deleted, only marked closed.
+The records in Postgres are never deleted, only marked done.
 
-## 2. A request travels down a tree of jobs and back up
+## 2. A request travels down a tree of agents and back up
 
-**Everything hangs on the job.** A *job* is one agent's part of one request, named
-`request/scope/agent`, for example `req-42/main/manager`. A *scope* is the piece of the request one
-manager owns; the first is always `main`. Each job has a *mailbox*, a private queue read only by
-the copy that holds the job. The mailbox, the lease and the session id all derive from the job's
-name, so any copy can find them after a restart.
+**Everything hangs on the agent.** An *agent* is one role at work on one request, with an id that the
+code makes, such as `worker-1a2b3c4d5e`. It is not a machine: a copy takes the agent's lock and is
+that agent until it lets go. Each agent has a *mailbox*, a private queue read only by the copy that
+holds its lock. The mailbox and the session id derive from the agent's id, and the rest is in its row
+in Postgres, so any copy can find them after a restart. [Database design](database.md) has the tables.
+
+**Postgres says how things stand; NATS says that something happened.** A task is saved first and its
+message sent second. The message carries only ids, and the copy that gets it reads the task from
+Postgres. If a copy dies in between, a running manager sends the message later.
 
 ```mermaid
 sequenceDiagram
     actor P as Person
     participant RQ as Manager request queue
-    participant M as Manager job req-42/main
+    participant M as Manager of req-42/main
     participant WQ as Worker queue
     participant W as Worker
     participant H as Human outbox
     P->>RQ: vd ask (new request)
-    RQ->>M: a manager copy takes the job and its lease
+    RQ->>M: a copy takes the manager's lock
     M->>M: writes the plan and its success criteria
-    M->>WQ: assign_task, with reply_to set to its job
+    M->>WQ: assign_task saves an agent and a task
     WQ->>W: one free worker copy pulls the task
     W->>W: clones, works on the team branch, pushes
-    W->>M: done, into the job's mailbox
+    W->>M: done, into the manager's mailbox
     M->>M: check_criteria, then merge
     M->>H: done, to the person
     H->>P: vd ask prints the result
@@ -107,32 +113,33 @@ sequenceDiagram
 **Figure 2:** A request from start to finish, with one manager and one worker. Larger requests
 repeat the middle at each level of the tree.
 
-**Results find their way back through `reply_to`.** Every task carries `reply_to`, the job address
-of its sender, and the done or blocked report goes to that mailbox (R2). The entry manager has no
+**Results go back to whoever started the agent.** Its row says who that is (`manager_id`), and the done
+or blocked report goes to that mailbox (R2). The entry manager has no
 parent, so it reports to the human outbox, and `vd ask` stops when it sees that final report.
 
 **Routes can pass a result on, but the manager still hears about it.** A route in `project.yaml`,
 such as `from: worker, on: done, to: tester`, sends a result to another role, decided by
-configuration, never by a model (R21). The next role gets it as a new task that still replies to
+configuration, never by a model (R21). The next role gets it as a new task that still reports to
 the original manager, and the manager gets a note. Managers do not use routes. Who may message whom
 is open by default; an optional `relationships` list narrows it (R24).
 
 **Any agent can ask the person a question.** `message_human` puts the question in the human outbox
-with the asker's job address, and `vd reply <job> "text"` drops the answer into that job's mailbox.
+with the asker's id, and `vd reply <agent> "text"` drops the answer into that agent's mailbox.
 For a manager the answer starts a new turn. A worker sees it while it works.
 
-**A worker hears new messages while it works.** The runner checks the job's mailbox after each tool
+**A worker hears new messages while it works.** The runner checks its mailbox after each tool
 call, and once more when the worker is about to stop, and shows it what came in (R45). So a manager can
-correct a running task, using the job address that `assign_task` returns. Mail is acknowledged only once
+correct a running task, using the agent id that `assign_task` returns. Mail is acknowledged only once
 the run has succeeded, so a retry gets it again. A message that arrives after a worker's last check
-waits for the job's next task.
+waits for that worker's next task.
 
-## 3. Managers hold jobs with leases, so any copy can take over
+## 3. Managers are held with locks, so any copy can take over
 
-**A manager copy runs many jobs, but each job has exactly one owner.** For each new request or
-scope, a manager copy writes a job record, moves the message into the job's mailbox, and tries to
-take the job's *lease*: a short claim stored in NATS that lasts 30 seconds, is renewed every 10, and
-cannot be taken by anyone else while live.
+**A copy runs many managers, but each manager is run by exactly one copy.** For each new request or
+scope, a copy moves the message into that manager's mailbox and tries to take its *lock*: a claim on
+the agent's row in Postgres that lasts 30 seconds, is renewed every 10, and cannot be taken by anyone
+else while live. Every save checks the lock in the same step, so a copy that lost it can change
+nothing ([Database design](database.md#4-locks-one-machine-per-agent)).
 
 **The model runs only when mail arrives.** Each mailbox message is one *turn*, one run of the
 model. Before a turn, the manager pulls the latest plan and resets its clones to the team branch,
@@ -141,75 +148,75 @@ message is still in progress; otherwise NATS would hand it out again after 60 se
 turn, even a failed one, the manager pushes its plan and its own code changes. An idle manager
 costs one connection and no model calls.
 
-**A manager can also scale to zero between messages.** KEDA cannot watch the mailbox of each job, so
-whoever writes to an open manager job also puts a notice on a queue that KEDA watches, one per manager
-role. The notice starts a copy, which takes the job and resumes its session. It stays on the queue
+**A manager can also scale to zero between messages.** KEDA cannot watch every mailbox, so
+whoever writes to a manager at work also puts a notice on a queue that KEDA watches, one per manager
+role. The notice starts a copy, which takes the manager's lock and resumes its session. It stays on the queue
 until the mailbox is empty: while mail is waiting, being handled or held back for a retry, KEDA sees
-work and keeps a copy. A test stops the manager after every message of a request. After an upgrade,
-the setup job sends the notices for mail stored by a version that had none.
+work and keeps a copy. A test stops the manager after every message of a request.
 
-**A job that cannot start keeps the manager awake.** If its repos cannot be cloned, say, the manager
+**A manager that cannot start keeps its copy awake.** If its repos cannot be cloned, say, the manager
 keeps the mail and tries again about every 10 seconds, for as long as it takes. Once the agent's
-retries are used up (3 by default), it reports the job as blocked, one time, to the parent or the person.
+retries are used up (3 by default), it reports blocked, one time, to the parent or the person.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Open: request or scope arrives, job record written
-    Open --> Held: a copy takes the lease
+    [*] --> Open: request or scope saved
+    Open --> Held: a copy takes the lock
     Held --> Turn: a message arrives in the mailbox
     Turn --> Held: turn ends with a report, a blocked report or a failure
-    Held --> Open: copy dies or loses the lease, which expires after 30 s
+    Held --> Open: copy dies or loses the lock, which runs out after 30 s
     Turn --> Closed: finish(done), with criteria met
     Closed --> [*]
 ```
 
-**Figure 3:** The life of a manager job. Only `finish(done)` closes it; everything else returns it
+**Figure 3:** The life of a manager. Only `finish(done)` closes it; everything else returns it
 to waiting for the next message.
 
-**Closing a job is deliberate.** `finish(done)` works only when `check_criteria` passes.
+**Finishing is deliberate.** `finish(done)` works only when `check_criteria` passes.
 `finish(blocked)`, and a turn that fails after its retries, report "blocked" to the parent but
-leave the job open for the next message, such as an answer. The report is sent before the job is
-marked closed, so a crash in between repeats the report rather than losing it.
+leave the manager open for the next message, such as an answer. The report is sent before the manager is
+marked done, so a crash in between repeats the report rather than losing it.
 
-**A dead copy's jobs are picked up within about a minute.** Every 10 seconds each manager copy
-sweeps the job records and takes any open job of its role that has mail and whose lease has expired. The new owner
+**A dead copy's managers are picked up within about a minute.** Every 10 seconds each manager copy
+looks for open managers of its role that have mail and that no copy holds, and takes them. The new owner
 clones fresh, reads the plan, and resumes the same model session, because the session id comes from
-the job's name (R32). A lease is checked only between messages, so a turn already running is not
-stopped.
+the agent's id (R32). A turn already running is not stopped when its copy loses the lock, but nothing
+that it then saves is accepted.
 
 ```mermaid
 sequenceDiagram
     participant A as Manager copy A
-    participant L as Lease store
+    participant L as Postgres
     participant B as Manager copy B
-    participant MB as Job mailbox
-    A->>L: takes the lease, 30 s
+    participant MB as Manager's mailbox
+    A->>L: takes the lock, 30 s
     loop every 10 s
         A->>L: renews it
     end
     Note over A: copy A crashes
-    Note over L: lease expires within 30 s
-    B->>L: next sweep, at most 10 s later, takes the lease
+    Note over L: lock runs out within 30 s
+    B->>L: next sweep, at most 10 s later, takes the lock
     B->>B: fresh clone, reads the plan
     MB-->>B: unfinished message returns after 60 s
     B->>B: turn runs, resuming the same session
 ```
 
 **Figure 4:** Takeover after a crash. A test checks this with shortened timings: copy A hangs, and
-copy B takes the job and resumes the session.
+copy B becomes that manager and resumes the session.
 
 ## 4. A worker runs one task at a time, in a fresh clone
 
 **A worker copy pulls one task, does it, and pulls the next.** Pulling is atomic, so two copies
-never get the same task (R20). Each task a manager assigns starts a new job. The manager names it, the
-code makes the name unique, as in `worker.checkout-1a2b3c4d5e`, and the tool returns the job's
-address (R46). To go on with a job, the manager passes that address back: its tasks run in order,
-and the worker remembers the earlier ones. If another copy holds that job's lease, the task goes
+never get the same task (R20). Each task a manager assigns starts a new agent. The
+code makes its id, such as `worker-1a2b3c4d5e`, and the tool returns it; the name the manager gives is
+only a label (R46). To go on with an agent, the manager passes that id back: its tasks run in order,
+and the worker remembers the earlier ones. If another copy holds that agent's lock, the task goes
 back on the queue for 5 seconds.
 
-**The manager's record lists every job it started, and which are open.** Each turn shows it the
-list. A task is sent first and recorded second, so a crash in between can start a task twice, but
-never leaves a job on the list that nobody works on. A repeated turn is told that it is one.
+**The records list every agent a manager started, and which still have work.** Each turn shows it the
+list. A message that arrives twice does not repeat finished work: the second copy finds the task
+done, tells the manager again and stops. A manager's turn that is repeated after a crash is told that
+it is one, so that it checks the list before it assigns the same work again.
 
 **Every task starts from a fresh clone.** The worker clones the repos its header lists, the repos
 the task names and the shared library, on the team branch, plus the context repo to read the plan.
@@ -218,17 +225,17 @@ The workspace is deleted when the task ends.
 
 ```mermaid
 flowchart TD
-    pull["Pull one task from the role queue"] --> lease{"Job lease free?"}
+    pull["Pull one task from the role queue"] --> lease{"Agent's lock free?"}
     lease -- no --> later["Back on the queue, retry in 5 s"]
     lease -- yes --> clone["Fresh clone on the team branch<br/>resume the session if one exists"]
     clone --> run["Run the model<br/>heartbeat every 10 s<br/>$5 cap, 30 min limit"]
     run --> ok{"Run succeeded?"}
     ok -- yes --> push["Commit and push leftover work<br/>push context repo changes"]
-    push --> deliver["Send done or blocked<br/>to reply_to, or along a route"]
+    push --> deliver["Save the result, then send it<br/>to the manager, or along a route"]
     ok -- no --> retry{"Retries left, and<br/>not a budget error?"}
     retry -- yes --> backoff["Back on the queue<br/>after 5, 10 or 20 s"]
-    retry -- no --> blocked["Send blocked: what was tried,<br/>what failed, a next step"]
-    deliver --> cleanup["Acknowledge, release the lease,<br/>delete the workspace"]
+    retry -- no --> blocked["Save and send blocked: what was tried,<br/>what failed, a next step"]
+    deliver --> cleanup["Acknowledge, release the lock,<br/>delete the workspace"]
     blocked --> cleanup
 ```
 
@@ -252,24 +259,24 @@ nothing is pushed (R35).
 
 ## 5. Agents share work through git, one team branch per scope
 
-**Each scope gets one team branch.** It is named `<request>/<scope>`, such as `req-42/payments`,
-and starts from the parent scope's branch or the repo's default branch. Workers commit straight to
+**Each scope gets one team branch.** It is named `<request>/<scope>`, such as
+`req-42/payments-1a2b3c4d5e`, and starts from the parent scope's branch or the repo's default branch. Workers commit straight to
 it, and the manager may commit small changes too. Every agent is told never to force-push or push to
 the default branch, which changes only through a manager's merge.
 
 **Managers split large work into sub-scopes.** `delegate_scope` sends a scope to the manager role,
-and any free manager copy takes it as a new job one level down. By default a request goes at most 3
-levels deep, and each manager has at most 10 jobs that have not reported back (R3). A sub-scope merges into its
+and any free manager copy takes it as a new manager one level down. By default a request goes at most 3
+levels deep, and each manager has at most 10 agents that have not reported back (R3). A sub-scope merges into its
 parent's branch, or, with `own_pull_request`, straight into the default branch, for a piece that
 can ship alone. Every delegation starts a new scope: the code makes its name unique, so two managers
 can both call a piece `payments`.
 
 ```mermaid
 flowchart TD
-    person(["Person"]) --> m0["Entry manager<br/>job req-42/main/manager<br/>branch req-42/main, depth 0"]
-    m0 -->|assign_task| w1["worker.api<br/>commits to req-42/main"]
-    m0 -->|delegate_scope| m1["Manager copy<br/>job req-42/payments/manager<br/>branch req-42/payments, depth 1"]
-    m1 -->|assign_task| w2["worker<br/>commits to req-42/payments"]
+    person(["Person"]) --> m0["Entry manager<br/>manager-9f8e7d6c5b<br/>branch req-42/main, depth 0"]
+    m0 -->|assign_task| w1["worker-5d4c3b2a1f<br/>commits to req-42/main"]
+    m0 -->|delegate_scope| m1["Manager copy<br/>manager-1a2b3c4d5e<br/>branch req-42/payments-1a2b3c4d5e, depth 1"]
+    m1 -->|assign_task| w2["worker-0a9b8c7d6e<br/>commits to req-42/payments-1a2b3c4d5e"]
     m1 -.->|"merge when its criteria pass"| m0
     m0 -.->|"merge when its criteria pass"| main[("main")]
 ```
@@ -333,7 +340,7 @@ flowchart LR
     chart --> deploy
     deploy --> cluster
     subgraph cluster["Kubernetes cluster"]
-        setup["Setup job<br/>creates streams and queues"]
+        setup["Setup job<br/>creates tables, streams and queues"]
         natsPod[("NATS<br/>1 replica, 5Gi disk")]
         mgrPod["Manager, 1 copy"]
         wrkPod["Worker, 0 to 3 copies"]
@@ -367,19 +374,19 @@ alone is about $73 a month on either cloud.
 
 **Most failures are retried where they happen; the rest go up one level.** The retry count is
 NATS's delivery count, so a crash mid-task also uses up an attempt. A manager's failed turn follows
-the worker's rules but leaves the job open.
+the worker's rules but leaves the manager open.
 
 | What fails | What happens |
 | --- | --- |
 | A model run errors or times out | Retried 3 times after 5, 10 and 20 s, then reported as blocked |
 | A run hits its budget | Not retried; blocked, suggesting a bigger budget or a smaller task |
-| A worker copy crashes | The task returns after 60 s; the job lease frees after 30 s |
-| A manager copy dies | Another copy takes the job on its next sweep and resumes the session |
-| A manager cannot prepare a job's workspace | Reported as blocked once the retries are used up; keeps trying and keeps the mail |
+| A worker copy crashes | The task returns after 60 s; the agent's lock runs out after 30 s |
+| A manager copy dies | Another copy becomes that manager on its next sweep and resumes the session |
+| A manager's workspace cannot be prepared | Reported as blocked once the retries are used up; keeps trying and keeps the mail |
 | A push is rejected | Rebase once and push again; a failure is noted in the result |
 | Pre-commit hooks keep failing | Two tries, then commit without the hooks |
 | A merge conflicts | Aborted; the manager is asked to rebase |
-| NATS is not up yet | In the cluster, wait up to 300 s, backing off from 1 s to 10 s |
+| NATS or Postgres is not up yet | In the cluster, wait up to 300 s, backing off from 1 s to 10 s |
 
 **What cannot be retried becomes a manager's decision.** A blocked report arrives as a new turn
 with the failure details. The manager retries with feedback, reassigns, splits the work again, or
@@ -388,8 +395,8 @@ asks the person, who is involved only for decisions or when limits are hit (R35)
 ## 8. How you know it works: events, status and an eval
 
 **Every runner reports what it does as events.** Each start, finish, block, failure and manager
-turn becomes an event with the job, the agent and the cost. `vd status` replays them and prints
-each job's state, task counts, cost and last summary, with estimated totals by request and by agent.
+turn becomes an event with the agent's id, its role and the cost. `vd status` replays them and prints
+each agent's state, task counts, cost and last summary, with estimated totals by request and by agent.
 A web dashboard is planned for later (R36).
 
 **Tests run the whole department with scripted agents.** The suite runs the real runners, tools and
@@ -424,9 +431,10 @@ the person's corrections. How often it runs, and what starts it, is not decided.
 department names a Slack channel (R31), but no adapter exists yet. People use `vd ask`, `vd reply`
 and `vd status`.
 
-**The central database (R48) is designed, not built.** Requests, agents, tasks, runs and messages are
-to be kept in Postgres, with the locks and the sessions. NATS would carry only messages.
-The tables are in [Database design](database.md).
+**The central database (R48) is partly built.** Postgres keeps the requests, agents, tasks and locks.
+Runs with their cost, messages and sessions are to follow; [Database design](database.md) has the
+tables and the order. How to keep the database password from the agents is not decided, so do not use
+a cloud deployment with real data yet.
 
 **Some planned backends and protections are missing.** NATS is the only bus, though R11 allows
 others such as GCP Pub/Sub. Sessions are saved only in NATS; the Terraform samples create cloud
@@ -445,7 +453,8 @@ holds up.
 | `department/` | Loads and validates a department, its environments, routes and relationships; compiles the registry; gathers the agents' skills |
 | `messages/` | The message format and every derived name: subjects, mailboxes, branches, images |
 | `runtime/` | The manager and worker runners, their tools, plans and success criteria |
-| `backends/` | The bus, leases, job records and session store: NATS, or in memory for tests |
+| `records/` | Requests, agents, tasks and locks: Postgres, or in memory for tests; the local Postgres |
+| `backends/` | The bus, the merge and review leases, and the session store: NATS, or in memory for tests |
 | `harness/` | The model loop: the Claude Agent SDK, or scripted agents for tests |
 | `git.py` | Clones, team branches, commits and pushes |
 | `files.py` | Writing a file in one step |

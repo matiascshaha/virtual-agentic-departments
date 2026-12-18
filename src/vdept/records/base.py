@@ -1,0 +1,134 @@
+"""The central record of requests, agents and tasks, and the lock on each agent (R48).
+
+Postgres keeps it; the in-memory version is for tests. A machine that works as an agent holds
+the agent's lock. Every change to that agent's records checks the lock in the same step, so a
+machine that lost it can change nothing.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
+
+from ..messages.envelope import new_id
+
+LOCK_SECONDS = 30.0
+RENEW_SECONDS = 10.0
+RESEND_AFTER_SECONDS = 5.0  # a task without sent_at is younger than this while its sender is still at it
+
+Status = Literal["waiting", "working", "blocked", "done"]
+
+
+@dataclass
+class Agent:
+    """One agent at work: a role that was given a piece of a request. Any machine can take it on."""
+
+    id: str
+    request_id: str
+    role: str
+    branch: str
+    base_branch: str | None = None
+    manager_id: str | None = None  # the agent that started it; None for the request's first manager
+    name: str = ""  # for people to read; nothing looks an agent up by it
+    status: Status = "waiting"
+    failed_starts: int = 0  # times in a row its workspace could not be prepared
+    machine: str | None = None  # which machine holds the lock now
+
+    @property
+    def label(self) -> str:
+        return f"{self.id} ({self.name})" if self.name else self.id
+
+
+@dataclass
+class Task:
+    agent_id: str
+    instructions: str
+    details: dict[str, Any] = field(default_factory=dict)
+    id: str = field(default_factory=lambda: new_id("task"))
+    status: Status = "waiting"
+    result: str = ""
+    is_sent: bool = False
+    is_finished: bool = False  # a blocked scope is not finished: it goes on once it has its answer
+
+
+@dataclass
+class Member:
+    agent: Agent
+    task: Task  # its latest
+    is_open: bool  # whether it still has a task to report on
+
+
+@dataclass(frozen=True)
+class Lock:
+    agent_id: str
+    number: int
+
+
+class LockLost(Exception):
+    """Another machine has taken over this agent."""
+
+    def __init__(self, lock: Lock):
+        super().__init__(f"this machine no longer holds the lock on {lock.agent_id}")
+
+
+class TooManyOpen(Exception):
+    """The manager already has as many agents at work as it may have."""
+
+
+class Records(Protocol):
+    async def create_request(self, text: str, manager: Agent, task: Task) -> None:
+        """Save a request together with its first manager and that manager's task."""
+
+    async def get_agent(self, agent_id: str) -> Agent | None: ...
+
+    async def get_task(self, task_id: str) -> Task | None: ...
+
+    async def request_status(self, request_id: str) -> str | None: ...
+
+    async def latest_task(self, agent_id: str) -> Task | None: ...
+
+    async def team(self, manager_id: str) -> list[Member]:
+        """The agents this one started, oldest first."""
+
+    async def unfinished(self, role: str) -> list[str]:
+        """Agents of a role that are not done and that no machine holds."""
+
+    # Sending: a task is saved first and sent after, so a crash in between loses nothing.
+    async def unsent(self, older_than: float = RESEND_AFTER_SECONDS) -> list[Task]: ...
+
+    async def mark_sent(self, task_id: str) -> None: ...
+
+    # The lock: it runs out unless it is renewed.
+    async def take(self, agent_id: str, machine: str) -> Lock | None: ...
+
+    async def renew(self, lock: Lock) -> bool: ...
+
+    async def release(self, lock: Lock) -> None: ...
+
+    # Changes. Each raises LockLost, and changes nothing, when the lock has been taken over.
+    async def start(self, lock: Lock, agent: Agent, task: Task, limit: int | None = None) -> None:
+        """Give a task to an agent, new or known. Raises TooManyOpen when ``limit`` others have not reported back."""
+
+    async def begin(self, lock: Lock, task_id: str) -> None:
+        """Mark the agent, its task and, for a first manager, the request as being worked on."""
+
+    async def report(
+        self,
+        lock: Lock,
+        task_id: str,
+        status: Literal["blocked", "done"],
+        result: str,
+        *,
+        finished: bool,
+        agent_status: Status,
+        details: dict[str, Any] | None = None,
+        following: tuple[Agent, Task] | None = None,
+    ) -> None:
+        """Save how a task went, and in the same step the agent and task that the result goes on to."""
+
+    async def close(self, lock: Lock) -> None:
+        """Mark a manager as done and, for a first manager, the request."""
+
+    async def set_failed_starts(self, lock: Lock, count: int) -> None: ...
+
+    async def aclose(self) -> None: ...

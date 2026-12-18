@@ -19,12 +19,12 @@ MERGE_WAIT_SECONDS = 600
 
 def open_pull_request(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
-        rt, record = turn.rt, turn.record
+        rt, me = turn.rt, turn.me
         name = args["repo"]
         github_repo = rt.reviewed_github_name(name)
         if github_repo is None:
             raise ToolError(f"{name!r} is not a GitHub repo that the reviewer covers; use merge")
-        if record.base_branch:
+        if me.base_branch:
             raise ToolError("your scope merges into its parent's branch, not into main; use merge")
         ok, testing = await check_criteria(turn)
         if not ok:
@@ -36,22 +36,21 @@ def open_pull_request(turn: Turn) -> ToolSpec:
                 "and tick it once that review is clear. The pull request's own reviewer comes after that."
             )
         base = rt.project.repo(name).branch
-        commit = (await turn.repos[name]("rev-parse", f"origin/{record.branch}")).output.strip()
+        commit = (await turn.repos[name]("rev-parse", f"origin/{me.branch}")).output.strip()
         try:
-            pull = await _open_pull_of(github_repo, record.branch, base)
+            pull = await _open_pull_of(github_repo, me.branch, base)
             if pull is None:
-                pull = await open_pull(github_repo, record.branch, base, args["title"], description(args, testing))
+                pull = await open_pull(github_repo, me.branch, base, args["title"], description(args, testing))
         except GitHubError as e:
             raise ToolError(str(e)) from e
         if pull.is_draft:
             raise ToolError(f"{pull.url} is a draft, and drafts are not reviewed; mark it ready first")
         env = Envelope(
             type="task.assigned",
-            request_id=turn.job.request_id,
+            request_id=me.request_id,
             from_=turn.agent.name,
             to=rt.reviewer.name,
-            reply_to=turn.address,
-            scope=turn.job.scope,
+            reply_to=me.id,
             payload={"kind": "pull_request", "github_repo": github_repo, "number": pull.number, "commit": commit},
         )
         await rt.send(rt.names.tasks(rt.reviewer.name), env)
@@ -93,7 +92,7 @@ def close_finding(turn: Turn) -> ToolSpec:
         if github_repo is None or not args["reason"].strip():
             raise ToolError("give a repo the reviewer covers, and the reason")
         try:
-            pull = await _open_pull_of(github_repo, turn.record.branch, rt.project.repo(name).branch)
+            pull = await _open_pull_of(github_repo, turn.me.branch, rt.project.repo(name).branch)
             threads = (await read_activity(pull)).threads if pull else []
             thread = next((thread for thread in threads if thread.id == thread_id), None)
             if thread is None:
@@ -121,7 +120,7 @@ def close_finding(turn: Turn) -> ToolSpec:
 
 
 async def merge_reviewed(turn: Turn, name: str, git: Git) -> str:
-    rt, branch, base = turn.rt, turn.record.branch, turn.rt.project.repo(name).branch
+    rt, branch, base = turn.rt, turn.me.branch, turn.rt.project.repo(name).branch
     github_repo = rt.reviewed_github_name(name)
     try:
         pull = await _open_pull_of(github_repo, branch, base)
@@ -134,10 +133,10 @@ async def merge_reviewed(turn: Turn, name: str, git: Git) -> str:
         if not await _wait_for_lease(turn, key):
             raise await _try_later(turn, pull, "another merge into this repo is still running")
         try:
-            async with heartbeat(rt, None, key, owner=turn.address) as lost:
+            async with heartbeat(rt, None, lambda: rt.backend.leases.renew(key, turn.me.id)) as lost:
                 await _merge_once_tested_on_latest(turn, name, git, pull, lost)
         finally:
-            await rt.backend.leases.release(key, turn.address)
+            await rt.backend.leases.release(key, turn.me.id)
             await git("merge", "--abort", check=False)
             await discard_leftovers(git)
             await git("checkout", "-q", "-f", branch, check=False)
@@ -173,7 +172,7 @@ async def _merge_once_tested_on_latest(turn: Turn, name: str, git: Git, pull: Pu
 
 async def _wait_for_lease(turn: Turn, key: str) -> bool:
     waited = 0.0
-    while not await turn.rt.backend.leases.acquire(key, turn.address):
+    while not await turn.rt.backend.leases.acquire(key, turn.me.id):
         if waited >= MERGE_WAIT_SECONDS:
             return False
         await asyncio.sleep(turn.rt.poll_timeout)

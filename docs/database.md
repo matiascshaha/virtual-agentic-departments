@@ -1,7 +1,7 @@
 # Database design
 
-**Status: proposed on Dec 18, not built.** This is how VD would keep its records in Postgres (R48).
-How VD works today is in [Design](design.md). R-numbers point to [Requirements](requirements.md).
+**Status: designed on Dec 18. Step 1 of section 7 is built: `requests`, `agents`, `tasks` and the
+locks. The other tables are not.** This is how VD keeps its records in Postgres (R48). How VD works today is in [Design](design.md). R-numbers point to [Requirements](requirements.md).
 
 In short:
 
@@ -25,6 +25,9 @@ In short:
 There is no table for roles. A role is a file in `agents/`, and a copy of it in the database could
 differ from the file. There is no table for teams either: a team is every agent with the same
 manager.
+
+Each project has its own Postgres schema, such as `vd_my_dept`, so several projects can share one
+database. VD creates the tables when it connects.
 
 ## 2. The tables
 
@@ -58,19 +61,21 @@ session is its memory across runs.
 | --- | --- | --- |
 | `id` | `worker-1a2b3c4d5e` | The role and a random ending, made by VD |
 | `request_id` | `req-42` | |
-| `manager_id` | `manager-9f8e7d6c5b` | Empty for the request's first manager |
+| `manager_id` | `manager-9f8e7d6c5b` | The agent that started it. Empty for the request's first manager |
 | `role`, `version` | `worker`, `a1b36bc` | The role file, and the version of it that the agent used |
 | `name` | `api` | A label from its manager, for people to read. It may be empty, and nothing looks an agent up by it |
 | `status` | `working` | `waiting`, `working`, `blocked` or `done` |
 | `branch`, `base_branch` | `req-42/main` | Where its code goes. A manager's plan is in a folder of the same name |
 | `machine`, `locked_until`, `lock_number` | | The lock (section 4) |
+| `failed_starts` | `0` | How often in a row a manager's workspace could not be prepared |
 | `created_at` | | |
 
 Managers and workers share this table: they need the same columns, and a manager can have a manager.
 
-The id says nothing about the work, because everything else is a column. It replaces the job address
-of R46, such as `req-42/main/worker.api-1a2b3c4d5e`, which carries a name that the manager agent
-chose. Branches and plan folders keep a readable name, such as `req-42/payments-1a2b3c4d5e`, since
+Step 1 leaves two columns for later: `requests.conversation` comes with step 3, and `agents.version`
+with step 2.
+
+The id says nothing about the work, because everything else is a column. Branches and plan folders keep a readable name, such as `req-42/payments-1a2b3c4d5e`, since
 people see those on GitHub.
 
 ### `tasks`: what was each one told to do?
@@ -87,7 +92,7 @@ people see those on GitHub.
 
 A field gets its own column only if VD searches by it. Everything else goes in `details`, so the
 table does not grow a column each time the form does. A scope that a manager hands to another
-manager is also a task.
+manager is also a task, and so is the person's request, for its first manager.
 
 ### `runs`: what happened each time, and what did it cost?
 
@@ -130,13 +135,13 @@ session, stored as many entries.
 | `entry` | `{"type": "assistant", ...}` | The entry, exactly as Claude wrote it |
 | `created_at` | | |
 
-Today NATS keeps each session as one file, and every save rewrites all of it, which gets slower as
+Until step 4, NATS keeps each session as one file, and every save rewrites all of it, which gets slower as
 it grows. With one row per entry, a save only adds the new rows. People would rarely read this
 table, and it will be by far the largest.
 
 ## 3. From a request to a result
 
-1. The person sends a request. VD saves the request and its manager together, then rings the
+1. The person sends a request. VD saves the request, its manager and its task together, then rings the
    doorbell: it sends a NATS message with their ids.
 2. A free machine takes the message, takes the manager's lock and becomes that manager.
 3. The manager splits the work. For each piece, VD saves an agent and a task together, then sends a
@@ -155,7 +160,7 @@ table, and it will be by far the largest.
 
 | What goes wrong | What happens |
 | --- | --- |
-| VD saves the task, then crashes before it sends the message | `sent_at` is still empty. VD looks for such rows every few seconds and sends the message |
+| VD saves the task, then crashes before it sends the message | `sent_at` is still empty. Running managers look for such rows every 10 seconds and send the message |
 | The message is sent twice | The second machine finds the task done, or the agent locked, and does not do it again |
 | The worker's machine crashes | NATS hears nothing for 60 seconds and gives the message to another machine, which becomes the same agent |
 | The worker saves its result, then crashes before it tells the manager | The message comes back. The next machine sees that the task is done, tells the manager again, and stops there |
@@ -222,11 +227,16 @@ Each step is its own pull request, and VD works after each one.
 3. **Conversations with the person:** `messages`, and following up (R47).
 4. **The rest:** sessions, then what section 6 lists.
 
-## 8. Not decided yet
+## 8. Postgres on your own machine
+
+`vd dev-server` starts Postgres next to NATS. It uses the Postgres installed on the machine, or else
+the official Docker image. This Postgres has no password, answers only on that machine, and uses port
+5442 so that it does not collide with one you already run.
+
+## 9. Not decided yet
 
 - **The password.** Agents run shell commands as the same user as VD's code, so they could read it.
   On hold. It must be settled before this runs in the cloud with real data.
-- **Local Postgres:** how it starts without extra setup for the person.
 - **How long to keep things:** finished requests, sessions and the history (R44).
 - **Work that waits for other work (R49).** It needs a way to say "start this after that", most
   likely one more column on `tasks`.

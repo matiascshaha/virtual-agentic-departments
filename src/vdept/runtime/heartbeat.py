@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Awaitable, Callable
 
 from ..backends.base import Delivery
 from .shared import Runtime, log
 
 
 @contextlib.asynccontextmanager
-async def heartbeat(rt: Runtime, delivery: Delivery | None, lease_key: str | None, owner: str = ""):
-    """Keep the message from being redelivered and the lease from expiring while working."""
+async def heartbeat(rt: Runtime, delivery: Delivery | None, renew: Callable[[], Awaitable[bool]] | None):
+    """Keep the message from being redelivered and the lock from running out while working."""
     lost = asyncio.Event()
 
     async def beat() -> None:
@@ -19,11 +20,11 @@ async def heartbeat(rt: Runtime, delivery: Delivery | None, lease_key: str | Non
                 with contextlib.suppress(Exception):
                     await delivery.in_progress()
             try:
-                if lease_key is not None and not await rt.backend.leases.renew(lease_key, owner or rt.copy_id):
-                    log.warning("lost lease %s", lease_key)
+                if renew is not None and not lost.is_set() and not await renew():
+                    log.warning("%s: lost a lock; another copy has taken over", rt.copy_id)
                     lost.set()
             except Exception as e:
-                log.warning("could not renew lease %s; trying again: %s", lease_key, e)
+                log.warning("could not renew a lock; trying again: %s", e)
 
     task = asyncio.create_task(beat())
     try:

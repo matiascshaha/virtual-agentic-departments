@@ -7,3 +7,5 @@ services:
     environment: [CLAUDE_CODE_OAUTH_TOKEN]
   nats:
     extends: {file: compose.yaml, service: nats}
+  postgres:
+    extends: {file: compose.yaml, service: postgres}

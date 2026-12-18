@@ -20,6 +20,7 @@ KEDA_CRD = "scaledobjects.keda.sh"
 SECRET_KEYS = {
     "ANTHROPIC_API_KEY": "the agents cannot reach Claude",
     "GH_TOKEN": "the agents cannot clone private repos, push branches or open pull requests",
+    "VD_DATABASE": "the agents cannot reach Postgres, which keeps their records, and stop at startup",
 }
 SECRET_KEYS_TEMPLATE = '{{"secret\\n"}}{{range $k, $v := .data}}{{$k}}{{"\\n"}}{{end}}'
 KEDA_INSTALL = (
@@ -137,9 +138,9 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
             create = " ".join(_kubectl(target, "create", "secret", "generic", secret, namespaced=True))
             if not lines:
                 warnings.append(
-                    f"Secret {secret!r} is missing, so the agents have no ANTHROPIC_API_KEY or GH_TOKEN. Create it "
+                    f"Secret {secret!r} is missing, so the agents have no ANTHROPIC_API_KEY, GH_TOKEN or VD_DATABASE. Create it "
                     f"(see the README's 'Secrets' section to keep the values out of your shell history):\n  {create} "
-                    "--from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=...\n"
+                    "--from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=... --from-literal=VD_DATABASE=...\n"
                     "Or fill it from a secret manager with secrets.external in values.yaml."
                 )
             else:

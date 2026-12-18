@@ -12,17 +12,8 @@ repos: []
 # shared_library: shared
 # context_repo: context
 
-# Shared skills and MCP servers every agent loads (R10). `vd commons init` creates one.
-# The commons has one plugin per job; list the ones every agent needs here, and an agent's
-# file adds its own (for example `plugins: [first-principles]`). Web access is built in:
-# an agent opts in with `web: true` in its file.
-# commons:
-#   url: github.com/you/agent-commons
-#   ref: stable          # a tag to follow, or an exact commit to pin
-#   plugins: [requirements-doc, system-design, code-review, testing]
-
 # Agents are split by what they need, not by job title: know-how such as code review,
-# testing or system design comes from skills (the commons). Add another agent only when
+# testing or system design is a skill, listed in an agent's file (R10). Add another agent only when
 # it needs something a worker does not have: other tools in its image (a browser, say),
 # other access, or another model.
 agents:

@@ -14,9 +14,9 @@ import shutil
 from pathlib import Path
 
 from ..backends.base import Delivery
-from ..commons.fetch import CommonsError
 from ..department.config import AgentSpec
 from ..department.routing import resolve_route
+from ..department.skills import skills_of
 from ..git import Git, GitError, clone, git_env, install_commit_checks, push_work
 from ..harness.base import HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, Event
@@ -94,7 +94,7 @@ class WorkerRunner:
             async with heartbeat(rt, delivery, lease_key):
                 result, outcome, push_note = await self.execute(env, job, workspace)
             await self.settle(delivery, env, job, result, outcome, push_note)
-        except (GitError, CommonsError) as e:
+        except GitError as e:
             await self.fail_or_retry(delivery, env, job, HarnessResult(text="", is_error=True, error=str(e)))
         finally:
             await rt.backend.leases.release(lease_key, rt.copy_id)
@@ -112,7 +112,6 @@ class WorkerRunner:
             context = await clone(rt.project.repo(rt.project.context_repo), workspace / "context", self.role)
         turn = Turn(rt=rt, agent=self.agent, job=job, env=env, workspace=workspace, repos=repos, context=context)
         resume = await rt.sessions.exists(job.session_id)
-        plugins = await rt.commons_plugins(self.agent)
         request = HarnessRequest(
             agent=self.agent,
             system_prompt=system_prompt(rt, self.agent),
@@ -124,7 +123,7 @@ class WorkerRunner:
             max_budget_usd=header.max_budget_usd,
             timeout_s=header.timeout_minutes * 60,
             env=git_env(self.role),
-            plugins=plugins,
+            skills=skills_of(rt.root, self.role),
         )
         result = await rt.harness.run(request)
         push_note = ""

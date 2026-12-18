@@ -1,20 +1,15 @@
-"""The commons (R10): the Agent Plugins format, our rules, Claude Code's generated files, and fetching."""
+"""The commons: the Agent Plugins format, our rules, and Claude Code's generated files."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 
 import pytest
-import yaml
-from conftest import git, make_runtime
 from typer.testing import CliRunner
 
-from vdept.channels.terminal import is_final, outbox, send_request
 from vdept.cli import app
-from vdept.commons import authoring, fetch
-from vdept.runtime.department import start
+from vdept.commons import authoring
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -45,7 +40,7 @@ def test_claude_mcp_translation(made: Path):
         made,
         {
             "local": {"type": "stdio", "command": "./bin/server", "args": ["--data", "${PLUGIN_DATA}/db"], "env": {"MODE": "fast"}},
-            "pinned": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"], "cwd": "./work"},
+            "pinned": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.11.4"], "cwd": "./work"},
             "remote": {"type": "streamable-http", "url": "https://mcp.example.com/mcp", "headers": {"X-Tenant": "acme"}},
             "legacy": {"type": "sse", "url": "http://localhost:8080/sse"},
         },
@@ -106,7 +101,7 @@ def test_mcp_rules(made: Path, server: dict, expected: str):
     "server",
     [
         {"type": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything@2025.7.1"]},
-        {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]},
+        {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.11.4"]},
         {"type": "stdio", "command": "uvx", "args": ["--from", "some-mcp==1.2.3", "some-mcp-server"]},
         {"type": "stdio", "command": "docker", "args": ["run", "-i", "--rm", "ghcr.io/x/mcp@sha256:" + "a" * 64]},
         {"type": "stdio", "command": "python3", "args": ["./server.py"], "env": {"LOG_LEVEL": "info"}},
@@ -154,152 +149,9 @@ def test_cli_commands(tmp_path: Path):
     result = runner.invoke(app, ["commons", "init", str(target), "--owner", "Team"])
     assert result.exit_code == 0, result.output
     assert runner.invoke(app, ["commons", "check", "-p", str(target)]).exit_code == 0
-    add_mcp(target, {"s": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]}})
+    add_mcp(target, {"s": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.11.4"]}})
     failed = runner.invoke(app, ["commons", "check", "-p", str(target)])
     assert failed.exit_code == 1 and "out of date" in failed.output
     built = runner.invoke(app, ["commons", "build", "-p", str(target)])
     assert built.exit_code == 0 and "plugins/hello/.mcp.json" in built.output
     assert runner.invoke(app, ["commons", "check", "-p", str(target)]).exit_code == 0
-
-
-# --- fetching and loading ------------------------------------------------------------------
-
-
-def publish(made: Path, remote: Path) -> str:
-    """Push the commons to a bare repo, tag it stable, and return the commit."""
-    if not (made / ".git").exists():
-        git(made, "init", "-q", "-b", "main")
-        git(made, "remote", "add", "origin", str(remote))
-    git(made, "add", "-A")
-    git(made, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "-m", "release")
-    git(made, "tag", "-f", "stable")
-    git(made, "push", "-q", "-f", "origin", "main", "stable")
-    return git(made, "rev-parse", "HEAD").strip()
-
-
-async def test_resolve_and_fetch_follow_the_tag(made: Path, remote: Path, tmp_path: Path):
-    first = publish(made, remote)
-    assert await fetch.resolve(str(remote), "stable") == first
-    assert await fetch.resolve(str(remote), first) == first
-    root = await fetch.fetch(str(remote), first, tmp_path / "cache")
-    assert (root / "plugins/hello/skills/hello/SKILL.md").is_file()
-    assert fetch.plugin_paths(root, ["hello"]) == [root / "plugins/hello"]
-
-    skill = made / "plugins/hello/skills/review/SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_text("---\nname: review\ndescription: Review a change.\n---\nReview it.\n")
-    second = publish(made, remote)
-    assert second != first
-    assert await fetch.resolve(str(remote), "stable") == second  # following the tag picks up the release
-    newer = await fetch.fetch(str(remote), second, tmp_path / "cache")
-    assert (newer / "plugins/hello/skills/review/SKILL.md").is_file()
-    assert (root / "plugins/hello/skills/hello/SKILL.md").is_file() and not (root / "plugins/hello/skills/review").exists()
-
-    with pytest.raises(fetch.CommonsError, match="no tag or branch named 'nope'"):
-        await fetch.resolve(str(remote), "nope")
-    with pytest.raises(fetch.CommonsError, match="no built plugin named tools"):
-        fetch.plugin_paths(newer, ["hello", "tools"])
-
-
-def configure_commons(department: Path, remote: Path, plugins: list[str], agent_plugins: dict[str, list[str]] | None = None) -> None:
-    project = yaml.safe_load((department / "project.yaml").read_text())
-    project["commons"] = {"url": str(remote), "ref": "stable", "plugins": plugins}
-    (department / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
-    for agent, names in (agent_plugins or {}).items():
-        agent_file = department / "agents" / f"{agent}.md"
-        agent_file.write_text(agent_file.read_text().replace("\n---\n", f"\nplugins: [{', '.join(names)}]\n---\n", 1))
-
-
-async def test_agents_get_the_commons_plugins(department: Path, made: Path, remote: Path):
-    tools = made / "plugins/tools"
-    write_json(tools / "plugin.json", {"$schema": authoring.PLUGIN_SCHEMA, "name": "tools", "description": "Example MCP tools."})
-    add_mcp(made, {"time": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]}}, plugin="tools")
-    assert authoring.build(made)[1] == []
-    publish(made, remote)
-    configure_commons(department, remote, ["hello"], {"worker": ["tools"]})
-    seen: dict[str, list[str]] = {}
-
-    async def manager(request, call):
-        seen["manager"] = [p.name for p in request.plugins]
-        if "A person sent a new request" in request.prompt:
-            await call("assign_task", role="worker", task="x")
-            return "assigned"
-        await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
-        await call("finish", status="done", summary="ok")
-        return "done"
-
-    async def worker(request, call):
-        seen["worker"] = [p.name for p in request.plugins]
-        assert (request.plugins[0] / "skills/hello/SKILL.md").is_file()
-        assert json.loads((request.plugins[1] / ".mcp.json").read_text())["mcpServers"]["time"]["command"] == "uvx"
-        return await call("finish_task", status="done", summary="ok")
-
-    rt, _ = make_runtime(department, {"manager": manager, "worker": worker})
-    stop = asyncio.Event()
-    tasks = start(rt, stop)
-    try:
-        req = await send_request(rt.backend.bus, rt.names, "manager", "x")
-        async with asyncio.timeout(30):
-            async for env in outbox(rt.backend.bus, rt.names, req, from_start=True):
-                if is_final(env) or env.type == "task.blocked":
-                    break
-    finally:
-        stop.set()
-        await asyncio.gather(*tasks, return_exceptions=True)
-    assert is_final(env), env
-    assert seen == {"manager": ["hello"], "worker": ["hello", "tools"]}
-
-
-async def test_a_missing_plugin_fails_the_task_with_a_clear_reason(department: Path, made: Path, remote: Path):
-    publish(made, remote)
-    configure_commons(department, remote, ["hello"], {"worker": ["browser"]})
-
-    async def manager(request, call):
-        if "A person sent a new request" in request.prompt:
-            await call("assign_task", role="worker", task="x")
-            return "assigned"
-        await call("finish", status="blocked", summary=request.prompt.split("\n")[2])
-        return "reported"
-
-    async def worker(request, call):
-        raise AssertionError("must not run without its plugins")
-
-    rt, _ = make_runtime(department, {"manager": manager, "worker": worker})
-    stop = asyncio.Event()
-    tasks = start(rt, stop)
-    try:
-        req = await send_request(rt.backend.bus, rt.names, "manager", "x")
-        async with asyncio.timeout(30):
-            async for env in outbox(rt.backend.bus, rt.names, req, from_start=True):
-                if is_final(env) or env.type == "task.blocked":
-                    break
-    finally:
-        stop.set()
-        await asyncio.gather(*tasks, return_exceptions=True)
-    assert env.type == "task.blocked"
-    assert "no built plugin named browser" in env.payload["summary"]
-
-
-def test_validate_checks_the_commons(department: Path, made: Path, remote: Path):
-    publish(made, remote)
-    runner = CliRunner()
-    configure_commons(department, remote, ["hello"])
-    ok = runner.invoke(app, ["validate", "-p", str(department)])
-    assert ok.exit_code == 0 and "commons stable at" in ok.output, ok.output
-    configure_commons(department, remote, ["hello"], {"worker": ["browser"]})
-    bad = runner.invoke(app, ["validate", "-p", str(department)])
-    assert bad.exit_code == 1 and "agents/worker.md plugins: the commons has no built plugin named browser" in bad.output
-
-
-def test_plugins_without_a_commons_are_an_error(department: Path):
-    agent_file = department / "agents/worker.md"
-    agent_file.write_text(agent_file.read_text().replace("\n---\n", "\nplugins: [browser]\n---\n", 1))
-    result = CliRunner().invoke(app, ["validate", "-p", str(department)])
-    assert result.exit_code == 1 and "lists plugins, but project.yaml has no commons" in result.output
-
-
-def test_claude_grants_name_skills_and_mcp_servers(made: Path):
-    add_mcp(made, {"page-reader": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]}})
-    authoring.build(made)
-    # Names as Claude Code reports them: skill "hello:hello", tool "mcp__plugin_hello_page-reader__fetch".
-    assert fetch.claude_grants(made / "plugins/hello") == (["hello:hello"], ["mcp__plugin_hello_page-reader"])

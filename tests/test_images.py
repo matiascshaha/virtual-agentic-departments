@@ -5,6 +5,7 @@ VD_DOCKER=1 also builds the template department with a real Docker daemon.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import shutil
@@ -12,13 +13,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import git
-from test_commons import add_mcp, configure_commons, publish, write_json
+from conftest import edit_header, git
 from typer.testing import CliRunner
 
 from vdept.cli import app
-from vdept.commons import authoring
 from vdept.department.registry import REGISTRY_PATH, compile_registry, write_registry
+from vdept.department.skills import gather
 from vdept.department.validate import validate
 from vdept.deploy import images
 
@@ -189,114 +189,33 @@ def test_real_build(department):
         ["docker", "run", "--rm", "demo-worker:test", "vd", "validate", "--path", "/dept"], capture_output=True, text=True, check=False
     )
     assert out.returncode == 0, out.stdout + out.stderr
-    assert "OK: 2 agents" in out.stdout
+    assert "OK: 3 agents" in out.stdout
 
 
-# The commons, baked into the images (R10)
+# Each agent's own skills and MCP servers (R10)
 
 
-def tools_plugin(made: Path) -> None:
-    write_json(
-        made / "plugins/tools/plugin.json", {"$schema": authoring.PLUGIN_SCHEMA, "name": "tools", "description": "Example MCP tools."}
-    )
-    add_mcp(made, {"time": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time==2026.1.1"]}}, plugin="tools")
-    assert authoring.build(made)[1] == []
-
-
-def test_build_bakes_each_agents_plugins_at_one_commit(department, made, remote):
-    tools_plugin(made)
-    sha = publish(made, remote)
-    configure_commons(department, remote, ["hello"], {"worker": ["tools"]})
-    docker = Recorder()
-    images.build(load(department), "v1", docker=docker, log=lambda _: None)
-
-    manager_ctx, _, worker_ctx = docker.contexts[1:4]
-    assert "commons/plugins/hello/skills/hello/SKILL.md" in manager_ctx
-    assert not any(p.startswith("commons/plugins/tools/") for p in manager_ctx)
-    assert "commons/plugins/tools/.mcp.json" in worker_ctx and "commons/plugins/hello/.claude-plugin/plugin.json" in worker_ctx
-    assert worker_ctx["commons/commit"].strip() == sha
-    dockerfile = worker_ctx["Dockerfile"]
-    assert f'vdept.commons.commit="{sha}"' in dockerfile and 'vdept.commons.ref="stable"' in dockerfile
-    assert f"ENV VD_COMMONS_DIR={images.COMMONS_DIR}" in dockerfile
-    assert "RUN uvx --from mcp-server-time==2026.1.1 python -c pass" in dockerfile
-    assert "uvx" not in manager_ctx["Dockerfile"]
-    assert dockerfile.index("VD_COMMONS_DIR") < dockerfile.index("CMD ")
-
-
-def test_moving_the_commons_tag_gives_a_new_version(department, made, remote):
-    """A commons that follows a tag must change the image version when the tag moves (R10, R17)."""
-    first = publish(made, remote)
-    configure_commons(department, remote, ["hello"])
-    (department / ".gitignore").write_text(".vdept/\n")
-    commit_all(department)
+def test_an_image_holds_only_its_own_agents_skills_and_servers(department):
+    (department / "skills" / "deploy").mkdir(parents=True)
+    (department / "skills" / "deploy" / "SKILL.md").write_text("Deploy it.\n")
+    edit_header(department, "worker", "skills: [../skills/deploy]\nmcp_servers: {time: {command: uvx, args: [mcp-server-time==2026.11.4]}}")
     dept = load(department)
-    before = images.version_for(dept)
-    assert before == images.image_version(department, commons_commit=first)
-    assert before.endswith(f"-c{first[: images.COMMONS_SHA_LEN]}")
-
-    (made / "plugins" / "hello" / "README.md").write_text("A new release.\n")
-    second = publish(made, remote)  # moves the stable tag
-    after = images.version_for(dept)
-    assert after != before and after.endswith(f"-c{second[: images.COMMONS_SHA_LEN]}")
-
-    # A build names the commit it baked, without resolving the ref again; --version still wins.
-    baked = images.BakedCommons(str(remote), "stable", "f" * 40, made)
-    assert images.version_for(dept, baked=baked).endswith("-cffffffff")
-    assert images.version_for(dept, "v9") == "v9"
+    asyncio.run(gather(department, dept.agents))
+    docker = Recorder()
+    images.build(dept, "v1", agents=["manager", "worker"], docker=docker, log=lambda _: None)
+    _, manager_ctx, worker_ctx = docker.contexts
+    assert worker_ctx["dept/.vdept/skills/worker/skills/deploy/SKILL.md"] == "Deploy it.\n"
+    assert not any("skills" in path for path in manager_ctx)
+    assert "RUN uvx --from mcp-server-time==2026.11.4 python -c pass" in worker_ctx["Dockerfile"]
+    assert "uvx" not in manager_ctx["Dockerfile"]
 
 
-def test_build_and_its_version_use_one_commons_commit(department, made, remote, monkeypatch):
-    sha = publish(made, remote)
-    configure_commons(department, remote, ["hello"])
+def test_a_changed_lock_file_marks_the_version_dirty(department):
     (department / ".gitignore").write_text(".vdept/\n")
     commit_all(department)
-    seen = {}
-    monkeypatch.setattr(images, "build", lambda dept, ver, reg, agents=None, **kw: seen.update(ver=ver, baked=kw["baked"]) or [])
-    result = CliRunner().invoke(app, ["build", "-p", str(department)])
-    assert result.exit_code == 0, result.output
-    assert seen["baked"].commit == sha and seen["ver"].endswith(f"-c{sha[: images.COMMONS_SHA_LEN]}")
-
-
-def test_build_without_a_commons_bakes_nothing(department):
-    docker = Recorder()
-    images.build(load(department), "v1", docker=docker, log=lambda _: None)
-    assert not any(p.startswith("commons/") for p in docker.contexts[1])
-    assert "VD_COMMONS_DIR" not in docker.contexts[1]["Dockerfile"]
-
-
-def test_a_missing_plugin_stops_the_build(department, made, remote):
-    publish(made, remote)
-    configure_commons(department, remote, ["hello"], {"worker": ["tools"]})
-    with pytest.raises(images.ImageError, match="agents/worker.md: the commons has no built plugin named tools"):
-        images.build(load(department), "v1", docker=Recorder(), log=lambda _: None)
-
-
-def test_uvx_packages_reads_both_forms(tmp_path):
-    write_json(
-        tmp_path / ".mcp.json",
-        {
-            "mcpServers": {
-                "a": {"command": "uvx", "args": ["pkg-a==1.0"]},
-                "b": {"command": "uvx", "args": ["--from", "pkg-b==2.0", "b-server", "--flag"]},
-                "c": {"command": "npx", "args": ["-y", "pkg-c@1.0"]},
-                "d": {"type": "http", "url": "https://example.com/mcp"},
-            }
-        },
-    )
-    assert images.uvx_packages(tmp_path) == ["pkg-a==1.0", "pkg-b==2.0"]
-
-
-async def test_a_built_image_uses_its_baked_plugins_without_fetching(department, made, remote, tmp_path):
-    from conftest import make_runtime
-
-    publish(made, remote)
-    configure_commons(department, remote, ["hello"])
-    baked = tmp_path / "baked"
-    shutil.copytree(made / "plugins/hello", baked / "plugins/hello")
-    shutil.rmtree(remote)  # the commons repo is gone: only the baked copy can serve it
-    rt, _ = make_runtime(department, {})
-    rt.commons_dir = baked
-    assert await rt.commons_plugins(rt.agents["worker"]) == [baked / "plugins/hello"]
+    assert "-dirty" not in images.image_version(department)
+    (department / "vd.lock").write_text("{}\n")
+    assert "-dirty" in images.image_version(department)
 
 
 def test_web_tools_are_opt_in(department):
@@ -307,7 +226,7 @@ def test_web_tools_are_opt_in(department):
 
     def tools(agent):
         req = HarnessRequest(dept.agents[agent], "", "", department, "s", False, [], 1.0, 1.0)
-        return allowed_tools(req, [])
+        return allowed_tools(req)
 
     assert not set(WEB_TOOLS) & set(tools("worker"))
     agent_file = department / "agents" / "worker.md"

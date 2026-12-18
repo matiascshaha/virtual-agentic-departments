@@ -15,7 +15,7 @@ standard ones:
       .mcp.json                       generated for Claude Code
 
 ``check`` enforces the standard plus our own rules: MCP servers pinned to exact versions,
-no secrets, and generated files up to date. ``fetch`` gives the runner a pinned copy.
+no secrets, and generated files up to date.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from urllib.parse import urlparse
 import yaml
 
 from ..department.config import ConfigError, split_header
+from ..department.mcp_servers import SECRET_NAME, SECRET_VALUE, pin_problem
 
 PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
@@ -243,7 +244,7 @@ def _check_server(name: str, s: object, where: str, problems: list[Problem]) -> 
         ):
             problems.append(Problem(where, "cwd must start with ./, ${PLUGIN_ROOT} or ${PLUGIN_DATA} and stay inside it"))
         if isinstance(command, str):
-            pin = _pin_problem(command, args)
+            pin = pin_problem(command, args)
             if pin:
                 problems.append(Problem(where, pin))
         _check_placeholders([*args, *env.values(), *([cwd] if isinstance(cwd, str) else [])], where, problems)
@@ -275,49 +276,6 @@ def _check_server(name: str, s: object, where: str, problems: list[Problem]) -> 
         problems.append(Problem(where, f"fields not allowed for a {kind} server: {', '.join(sorted(unknown))}"))
 
 
-_NPM_PINNED = re.compile(r"^(@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*@\d+\.\d+\.\d+([-+][\w.]+)?$", re.I)
-_PY_PINNED = re.compile(r"^[A-Za-z0-9][\w.\-\[\],]*(==|@)\d+(\.\d+)*([\w.+-]*)$")
-
-
-def _first_operand(args: list[str], takes_value: set[str]) -> str | None:
-    skip = False
-    for a in args:
-        if skip:
-            skip = False
-            continue
-        if a in takes_value:
-            skip = True
-            continue
-        if not a.startswith("-"):
-            return a
-    return None
-
-
-def _pin_problem(command: str, args: list[str]) -> str | None:
-    """MCP servers run from an exact version, so a commons change is the only way they change."""
-    if command in ("npx", "bunx", "pnpx"):
-        explicit = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-p", "--package")]
-        pkg = explicit[0] if explicit else _first_operand(args, {"-c", "--call"})
-        if pkg is None or not _NPM_PINNED.match(pkg):
-            return f"pin the npm package to an exact version, for example some-mcp@1.2.3 (got {pkg!r})"
-    elif command == "uvx":
-        frm = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--from"]
-        pkg = frm[0] if frm else _first_operand(args, {"--with", "--python", "-p", "--index", "--index-url"})
-        if pkg is None or not _PY_PINNED.match(pkg):
-            return f"pin the Python package to an exact version, for example some-mcp==1.2.3 (got {pkg!r})"
-    elif command == "pipx":
-        rest = args[args.index("run") + 1 :] if "run" in args else args
-        pkg = _first_operand(rest, {"--spec", "--python"})
-        spec = [rest[i + 1] for i, a in enumerate(rest[:-1]) if a == "--spec"]
-        pkg = spec[0] if spec else pkg
-        if pkg is None or not _PY_PINNED.match(pkg):
-            return f"pin the Python package to an exact version, for example some-mcp==1.2.3 (got {pkg!r})"
-    elif command in ("docker", "podman"):
-        if not any("@sha256:" in a for a in args):
-            return "pin the container image by digest (image@sha256:...)"
-    return None
-
-
 def _check_placeholders(values: list[str], where: str, problems: list[Problem]) -> None:
     for v in values:
         for name in PLACEHOLDER_RE.findall(v):
@@ -330,20 +288,14 @@ def _check_placeholders(values: list[str], where: str, problems: list[Problem]) 
                 )
 
 
-_SECRET_VALUE = re.compile(
-    r"(sk-[A-Za-z0-9_-]{16,}|sk-ant-|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|xox[abprs]-|AKIA[0-9A-Z]{16}|-----BEGIN|eyJ[\w-]{10,}\.[\w-]{10,}\.)"
-)
-_SECRET_NAME = re.compile(r"(token|secret|password|passwd|api[_-]?key|private[_-]?key|credential|authorization|cookie)", re.I)
-
-
 def _check_secrets(mapping: dict[str, str], args: list[str], where: str, problems: list[Problem]) -> None:
     for key, value in mapping.items():
-        if _SECRET_VALUE.search(value) or (_SECRET_NAME.search(key) and value and not PLACEHOLDER_RE.fullmatch(value)):
+        if SECRET_VALUE.search(value) or (SECRET_NAME.search(key) and value and not PLACEHOLDER_RE.fullmatch(value)):
             problems.append(
                 Problem(where, f"{key} looks like a secret: secrets never go in the commons; the agent's environment supplies them")
             )
     for a in args:
-        if _SECRET_VALUE.search(a):
+        if SECRET_VALUE.search(a):
             problems.append(Problem(where, "an argument looks like a secret: secrets never go in the commons"))
 
 

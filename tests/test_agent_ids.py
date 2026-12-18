@@ -183,13 +183,14 @@ async def test_a_task_that_could_not_be_sent_goes_out_later(department, monkeypa
 async def test_a_routed_result_keeps_the_task_open_until_the_next_role_reports(department):
     add_agent(department, "tester", "Tests work, for tests.")
     edit_project(department, routes=[{"from": "worker", "on": "done", "to": "tester"}])
-    prompts = []
+    prompts, heard = [], asyncio.Event()
 
     async def manager(request, call):
         if is_new(request):
             await call("assign_task", role="worker", task="build", name="api")
             return "assigned"
         prompts.append(request.prompt)
+        heard.set()
         if "tester reports" in request.prompt:
             await call("finish", status="blocked", summary="tested")
         return "noted"
@@ -197,7 +198,11 @@ async def test_a_routed_result_keeps_the_task_open_until_the_next_role_reports(d
     async def done(request, call):
         return await call("finish_task", status="done", summary="ok")
 
-    rt, _ = make_runtime(department, {"manager": manager, "worker": done, "tester": done})
+    async def tester(request, call):
+        await heard.wait()  # still at work when the manager reads the worker's report
+        return await done(request, call)
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": done, "tester": tester})
     assert await run_request(rt) == "tested"
     first, last = prompts
     agents = [line for line in first.splitlines() if line.startswith("- ")]

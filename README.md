@@ -1,11 +1,10 @@
 # Virtual Department
 
 A department of AI agents that plans, builds, reviews and ships software together.
-Always-on **managers** own a piece of a request, plan it, split it and see it through.
-Short-lived **workers** pick up tasks, work on a shared team branch and report back. One
-general worker does most jobs; add another when a task needs different tools, access or
-context. The agents talk over a message bus, share work through git, and each runs under a
-dollar cap.
+**Managers** own a piece of a request, plan it, split it and see it through.
+**Workers** pick up tasks, work on a shared team branch and report back. One general worker
+does most jobs; add another when a task needs different tools, access or context. The agents
+talk over a message bus, share work through git, and each runs under a dollar cap.
 
 Design docs: [Requirements](docs/requirements.md) and [Design](docs/design.md).
 
@@ -64,6 +63,7 @@ name: frontend
 purpose: Works on the website and checks each change in a real browser.
 accepts: A task on the website from a manager, naming the repos and the success criteria.
 kind: worker              # or manager
+always_on: false          # true: keep a copy running. Default: true for managers, false for workers
 model: claude-opus-5-5
 environment: browser      # see Environments; leave it out for the base image
 skills: [../skills/deploy]  # folders, or links to folders on GitHub
@@ -194,10 +194,20 @@ The chart has:
 - a setup job that creates the streams and role queues (`vd setup`) on every install and upgrade
 
 `values.yaml` holds the deployment settings: the registry, the image version and the copies
-and resources per role. Managers default to one always-on copy; other roles to 0 to 3
-copies. Edit it freely: running `vd generate` again keeps your values and refreshes only the
-agents, their queues and the image version. `vd build` and `vd push` read the registry from
+and resources per role. Edit it freely: running `vd generate` again keeps your values and
+refreshes only the agents, their queues and the image version. `vd build` and `vd push` read the registry from
 it too. Channel adapters (Slack) are not in the chart yet.
+
+**Always on or not** is your choice for each agent, with `always_on` in its file. An always-on agent
+starts at `minReplicas: 1`, any other at 0: KEDA starts a copy when a message arrives, which takes
+seconds to a minute, and stops it after `cooldownSeconds` without one. Managers are always on by
+default and workers are not; the reviewer has to be. Changing `always_on` resets that agent's
+`minReplicas` the next time you run `vd generate`, which prints the change. Until then, a `minReplicas`
+you set yourself is kept. `maxReplicas` starts at 3 for workers and 1 for the others.
+
+More than one copy of a manager helps only when it has separate jobs, because one copy at a time owns a
+job and handles its messages in order. KEDA counts messages, not jobs, so several messages for one job
+can start extra copies that have nothing to do.
 
 `vd deploy` and `vd ship` are shortcuts on top of `generate` (R18), using your own kube
 context and Helm:
@@ -209,7 +219,8 @@ uv run vd deploy -n agents --context kind-dev --wait   # another namespace or cl
 ```
 
 Before installing, `vd deploy` stops if a role can scale but KEDA is not in the cluster
-(and prints the command to install it), and warns if the `<project>-secrets` secret is
+(and prints the command to install it), or if `keda.enabled` is false and an agent's `minReplicas` is 0,
+because nothing would start it. It warns if the `<project>-secrets` secret is
 missing or lacks one of its two keys. The Helm release is named after the project.
 
 ## Secrets

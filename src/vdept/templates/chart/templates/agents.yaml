@@ -25,7 +25,7 @@ spec:
         vdept/agent: {{ $name }}
         vdept/kind: {{ $a.kind }}
     spec:
-      # A copy that is asked to stop gets this long to finish its task; an unfinished task is retried.
+      # A copy that is asked to stop cancels its work at once, and the unfinished task is retried. This is only the upper limit.
       terminationGracePeriodSeconds: {{ $a.terminationGracePeriodSeconds }}
       {{- with $.Values.image.pullSecrets }}
       imagePullSecrets:

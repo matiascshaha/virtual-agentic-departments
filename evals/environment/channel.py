@@ -29,7 +29,7 @@ async def main(command: str, *args: str) -> None:
         if command == "send":
             print(await send_request(backend.bus, names, "manager", args[0]))
         elif command == "reply":
-            await send_answer(backend.bus, names, args[0], args[1])
+            await send_answer(backend, names, args[0], args[1])
         elif command == "watch":
             async for env in outbox(backend.bus, names, args[0], from_start=True):
                 print(env.model_dump_json(by_alias=True), flush=True)

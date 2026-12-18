@@ -20,6 +20,7 @@ MessageType = Literal[
     "task.blocked",
     "human.question",
     "human.answer",
+    "mail.waiting",
 ]
 
 

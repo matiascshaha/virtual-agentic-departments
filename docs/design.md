@@ -1,8 +1,8 @@
 # How the virtual department works
 
 One AI assistant works on one thing at a time, and its context fills up as the work grows. A
-virtual department spreads a software project across many agents instead. Always-on **managers**
-own pieces of a request and see them through. Short-lived **workers** pick up tasks, change code
+virtual department spreads a software project across many agents instead. **Managers**
+own pieces of a request and see them through. **Workers** pick up tasks, change code
 and report back. The agents send small messages over a
 message bus (NATS) and share the actual work through git. This document explains how the pieces
 fit and what happens when something fails. What the system must do is in
@@ -31,9 +31,10 @@ optional routes, relationships, limits and channels. `vd validate` checks it all
 and compiles a read-only registry that every agent reads to learn who else is in the department
 (R25 to R28).
 
-**There are two kinds of agent.** A **manager** is always on: it owns a piece of a request,
-plans it, hands out work and merges the result. A **worker**, the default kind, starts for a task
-and stops after, so workers can scale to zero. A department needs at least one manager. Agents run on
+**Managers and workers do the building.** A **manager** owns a piece of a request, plans it, hands
+out work and merges the result. A **worker**, the default kind, does one task at a time. Either can be
+always on, or run only while there is work: `always_on` in the agent's file decides. By default
+managers are always on and workers scale to zero (R1). A department needs at least one manager. Agents run on
 `claude-opus-5-5` unless their header names another model.
 
 **Anything that must outlive a copy lives outside the agents.** A *copy* is one running instance of
@@ -44,7 +45,7 @@ model sessions. Git holds the code and the plans.
 flowchart LR
     person(["Person<br/>vd ask, vd reply, vd status"])
     subgraph dept["The department"]
-        mgr["Managers<br/>always on"]
+        mgr["Managers<br/>always on by default"]
         wrk["Workers<br/>0 or more copies"]
     end
     subgraph nats["NATS"]
@@ -136,6 +137,17 @@ message is still in progress; otherwise NATS would hand it out again after 60 se
 turn, even a failed one, the manager pushes its plan and its own code changes. An idle manager
 costs one connection and no model calls.
 
+**A manager can also scale to zero between messages.** KEDA cannot watch the mailbox of each job, so
+whoever writes to an open manager job also puts a notice on a queue that KEDA watches, one per manager
+role. The notice starts a copy, which takes the job and resumes its session. It stays on the queue
+until the mailbox is empty: while mail is waiting, being handled or held back for a retry, KEDA sees
+work and keeps a copy. A test stops the manager after every message of a request. After an upgrade,
+the setup job sends the notices for mail stored by a version that had none.
+
+**A job that cannot start keeps the manager awake.** If its repos cannot be cloned, say, the manager
+keeps the mail and tries again about every 10 seconds, for as long as it takes. Once the agent's
+retries are used up (3 by default), it reports the job as blocked, one time, to the parent or the person.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Open: request or scope arrives, job record written
@@ -156,7 +168,7 @@ leave the job open for the next message, such as an answer. The report is sent b
 marked closed, so a crash in between repeats the report rather than losing it.
 
 **A dead copy's jobs are picked up within about a minute.** Every 10 seconds each manager copy
-sweeps the job records and takes any open job of its role whose lease has expired. The new owner
+sweeps the job records and takes any open job of its role that has mail and whose lease has expired. The new owner
 clones fresh, reads the plan, and resumes the same model session, because the session id comes from
 the job's name (R32). A lease is checked only between messages, so a turn already running is not
 stopped.
@@ -326,9 +338,15 @@ one version.
 
 **Kubernetes runs it with Helm and KEDA.** `vd generate` writes a Helm chart with one deployment
 per agent and an in-cluster NATS (R16, R18). A setup job creates the queues after each install or upgrade, so
-KEDA can watch them before any agent starts. KEDA scales workers from 0 to 3 copies as tasks wait;
-managers stay at 1. Pods get 30 minutes to stop, the task timeout, so scaling down
-does not cut a task short. `vd deploy` stops if KEDA is missing.
+KEDA can watch them before any agent starts. By default KEDA scales workers from 0 to 3 copies as
+tasks wait, and managers stay at 1; a manager with `always_on: false` scales between 0 and 1. The
+reviewer has to stay on, because it finds pull requests by looking at GitHub every minute. `vd deploy`
+stops if KEDA is missing, or if it is off and an agent would never start.
+
+**Stopping a pod cuts its work short.** A copy that is asked to stop cancels its model run at once; it
+does not use the 30 minutes the pod is given. The unfinished message comes back after 60 seconds, and
+the interrupted run counts as one of its tries. KEDA stops the last copy only when nothing is waiting or
+running, but going from several copies to fewer, or upgrading, can interrupt one that is working.
 
 **Secrets stay out of images.** Agents read one shared Kubernetes secret plus an optional
 per-agent one. Terraform samples for GCP and AWS
@@ -347,6 +365,7 @@ the worker's rules but leaves the job open.
 | A run hits its budget | Not retried; blocked, suggesting a bigger budget or a smaller task |
 | A worker copy crashes | The task returns after 60 s; the job lease frees after 30 s |
 | A manager copy dies | Another copy takes the job on its next sweep and resumes the session |
+| A manager cannot prepare a job's workspace | Reported as blocked once the retries are used up; keeps trying and keeps the mail |
 | A push is rejected | Rebase once and push again; a failure is noted in the result |
 | Pre-commit hooks keep failing | Two tries, then commit without the hooks |
 | A merge conflicts | Aborted; the manager is asked to rebase |

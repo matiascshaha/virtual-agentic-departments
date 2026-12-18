@@ -43,6 +43,9 @@ class Bus(Protocol):
     async def ensure_consumer(self, subject: str, durable: str) -> None:
         """Create the ``durable`` queue on ``subject`` before anyone pulls, so its backlog can be watched."""
 
+    async def has_messages(self, subject: str) -> bool:
+        """Whether a task or mailbox ``subject`` holds a message nobody has acknowledged yet."""
+
     async def delete_consumer(self, subject: str, durable: str) -> None: ...
 
 

@@ -23,6 +23,11 @@ def errors(root: Path) -> str:
     return "\n".join(str(i) for i in issues)
 
 
+def test_the_reviewer_cannot_scale_to_zero(department):
+    edit_header(department, "reviewer", "always_on: false")
+    assert "agents/reviewer.md: the reviewer must stay always on" in errors(department)
+
+
 def test_template_department_is_valid(department):
     dept, issues = validate(department)
     assert issues == []

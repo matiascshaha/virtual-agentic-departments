@@ -7,15 +7,17 @@ import contextlib
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 from conftest import add_agent, edit_header, make_runtime, read_remote_file
 
 from vdept.backends.memory import memory_backend
+from vdept.backends.nats import nats_backend
 from vdept.channels.terminal import is_final, outbox, send_request
 from vdept.department.config import load_agent
 from vdept.harness.base import HarnessRequest
 from vdept.messages.envelope import Event
-from vdept.messages.naming import JobKey
+from vdept.messages.naming import JobKey, Names
 from vdept.runtime.department import start
 
 TIMEOUT = 30
@@ -223,9 +225,13 @@ async def test_budget_errors_are_not_retried(department):
     assert "budget" in seen[-1].payload["summary"]
 
 
-async def test_manager_job_taken_over_after_its_copy_dies(department):
+@pytest.mark.parametrize("bus", ["memory", "nats"])
+async def test_manager_job_taken_over_after_its_copy_dies(department, bus, request):
     """Copy A hangs mid-turn without renewing; its lease expires and copy B takes the job, resuming the session."""
-    backend = memory_backend(lease_ttl=1.0, ack_wait=1.5)
+    if bus == "memory":
+        backend = memory_backend(lease_ttl=1.0, ack_wait=1.5)
+    else:
+        backend = await nats_backend(request.getfixturevalue("nats_url"), Names("demo"), lease_ttl=1.0, ack_wait=1.5)
     hung = asyncio.Event()
     resumed = []
 
@@ -251,6 +257,7 @@ async def test_manager_job_taken_over_after_its_copy_dies(department):
     assert is_final(seen[-1]) and seen[-1].payload["summary"] == "taken over and finished"
     assert resumed == [True]
     assert any(e.type == "started" and e.copy_id == "copy-b" for e in await events(rt_b))
+    await backend.close()
 
 
 async def test_relationships_limit_who_may_message_whom(department):
@@ -398,9 +405,6 @@ def test_registry_written_read_only(department: Path):
 
 
 async def test_full_flow_over_nats(department, remotes, nats_url):
-    from vdept.backends.nats import nats_backend
-    from vdept.messages.naming import Names
-
     backend = await nats_backend(nats_url, Names("demo"))
     log: list[str] = []
     rt, harness = make_runtime(department, {"manager": manager_script(log), "worker": worker}, backend=backend)

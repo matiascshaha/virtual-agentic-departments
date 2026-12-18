@@ -65,6 +65,14 @@ def needs_keda(values: dict[str, Any]) -> bool:
     return any(int(a.get("maxReplicas", 0)) > int(a.get("minReplicas", 0)) for a in agents)
 
 
+def never_run(values: dict[str, Any]) -> list[str]:
+    """Agents that start at zero copies with KEDA off. With maxReplicas 0 too, the user paused them on purpose."""
+    if (values.get("keda") or {}).get("enabled"):
+        return []
+    agents = (values.get("agents") or {}).items()
+    return [name for name, a in agents if int(a.get("minReplicas", 0)) == 0 and int(a.get("maxReplicas", 0)) > 0]
+
+
 def _kubectl(target: Target, *args: str, namespaced: bool = False) -> list[str]:
     cmd = ["kubectl"]
     if target.kube_context:
@@ -88,6 +96,11 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
         raise DeployError(
             "helm is not installed or not on PATH. Install it (https://helm.sh/docs/intro/install/), or run `vd generate` and install the chart yourself."
         )
+    if stuck := never_run(values):
+        raise DeployError(
+            f"KEDA is off in values.yaml (keda.enabled: false), so nothing would ever start {', '.join(stuck)}: minReplicas is 0. "
+            "Set minReplicas to at least 1, or turn KEDA on. To pause an agent on purpose, set maxReplicas to 0 too."
+        )
     if shutil.which("kubectl") is None:
         return ["kubectl is not on PATH, so the cluster was not checked for KEDA or the secrets."]
     warnings = []
@@ -95,7 +108,7 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
         raise DeployError(
             "KEDA is not installed in this cluster, and roles that scale need it (R18). Install it once:\n"
             f"  {KEDA_INSTALL}\n"
-            "Or set keda.enabled: false in values.yaml to run every role at its minReplicas."
+            "Or, in values.yaml, set keda.enabled: false and give every agent a minReplicas of at least 1: nothing scales then."
         )
     secrets = values.get("secrets") or {}
     secret = secrets.get("name")

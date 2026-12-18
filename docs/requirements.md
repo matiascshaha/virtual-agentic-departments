@@ -6,7 +6,7 @@
 
 The virtual department is a two-tier fleet of persistent and ephemeral agents, each built from one canonical package, deployable on any platform, running in parallel, and managed on a dollar budget. Requirements below are high level; the acceptance criteria are proposals to confirm or change.
 
-Tags: **\[placeholder\]** = proposed wording to replace; **\[restated\]** = taken from chat decisions, to confirm. Requirement IDs (R1–R37) are unchanged; R38 and R39 were added Dec 14, R40 on Dec 15, R41 and R42 on Dec 17.
+Tags: **\[placeholder\]** = proposed wording to replace; **\[restated\]** = taken from chat decisions, to confirm. Requirement IDs (R1–R37) are unchanged; R38 and R39 were added Dec 14, R40 on Dec 15, R41 and R42 on Dec 17, R43 and R44 on Dec 18.
 
 ## 2. Motivation and user story
 
@@ -28,7 +28,7 @@ Tags: **\[placeholder\]** = proposed wording to replace; **\[restated\]** = take
 | G1 | Users focus on agents, not infrastructure | R16–R19, R25–R30 |
 | G2 | Users define their own agents and orchestration; the core knows the agent and the manager | R5, R9, R10, R21, R22, R24, R41, R42 |
 | G3 | Agents work together as a department | R2, R3, R11–R15, R23, R37, R38, R39, R40 |
-| G4 | Runs at scale and persists | R1, R8, R20, R36 |
+| G4 | Runs at scale and persists | R1, R8, R20, R36, R44 |
 | G5 | Safe and affordable to run | R4, R7, R43 |
 | G6 | Works with the channels people already use | R6, R31 |
 
@@ -105,6 +105,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R20 | Per-role copies and one task at a time | Each role has a min and max copies setting in the Helm values.yaml, defaulting to 1 copy per role for personal use. Ephemeral roles scale to zero; persistent roles, such as the manager by default, stay on (R1). Max copies = 1 makes a role synchronous (for example a role that must never run twice at once). Each runner pulls one task at a time, and pulling is atomic so two copies never get the same task. An idle ephemeral role has a cold start of seconds to a minute. | Decided |
 | R32 | Agents keep their session across runs | Each agent's working context persists between runs, keyed to the job it belongs to, so when called again for that job it picks up where it left off. Sessions are saved and loaded through a pluggable session store adapter, in an object storage bucket keyed by request/scope/agent. GCS and NATS object store come first, S3 and Azure later. The scope lock (R22) stops two copies from loading the same session. An always-on manager saves its session after every message it handles. | Decided |
 | R36 | Observability | Runners publish an events topic (started, done, blocked, failed, cost), and a status command shows it. A web dashboard UI is planned for phase 2. OpenTelemetry export is optional. | Decided |
+| R44 | Backups and long-term history | Losing a disk or a server does not lose the department's open work or its agents' sessions. The user can look back at past work, such as what each request did and what it cost, for as long as they choose to keep it. | Open |
 
 ### G5 Safe and affordable to run
 
@@ -179,6 +180,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R39 | How often does the job run, and what starts it? The rest of the design is in [Design](design.md), under Not built yet. |
 | R42 | How is network access limited? |
 | R43 | When is this worth adding, and which keys does it cover? Until then, an agent can see the keys it is given. |
+| R44 | When is this worth adding, and how long is history kept by default? Should the history live in a database such as Postgres, which [self-hosted Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/self-hosted) uses for its agents, sessions and session history? NATS would still carry the messages. Until then, the cloud setup keeps open work and sessions on one disk with no backup, and events, costs included, are deleted after 7 days. |
 
 ### Cross-cutting
 

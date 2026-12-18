@@ -409,6 +409,5 @@ holds up.
 | `harness/` | The model loop: the Claude Agent SDK, or scripted agents for tests |
 | `git.py` | Clones, team branches, commits and pushes |
 | `channels/` | The terminal channel (`vd ask`, `vd reply`) and `vd status` |
-| `commons/` | `vd commons`: packages a repo of skills and MCP servers as plugins |
 | `deploy/` | Images, the Helm chart, deploy and ship |
 | `templates/` | The starter department and the chart's fixed templates |

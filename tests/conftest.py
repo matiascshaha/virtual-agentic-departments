@@ -120,17 +120,6 @@ def nats_url(tmp_path: Path):
 
 
 @pytest.fixture
-def made(tmp_path: Path) -> Path:
-    """A fresh commons, made with `vd commons init`."""
-    from vdept.commons import authoring
-
-    root = tmp_path / "agent-commons"
-    root.mkdir()
-    authoring.init(root, "agent-commons", "Matias")
-    return root
-
-
-@pytest.fixture
 def on_github(department: Path, remotes: Path, monkeypatch):
     from fake_github import BOT, FakeGitHub
 

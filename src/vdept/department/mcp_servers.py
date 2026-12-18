@@ -8,11 +8,11 @@ from typing import Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 OWN_SERVER = "vdept"  # the name of the department's own tools
-SECRET_VALUE = re.compile(
+_SECRET_VALUE = re.compile(
     r"(sk-[A-Za-z0-9_-]{16,}|sk-ant-|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|xox[abprs]-|AKIA[0-9A-Z]{16}|-----BEGIN|eyJ[\w-]{10,}\.[\w-]{10,}\.)"
 )
-SECRET_NAME = re.compile(r"(token|secret|password|passwd|api[_-]?key|private[_-]?key|credential|authorization|cookie)", re.I)
-VARIABLE = re.compile(r"\$\{(\w+)\}")
+_SECRET_NAME = re.compile(r"(token|secret|password|passwd|api[_-]?key|private[_-]?key|credential|authorization|cookie)", re.I)
+_VARIABLE = re.compile(r"\$\{(\w+)\}")
 _NPM_PINNED = re.compile(r"^(@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*@\d+\.\d+\.\d+([-+][\w.]+)?$", re.I)
 _PY_PINNED = re.compile(r"^[A-Za-z0-9][\w.\-\[\],]*(==|@)\d+(\.\d+)*([\w.+-]*)$")
 
@@ -38,12 +38,12 @@ class McpServer(BaseModel):
             raise ValueError("args and env go with a command")
         if self.url is not None and not re.match(r"^https?://\S+$", self.url):
             raise ValueError("url must start with https:// or http://")
-        if self.command is not None and (problem := pin_problem(self.command, self.args)):
+        if self.command is not None and (problem := _pin_problem(self.command, self.args)):
             raise ValueError(problem)
         for name, value in (self.env | self.headers).items():
-            if SECRET_VALUE.search(value) or (SECRET_NAME.search(name) and value and not VARIABLE.search(value)):
+            if _SECRET_VALUE.search(value) or (_SECRET_NAME.search(name) and value and not _VARIABLE.search(value)):
                 raise ValueError(f"{name} looks like a secret. Name an environment variable instead, such as ${{MY_TOKEN}}")
-        if any(SECRET_VALUE.search(text) for text in [*self.args, self.url or ""]):
+        if any(_SECRET_VALUE.search(text) for text in [*self.args, self.url or ""]):
             raise ValueError("an argument or the url looks like a secret. Name an environment variable instead, such as ${MY_TOKEN}")
         return self
 
@@ -51,7 +51,7 @@ class McpServer(BaseModel):
     def variables(self) -> set[str]:
         """The environment variables it needs."""
         texts = [*self.args, *self.env.values(), *self.headers.values(), self.url or ""]
-        return {name for text in texts for name in VARIABLE.findall(text)}
+        return {name for text in texts for name in _VARIABLE.findall(text)}
 
     @property
     def python_package(self) -> str | None:
@@ -60,7 +60,7 @@ class McpServer(BaseModel):
         return package and (package if "==" in package else package.replace("@", "==", 1))
 
 
-def pin_problem(command: str, args: list[str]) -> str | None:
+def _pin_problem(command: str, args: list[str]) -> str | None:
     """A server runs from an exact version, so it changes only when its definition does."""
     if command in ("npx", "bunx", "pnpx"):
         explicit = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-p", "--package")]

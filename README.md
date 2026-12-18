@@ -113,18 +113,6 @@ deployed agent downloads neither and needs no GitHub access for them.
 Web access is separate: the Agent SDK has WebFetch and WebSearch built in. An agent that
 needs them opts in with `web: true` in its file; agents without it get no web tools.
 
-### A repo of plugins for Claude Code and Codex
-
-If you keep skills in a repo of your own and also want to install them in Claude Code or Codex,
-`vd commons` packages them in the [Agent Plugins](https://github.com/agentplugins/agent-plugins-spec)
-format. Departments don't need it: they link to skills in any repo.
-
-```sh
-uv run vd commons init my-commons --owner me   # a repo with one example plugin
-uv run vd commons build -p my-commons          # regenerate the catalog and Claude Code's files
-uv run vd commons check -p my-commons          # for CI: the standard, exact pins, no secrets
-```
-
 ## Images (build and push)
 
 Each agent runs from its own image: the library's base image plus the department, started as
@@ -298,7 +286,6 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
 | `channels/` | The terminal channel and the status view |
 | `deploy/` | The base image and one image per agent; the Helm chart; deploy and ship |
-| `commons/` | `vd commons`: packages a repo of skills and MCP servers as plugins |
 | `templates/` | The department `vd init` creates, and the chart's fixed templates |
 
 ## Tests

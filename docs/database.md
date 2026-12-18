@@ -1,0 +1,211 @@
+# Database design
+
+**Status: proposed on Dec 18, not built.** This is how VD would keep its records in Postgres (R48).
+How VD works today is in [Design](design.md). R-numbers point to [Requirements](requirements.md).
+
+In short:
+
+- **Five tables hold the work:** what was asked, who is on it, what each agent was told to do, what
+  happened each time, and who said what to whom.
+- **NATS is the doorbell, Postgres is the notebook.** A NATS message says that something happened.
+  The database says how things stand now. If a message is out of date, the database is right.
+- **An agent is not a machine.** `worker.api` is a name that a machine takes on while it works. If
+  the machine dies, another one takes the same name and goes on with the same memory.
+- **VD's code writes every row, not the AI,** so records cannot be forgotten or made up.
+
+## 1. What lives where
+
+| Place | What it holds |
+| --- | --- |
+| Postgres | Requests, agents, tasks, runs, messages, locks, saved Claude conversations |
+| NATS | Messages on their way: the queue of each role, and the inbox of each agent |
+| Git | Code, each manager's plan, and the roles (`agents/*.md`) |
+
+There is no table for roles. A role is a file in `agents/`, and a copy of it in the database could
+differ from the file. There is no table for teams either: a team is every agent with the same
+manager.
+
+## 2. The tables
+
+```mermaid
+erDiagram
+    requests ||--|{ agents : "is worked on by"
+    agents |o--o{ agents : "manages"
+    agents ||--o{ tasks : "is given"
+    agents ||--o{ runs : "does"
+    tasks |o--o{ runs : "is tried in"
+    requests ||--o{ messages : "has"
+```
+
+**Figure 1:** A request has agents. Agents have tasks, and each try at a task is a run.
+
+### `requests`: what did the person ask for?
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `id` | `req-42` | |
+| `text` | Build the payments page | What the person wrote |
+| `status` | `working` | `working`, `blocked` or `done` |
+| `conversation` | `slack:payments/thread-981` | Where the person wrote it (section 5) |
+| `created_at`, `finished_at` | | |
+
+### `agents`: who is on it?
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `id` | `req-42/main/worker.api-1a2b` | The job address that VD already makes (R46) |
+| `request_id` | `req-42` | |
+| `manager_id` | `req-42/main/manager` | Empty for the request's first manager |
+| `role`, `version` | `worker`, `a1b36bc` | The role file, and the version of it that the agent used |
+| `name` | `api` | The name its manager gave it |
+| `status` | `working` | `waiting`, `working`, `blocked` or `done` |
+| `branch`, `base_branch` | `req-42/main` | Where its code goes |
+| `machine`, `locked_until`, `lock_number` | | The lock (section 4) |
+| `created_at` | | |
+
+Managers and workers share this table: they need the same columns, and a manager can have a manager.
+
+### `tasks`: what was each one told to do?
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `id` | `task-1` | |
+| `agent_id` | `req-42/main/worker.api-1a2b` | One agent can get several tasks |
+| `instructions` | Build an API with two endpoints | The manager's own words |
+| `details` | `{"criteria": ["Both return 200"], "repos": ["backend"]}` | The rest of the form |
+| `status` | `done` | `waiting`, `working`, `blocked` or `done` |
+| `result` | Added two endpoints | What the agent reported |
+| `created_at`, `sent_at`, `finished_at` | | `sent_at` is empty until the message has gone out |
+
+A field gets its own column only if VD searches by it. Everything else goes in `details`, so the
+table does not grow a column each time the form does. A scope that a manager hands to another
+manager is also a task.
+
+### `runs`: what happened each time, and what did it cost?
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `id` | `run-2` | One row each time Claude is started |
+| `agent_id`, `task_id` | | `task_id` is empty when a manager reads a message or a report |
+| `machine` | `pod-c` | |
+| `started_at`, `ended_at` | | No `ended_at` means that it is still running, or that it crashed |
+| `result` | `done` | `done`, `blocked`, `failed` or `crashed` |
+| `cost_usd` | `0.80` | Empty when unknown, never 0: Claude reports the cost at the end, so a crash loses it |
+
+A crashed machine cannot write its own last line. The next machine that takes the lock marks the
+unfinished run as `crashed`.
+
+### `messages`: who said what to whom?
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `id`, `request_id` | `msg-1`, `req-42` | |
+| `sender`, `recipient` | | An agent's id, or `person` |
+| `text` | Use Postgres instead | |
+| `created_at`, `sent_at`, `read_at` | | `read_at` stops the same message from being shown twice |
+
+This covers messages between agents, questions to the person, and the person's answers and
+follow-ups. A finished task's report is not repeated here: it is in `tasks.result`.
+
+### Saved conversations
+
+Each agent's conversation with Claude also moves into Postgres, one row per entry. Today every save
+rewrites the whole conversation, which gets slower as it grows. VD uses these rows to give an agent
+its memory back; people would rarely read them.
+
+## 3. From a request to a result
+
+1. The person sends a request. VD saves the request and its manager together, then rings the
+   doorbell: it sends a NATS message with their ids.
+2. A free machine takes the message, takes the manager's lock and becomes that manager.
+3. The manager splits the work. For each piece, VD saves an agent and a task together, then sends a
+   message:
+
+   ```json
+   {"type": "task.assigned", "request_id": "req-42", "agent_id": "req-42/main/worker.api-1a2b", "task_id": "task-1"}
+   ```
+
+4. A free machine takes the message, takes the agent's lock and reads the task. VD puts the prompt
+   together from the role file and the task's row. The prompt itself is never in the message.
+5. The worker finishes. VD saves the result, tells the manager, and only then tells NATS that the
+   message is handled.
+
+**Whatever crashes, the work goes on:**
+
+| What goes wrong | What happens |
+| --- | --- |
+| VD saves the task, then crashes before it sends the message | `sent_at` is still empty. VD looks for such rows every few seconds and sends the message |
+| The message is sent twice | The second machine finds the task done, or the agent locked, and does not do it again |
+| The worker's machine crashes | NATS hears nothing for 60 seconds and gives the message to another machine, which becomes the same agent |
+| The worker saves its result, then crashes before it tells the manager | The message comes back. The next machine sees that the task is done, tells the manager again, and stops there |
+
+## 4. Locks: one machine per agent
+
+Two machines must never be the same agent at once. They would tangle its conversation, do the work
+twice and cost twice as much. It can happen when:
+
+- a machine only looks dead, because its network dropped, and comes back after another took over;
+- several reports reach an idle manager at once, and several machines wake up for them;
+- a follow-up task is taken by a second machine while the agent is still working.
+
+**The lock is a lease: a lock that runs out.** To take it, a machine writes its name and a time 30
+seconds ahead in the agent's row. It moves that time forward every 10 seconds while it works. If it
+crashes, the lock runs out by itself. If the agent is busy, its task goes back on the queue and is
+tried again a few seconds later, as today.
+
+Three rules keep it safe:
+
+- **Taking the lock is one step.** When two machines try at once, Postgres lets only one succeed.
+- **Every save checks the lock in the same step.** `lock_number` goes up each time the lock is
+  taken. A machine that comes back with an old number is refused, and stops. The machine's name is
+  not enough, because copies started with `vd run --copies` share one.
+- **Only the database's clock counts,** since the machines' clocks can differ.
+
+This protects the records, not the code. A machine that lost its lock could still push to git until
+its next save.
+
+Locks built into Postgres do not fit a 30-minute task. A
+[row lock](https://www.postgresql.org/docs/current/explicit-locking.html) needs a transaction that
+stays open all that time, and an advisory lock needs a database connection of its own for every busy
+agent.
+
+## 5. Following up (R47)
+
+The `conversation` column tells VD which request a message belongs to: the newest one with that
+conversation.
+
+- **Slack:** a new message starts a request, and a reply in its thread goes to that request.
+- **Terminal:** `vd ask` starts a request. `vd reply "Also add refunds"` goes to the latest request
+  sent from that folder.
+
+If the request is finished, VD sets it back to `working` and gives the message to the same manager,
+which still has its memory.
+
+## 6. What stays in NATS at first
+
+Two things do not belong to an agent, so the tables above do not cover them:
+
+- **Two other locks:** one lets a single agent at a time merge into a repo, and one lets a single
+  reviewer at a time look at a pull request.
+- **The reviewer's notes** on each pull request.
+
+They work today and can stay where they are. R48 wants all lasting state in Postgres, so they move
+in the last step.
+
+## 7. Order of work
+
+Each step is its own pull request, and VD works after each one.
+
+1. **Records and locks:** `requests`, `agents` and `tasks`, with Postgres running locally.
+2. **Runs:** `runs`, and `vd status` reads from the database. Managers can look up their workers.
+3. **Conversations with the person:** `messages`, and following up (R47).
+4. **The rest:** saved Claude conversations, then what section 6 lists.
+
+## 8. Not decided yet
+
+- **The password.** Agents run shell commands as the same user as VD's code, so they could read it.
+  On hold. It must be settled before this runs in the cloud with real data.
+- **Local Postgres:** how it starts without extra setup for the person.
+- **How long to keep things:** finished requests, and the history (R44).
+- **Work that waits for other work (R49).** It needs a way to say "start this after that", most
+  likely one more column on `tasks`.

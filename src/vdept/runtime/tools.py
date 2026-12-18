@@ -90,7 +90,7 @@ def _send_message(turn: Turn) -> ToolSpec:
                 raise ToolError(f"{to!r} is not a job address (request/scope/agent)") from e
             if not can_message(rt.registry, turn.agent.name, target.role):
                 raise ToolError(f"you may not message {target.role} (relationships in project.yaml)")
-            job = await rt.get_record(to)
+            job = await rt.get_record("/".join(token(part) for part in to.split("/", 2)))
             if job and job.status == "closed":
                 raise ToolError(f"{to} is already finished and reads no more messages")
             await rt.send_to_job(

@@ -148,3 +148,15 @@ async def test_reading_while_another_task_overwrites_gets_a_whole_value(backend)
     writing = asyncio.create_task(overwrite())
     async with asyncio.timeout(20):
         await asyncio.gather(writing, *(read() for _ in range(5)))
+
+
+async def test_acknowledged_mail_is_gone_after_its_reader_is_deleted(backend):
+    """A worker's mailbox reader is deleted after each task, and the next task must get only what is new."""
+    job = JobKey("req-1", "main", "worker.api")
+    subject, durable = NAMES.mailbox(job), NAMES.mailbox_consumer(job)
+    await backend.bus.publish(subject, b"read")
+    await backend.bus.publish(subject, b"not acknowledged")
+    await (await backend.bus.pull(subject, durable, 2)).ack()
+    assert (await backend.bus.pull(subject, durable, 2)).data == b"not acknowledged"
+    await backend.bus.delete_consumer(subject, durable)
+    assert (await backend.bus.pull(subject, durable, 2)).data == b"not acknowledged"

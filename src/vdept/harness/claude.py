@@ -15,6 +15,7 @@ from typing import Any
 from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKError,
+    HookMatcher,
     ResultMessage,
     create_sdk_mcp_server,
     query,
@@ -29,6 +30,7 @@ SERVER = OWN_SERVER
 BUILTIN_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "TodoWrite"]
 READ_ONLY_TOOLS = ["Read", "Glob", "Grep"]
 NO_GITHUB_TOKEN = {"GH_TOKEN": "", "GITHUB_TOKEN": ""}
+MAIL_EVENTS = ("PostToolUse", "PostToolUseFailure", "Stop")
 WEB_TOOLS = ["WebFetch", "WebSearch"]  # built into the SDK; an agent opts in with `web: true`
 
 
@@ -51,6 +53,21 @@ def _sdk_tool(spec: ToolSpec):
         return {"content": [{"type": "text", "text": text}]}
 
     return tool(spec.name, spec.description, spec.schema)(handler)
+
+
+def _mail_hooks(request: HarnessRequest) -> dict[str, list[HookMatcher]] | None:
+    """Show the agent new mail after each tool call. Mail found when it is about to stop keeps it going."""
+    new_mail = request.new_mail
+    if new_mail is None:
+        return None
+
+    async def show_mail(hook_input: Any, _tool_use_id: str | None, _context: Any) -> dict[str, Any]:
+        mail = await new_mail()
+        if not mail:
+            return {}
+        return {"hookSpecificOutput": {"hookEventName": hook_input["hook_event_name"], "additionalContext": mail}}
+
+    return {event: [HookMatcher(hooks=[show_mail])] for event in MAIL_EVENTS}
 
 
 def _sdk_server(server: McpServer) -> dict[str, Any]:
@@ -89,6 +106,7 @@ class ClaudeHarness:
             session_id=None if request.resume else request.session_id,
             setting_sources=[],
             env=request.env,
+            hooks=_mail_hooks(request),
             plugins=[{"type": "local", "path": str(request.skills)}] if request.skills else [],
         )
         result = await _last_result(request.prompt, options, request.timeout_s)

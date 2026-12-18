@@ -25,7 +25,7 @@ class JobKey:
 
     request_id: str
     scope: str
-    agent: str  # role, or role plus a worker label such as worker.checkout
+    agent: str  # a manager role, or a worker role and a label the code made, such as worker.api-1a2b3c4d5e (R46)
 
     def __str__(self) -> str:
         return f"{self.request_id}/{self.scope}/{self.agent}"
@@ -51,6 +51,10 @@ class JobKey:
     @property
     def role(self) -> str:
         return self.agent.split(".", 1)[0]
+
+    @property
+    def label(self) -> str:
+        return self.agent.partition(".")[2]
 
 
 @dataclass(frozen=True)

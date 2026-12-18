@@ -135,6 +135,10 @@ class MemoryBus:
                 if index >= len(self._log):
                     await self._cond.wait()
 
+    async def has_messages(self, subject: str) -> bool:
+        acked = set().union(*(c.acked for c in self._consumers.values()))
+        return any(msg.subject == subject and msg.seq not in acked for msg in self._log)
+
     async def delete_consumer(self, subject: str, durable: str) -> None:
         self._consumers.pop(durable, None)
 

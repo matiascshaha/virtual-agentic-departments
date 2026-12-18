@@ -19,6 +19,7 @@ from ..department.registry import Registry
 from ..git import Git
 from ..harness.base import Harness
 from ..messages.envelope import Envelope, Event
+from ..messages.mail import send_to_job
 from ..messages.naming import JobKey, Names
 from ..review.reviewed_repos import reviewed_repos
 
@@ -101,7 +102,7 @@ class Runtime:
         await self.backend.bus.publish(subject, env.to_bytes())
 
     async def send_to_job(self, job: str, env: Envelope) -> None:
-        await self.send(self.names.mailbox(JobKey.parse(job)), env)
+        await send_to_job(self.backend, self.names, job, env)
 
     async def event(self, event: Event) -> None:
         try:

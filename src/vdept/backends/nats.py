@@ -132,6 +132,10 @@ class NatsBus:
         finally:
             await sub.unsubscribe()
 
+    async def has_messages(self, subject: str) -> bool:
+        info = await self.js.stream_info(self._stream_for(subject), subjects_filter=subject)
+        return bool(info.state.subjects)
+
     async def delete_consumer(self, subject: str, durable: str) -> None:
         sub = self._subs.pop(durable, None)
         if sub is not None:

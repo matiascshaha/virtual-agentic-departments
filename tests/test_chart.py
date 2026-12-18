@@ -14,6 +14,7 @@ import subprocess
 import nats
 import pytest
 import yaml
+from conftest import add_agent, edit_header
 from typer.testing import CliRunner
 
 from vdept.cli import app
@@ -48,7 +49,7 @@ def test_managers_stay_on_and_workers_scale_from_zero(department):
     reviewer = values["agents"]["reviewer"]
     assert (reviewer["kind"], reviewer["minReplicas"], reviewer["maxReplicas"]) == ("reviewer", 1, 1)
     assert worker["queues"] == [{"stream": "VD_DEMO_WORK", "consumer": "role-worker"}]
-    assert [q["consumer"] for q in manager["queues"]] == ["requests-manager", "role-manager"]
+    assert [q["consumer"] for q in manager["queues"]] == ["requests-manager", "role-manager", "mail-manager"]
     assert worker["cooldownSeconds"] == worker["terminationGracePeriodSeconds"] == 30 * 60
 
 
@@ -67,6 +68,52 @@ def test_regenerating_keeps_user_values_and_follows_the_department(department):
     assert again["agents"]["worker"]["resources"] == {"limits": {"memory": "2Gi"}}
     assert again["nats"]["url"] == "nats://bus:4222" and again["nats"]["enabled"] is False
     assert set(again["agents"]) == {"manager", "reviewer", "worker"}
+
+
+def test_an_agents_file_decides_whether_it_is_always_on(department):
+    edit_header(department, "manager", "always_on: false")
+    edit_header(department, "worker", "always_on: true")
+    _, values, _ = generate(department)
+    copies = {name: (a["minReplicas"], a["maxReplicas"]) for name, a in values["agents"].items()}
+    assert copies == {"manager": (0, 1), "worker": (1, 3), "reviewer": (1, 1)}
+
+
+def test_users_min_copies_are_kept_until_the_agents_file_changes(department):
+    out, values, _ = generate(department)
+    values["agents"]["manager"]["minReplicas"] = values["agents"]["manager"]["maxReplicas"] = 2
+    (out / "values.yaml").write_text(yaml.safe_dump(values))
+    _, again, output = generate(department)
+    assert again["agents"]["manager"]["minReplicas"] == 2 and "minReplicas" not in output
+
+    edit_header(department, "manager", "always_on: false")
+    _, changed, output = generate(department)
+    assert (changed["agents"]["manager"]["minReplicas"], changed["agents"]["manager"]["maxReplicas"]) == (0, 2)
+    assert "manager: minReplicas 2 -> 0, because its file now lets it scale to zero" in output
+
+    changed["agents"]["manager"]["minReplicas"] = 1
+    (out / "values.yaml").write_text(yaml.safe_dump(changed))
+    _, kept, _ = generate(department)
+    assert kept["agents"]["manager"]["minReplicas"] == 1
+
+
+def test_a_new_kind_that_changes_min_copies_is_explained(department):
+    add_agent(department, "lead")
+    generate(department)
+    edit_header(department, "lead", "kind: manager")
+    _, values, output = generate(department)
+    assert values["agents"]["lead"]["minReplicas"] == 1
+    assert "lead: minReplicas 0 -> 1, because its file now keeps it always on" in output
+
+
+def test_a_chart_from_before_always_on_follows_the_agents_file(department):
+    out, values, _ = generate(department)
+    for agent in values["agents"].values():
+        del agent["alwaysOn"]
+    values["agents"]["worker"]["minReplicas"] = 2
+    (out / "values.yaml").write_text(yaml.safe_dump(values))
+    edit_header(department, "manager", "always_on: false")
+    _, again, _ = generate(department)
+    assert (again["agents"]["manager"]["minReplicas"], again["agents"]["worker"]["minReplicas"]) == (0, 2)
 
 
 def test_build_and_push_read_the_registry_from_values(department, monkeypatch):
@@ -101,7 +148,7 @@ def test_setup_creates_the_role_queues(department, nats_url):
         return found
 
     consumers = asyncio.run(names())
-    assert consumers == {"requests-manager", "role-manager", "role-reviewer", "role-worker"}
+    assert consumers == {"mail-manager", "requests-manager", "role-manager", "role-reviewer", "role-worker"}
     again = CliRunner().invoke(app, ["setup", "-p", str(department), "--nats", nats_url])
     assert again.exit_code == 0, again.output
 
@@ -121,6 +168,20 @@ def test_helm_renders_the_chart(department):
     reviewer = next(d for d in docs if (d["kind"], d["metadata"]["name"]) == ("Deployment", "demo-reviewer"))
     secrets = [source["secretRef"]["name"] for source in reviewer["spec"]["template"]["spec"]["containers"][0]["envFrom"]]
     assert secrets == ["demo-secrets", "demo-reviewer-secrets"], "its own keys come last, so they win"
+
+
+@pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
+def test_helm_scales_an_ephemeral_manager_and_keeps_an_always_on_worker(department):
+    edit_header(department, "manager", "always_on: false")
+    edit_header(department, "worker", "always_on: true")
+    out, _, _ = generate(department, "--registry", "ghcr.io/me")
+    rendered = subprocess.run(["helm", "template", "demo", str(out)], check=True, capture_output=True, text=True).stdout
+    docs = {(d["kind"], d["metadata"]["name"]): d["spec"] for d in yaml.safe_load_all(rendered) if d and "spec" in d}
+    manager, worker = docs["ScaledObject", "demo-manager"], docs["ScaledObject", "demo-worker"]
+    assert (manager["minReplicaCount"], manager["maxReplicaCount"]) == (0, 1)
+    assert [t["metadata"]["consumer"] for t in manager["triggers"]] == ["requests-manager", "role-manager", "mail-manager"]
+    assert (worker["minReplicaCount"], worker["maxReplicaCount"]) == (1, 3)
+    assert "replicas" not in docs["Deployment", "demo-manager"]
 
 
 @pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")

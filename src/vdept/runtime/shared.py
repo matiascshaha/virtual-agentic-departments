@@ -11,8 +11,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
-
 from ..backends.base import LEASE_RENEW_SECONDS, Backend, Delivery
 from ..backends.sessions import BlobSessionStore
 from ..department.config import AgentSpec, Project
@@ -22,6 +20,7 @@ from ..harness.base import Harness
 from ..messages.envelope import Envelope, Event
 from ..messages.naming import JobKey, Names
 from ..review.reviewed_repos import reviewed_repos
+from .jobs import JobRecord, send_to_job
 
 REVIEW_RULE = (
     "Changes reach the main branch of a GitHub repo only through a pull request: open_pull_request, then the reviewer's result, "
@@ -33,27 +32,6 @@ log = logging.getLogger("vdept")
 
 def new_copy_id() -> str:
     return f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
-
-
-class JobRecord(BaseModel):
-    """A manager job in the job registry, so another copy can take it over (R22)."""
-
-    job: str
-    role: str
-    reply_to: str | None  # parent job address; None means the person on the channel
-    depth: int = 0
-    branch: str
-    base_branch: str | None = None
-    spec: str = ""
-    status: Literal["open", "closed"] = "open"
-    reports: list[str] = Field(default_factory=list)
-
-    def to_bytes(self) -> bytes:
-        return self.model_dump_json().encode()
-
-    @classmethod
-    def from_bytes(cls, data: bytes) -> JobRecord:
-        return cls.model_validate_json(data)
 
 
 @dataclass
@@ -102,7 +80,7 @@ class Runtime:
         await self.backend.bus.publish(subject, env.to_bytes())
 
     async def send_to_job(self, job: str, env: Envelope) -> None:
-        await self.send(self.names.mailbox(JobKey.parse(job)), env)
+        await send_to_job(self.backend, self.names, job, env)
 
     async def event(self, event: Event) -> None:
         try:

@@ -30,5 +30,4 @@ async def heartbeat(rt: Runtime, delivery: Delivery | None, lease_key: str | Non
         yield lost
     finally:
         task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        await asyncio.wait({task})  # unlike suppressing CancelledError, this lets a stop of the caller through

@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
-from ..backends.base import Bus
+from ..backends.base import Backend, Bus
 from ..messages.envelope import Envelope, new_id
 from ..messages.naming import JobKey, Names
+from ..runtime.jobs import send_to_job
 
 
 async def send_request(bus: Bus, names: Names, target: str, text: str, channel: str = "cli") -> str:
@@ -21,10 +22,10 @@ async def send_request(bus: Bus, names: Names, target: str, text: str, channel: 
     return request_id
 
 
-async def send_answer(bus: Bus, names: Names, job: str, text: str) -> None:
+async def send_answer(backend: Backend, names: Names, job: str, text: str) -> None:
     key = JobKey.parse(job)
     env = Envelope(type="human.answer", request_id=key.request_id, from_="human", to=key.role, scope=key.scope, payload={"text": text})
-    await bus.publish(names.mailbox(key), env.to_bytes())
+    await send_to_job(backend, names, job, env)
 
 
 async def outbox(bus: Bus, names: Names, request_id: str | None = None, from_start: bool = False) -> AsyncIterator[Envelope]:

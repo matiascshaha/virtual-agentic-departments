@@ -20,7 +20,7 @@ from vdept.review.change_review.risk import Tier
 from vdept.review.reviewed_repos import reviewed_repos
 from vdept.review.storage import Requester, load_requester, save_requester
 from vdept.runtime import reviewer as reviewer_module
-from vdept.runtime.shared import JobRecord
+from vdept.runtime.jobs import JobRecord
 
 
 async def test_the_manager_hears_once_when_every_try_failed(department, remotes, on_github, monkeypatch):

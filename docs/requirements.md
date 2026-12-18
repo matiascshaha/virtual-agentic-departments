@@ -6,7 +6,7 @@
 
 The virtual department is a two-tier fleet of persistent and ephemeral agents, each built from one canonical package, deployable on any platform, running in parallel, and managed on a dollar budget. Requirements below are high level; the acceptance criteria are proposals to confirm or change.
 
-Tags: **\[placeholder\]** = proposed wording to replace; **\[restated\]** = taken from chat decisions, to confirm. Requirement IDs (R1–R37) are unchanged; R38 and R39 were added Dec 14, R40 on Dec 15, R41 and R42 on Dec 17.
+Tags: **\[placeholder\]** = proposed wording to replace; **\[restated\]** = taken from chat decisions, to confirm. Requirement IDs (R1–R37) are unchanged; R38 and R39 were added Dec 14, R40 on Dec 15, R41 and R42 on Dec 17, R43, R44 and R45 on Dec 18.
 
 ## 2. Motivation and user story
 
@@ -28,7 +28,7 @@ Tags: **\[placeholder\]** = proposed wording to replace; **\[restated\]** = take
 | G1 | Users focus on agents, not infrastructure | R16–R19, R25–R30 |
 | G2 | Users define their own agents and orchestration; the core knows the agent and the manager | R5, R9, R10, R21, R22, R24, R41, R42 |
 | G3 | Agents work together as a department | R2, R3, R11–R15, R23, R37, R38, R39, R40, R45 |
-| G4 | Runs at scale and persists | R1, R8, R20, R36 |
+| G4 | Runs at scale and persists | R1, R8, R20, R36, R44 |
 | G5 | Safe and affordable to run | R4, R7, R43 |
 | G6 | Works with the channels people already use | R6, R31 |
 
@@ -95,7 +95,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R38 | A project's architecture stays consistent, and changes only on purpose | Design decisions and the person's corrections carry over to every later session and request, so nobody has to teach them again. Every change fits the project's current architecture, from the first request onward and at every scale: infrastructure, APIs, data and frontends, down to files and folders, modules, classes and functions. Agents follow what was decided, not whatever happens to be in the repo, such as code written before a decision. What good code means is written down once, as one standard for every project that agents cannot change, so no session applies its own idea of best practice. Within that standard agents decide the architecture, and the decisions are coordinated across the project, so two pieces of work never decide differently. The person's corrections are final until the person changes them. The architecture can evolve: when a new feature makes a different tradeoff worth it, the change is a deliberate decision with its reasons, and later work follows the new direction. An agent never drifts from the architecture silently: each change is checked against it before it merges. | Open |
 | R39 | The codebase stays clean as it grows | A recurring job looks at the whole codebase, not just one change. It removes duplicated code and old code that was marked for removal, and reports when the written architecture no longer matches the code. It works without asking the person, and its changes are reviewed like any other. It never goes against the person's corrections. | Open |
 | R40 | Every pull request is reviewed, and people are asked only where the risk is | Every change to the main branch of a GitHub repo goes through a pull request, reviewed by the PR bot: a separate project that lives outside this library and follows Anthropic's [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/) (Oct 2026). Agents review the pull request, a risk tier decides how many people must approve, and nothing merges until it passes. The department opens pull requests and merges only once the PR bot's checks pass; it does not review pull requests itself. The bot's requirements are drafted in [Reviewer requirements](reviewer/requirements.md) until they move to its own repo. | Decided |
-| R45 | A working agent hears new messages | Added Dec 18. A message sent to a worker's job while it works reaches the worker during that task, not after it: after its next tool call, or before it ends if it makes no more. So a manager can correct a task without stopping it, a person's answer reaches the worker that asked (R2), and workers can share what they find. Messages never interrupt a step. A message is not lost when a run fails or a copy crashes: the next attempt gets it again. A message to a job nobody is working on waits for that job's next task, and the agent that sent it is told so. Managers get each message as a new turn, as before (R22). There is no shared message board: in Anthropic's [multi-agent governance](https://www.anthropic.com/research/multi-agent-governance) tests, agents that shared one copied each other's wrong conclusions. | Decided |
+| R45 | A working agent hears new messages | A message sent to a worker's job while it works reaches the worker during that task, not after it: after its next tool call, or before it ends if it makes no more. So a manager can correct a task without stopping it, a person's answer reaches the worker that asked (R2), and workers can share what they find. Messages never interrupt a step. A message is not lost when a run fails or a copy crashes: the next attempt gets it again. A message to a job nobody is working on waits for that job's next task, and the agent that sent it is told so. Managers get each message as a new turn, as before (R22). There is no shared message board: in Anthropic's [multi-agent governance](https://www.anthropic.com/research/multi-agent-governance) tests, agents that shared one copied each other's wrong conclusions. | Decided |
 
 ### G4 Runs at scale and persists
 
@@ -106,6 +106,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R20 | Per-role copies and one task at a time | Each role has a min and max copies setting in the Helm values.yaml, defaulting to 1 copy per role for personal use. Ephemeral roles scale to zero; persistent roles, such as the manager by default, stay on (R1). Max copies = 1 makes a role synchronous (for example a role that must never run twice at once). Each runner pulls one task at a time, and pulling is atomic so two copies never get the same task. An idle ephemeral role has a cold start of seconds to a minute. | Decided |
 | R32 | Agents keep their session across runs | Each agent's working context persists between runs, keyed to the job it belongs to, so when called again for that job it picks up where it left off. Sessions are saved and loaded through a pluggable session store adapter, in an object storage bucket keyed by request/scope/agent. GCS and NATS object store come first, S3 and Azure later. The scope lock (R22) stops two copies from loading the same session. An always-on manager saves its session after every message it handles. | Decided |
 | R36 | Observability | Runners publish an events topic (started, done, blocked, failed, cost), and a status command shows it. A web dashboard UI is planned for phase 2. OpenTelemetry export is optional. | Decided |
+| R44 | Backups and long-term history | Losing a disk or a server does not lose the department's open work or its agents' sessions. The user can look back at past work, such as what each request did and what it cost, for as long as they choose to keep it. | Open |
 
 ### G5 Safe and affordable to run
 
@@ -180,6 +181,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R39 | How often does the job run, and what starts it? The rest of the design is in [Design](design.md), under Not built yet. |
 | R42 | How is network access limited? |
 | R43 | When is this worth adding, and which keys does it cover? Until then, an agent can see the keys it is given. |
+| R44 | When is this worth adding, and how long is history kept by default? Should the history live in a database such as Postgres, which [self-hosted Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/self-hosted) uses for its agents, sessions and session history? NATS would still carry the messages. Until then, the cloud setup keeps open work and sessions on one disk with no backup, and events, costs included, are deleted after 7 days. |
 
 ### Cross-cutting
 

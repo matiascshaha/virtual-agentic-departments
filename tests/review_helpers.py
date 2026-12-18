@@ -12,9 +12,9 @@ from vdept.messages.envelope import Envelope
 from vdept.review.change_review.findings import Finding, Kind, Severity
 from vdept.review.change_review.risk import Tier
 from vdept.review.reviewed_repos import reviewed_repos
+from vdept.runtime.jobs import JobRecord
 from vdept.runtime.review_requests import take_request
 from vdept.runtime.reviewer import ReviewerRunner
-from vdept.runtime.shared import JobRecord
 
 
 def a_finding(**changes) -> Finding:

@@ -175,7 +175,10 @@ def _write_chart(dept, registry: str | None, version: str | None, out: Path | No
         ver = images.image_version(dept.root, version)
     except images.ImageError as e:
         _fail(str(e))
+    before = chart.read_values(target)
     chart.generate(dept, ver, reg, target)
+    for change in chart.changed_min_copies(before, chart.read_values(target)):
+        typer.echo(change)
     typer.secho(f"Wrote the Helm chart for {dept.project.project} at version {ver} to {target}", fg="green")
     if dept.project.channels:
         adapters = ", ".join(sorted({c.adapter for c in dept.project.channels}))
@@ -265,6 +268,7 @@ def setup(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
     """Create every stream, bucket and role queue on the bus (the one-time setup step, R16). Idempotent."""
     from .department.validate import validate
     from .deploy.chart import queues
+    from .runtime.jobs import notify_about_waiting_mail
 
     dept, issues = validate(path.resolve())
     if dept is None:
@@ -273,6 +277,7 @@ def setup(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
     async def main() -> None:
         names = Names(dept.project.project)
         backend = await _connect(nats_url, names)  # connecting creates the streams and buckets
+        await notify_about_waiting_mail(backend, names)  # first: KEDA stops no copy while a queue it watches is missing
         count = 0
         for name, spec in dept.agents.items():
             for q in queues(names, name, spec.is_manager):
@@ -421,7 +426,7 @@ def reply(
 
     async def main() -> None:
         _, names, backend = await _bus(path.resolve(), nats_url)
-        await terminal.send_answer(backend.bus, names, job, text)
+        await terminal.send_answer(backend, names, job, text)
         typer.echo(f"Answer sent to {job}.")
         await backend.close()
 

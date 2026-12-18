@@ -86,6 +86,9 @@ def _send_message(turn: Turn) -> ToolSpec:
                 raise ToolError(f"{to!r} is not a job address (request/scope/agent)") from e
             if not can_message(rt.registry, turn.agent.name, target.role):
                 raise ToolError(f"you may not message {target.role} (relationships in project.yaml)")
+            job = await rt.get_record("/".join(token(part) for part in to.split("/", 2)))
+            if job and job.status == "closed":
+                raise ToolError(f"{to} is already finished and reads no more messages")
             await rt.send_to_job(
                 to, Envelope(type="task.assigned", to=target.role, payload={"input": text, "kind": "message"}, **env_common)
             )
@@ -268,6 +271,12 @@ def _delegate_scope(turn: Turn) -> ToolSpec:
         child = JobKey(turn.job.request_id, scope, role)
         if child == turn.job:
             raise ToolError("a sub-scope needs a different name from your own scope")
+        for manager in managers:
+            taken = await rt.get_record(str(JobKey(turn.job.request_id, scope, manager)))
+            if taken and taken.status == "closed":
+                raise ToolError(f"the scope {scope!r} is already finished; delegate further work under a new scope name")
+            if taken and (manager != role or taken.reply_to != turn.address):
+                raise ToolError(f"another manager already uses the scope name {scope!r}; choose a different one")
         await _add_report(turn, f"{role}:{scope}")
         env = Envelope(
             type="task.assigned",

@@ -2,9 +2,10 @@
 
 A department of AI agents that plans, builds, reviews and ships software together.
 Always-on **managers** own a piece of a request, plan it, split it and see it through.
-Short-lived **workers** (system architect, developer, QA, or your own roles)
-pick up tasks, work on a shared team branch and report back. The agents talk over a
-message bus, share work through git, and each runs under a dollar cap.
+Short-lived **workers** pick up tasks, work on a shared team branch and report back. One
+general worker does most jobs; add another when a task needs different tools, access or
+context. The agents talk over a message bus, share work through git, and each runs under a
+dollar cap.
 
 Design docs: [Requirements](docs/requirements.md) and [Design](docs/design.md).
 
@@ -24,7 +25,7 @@ The NATS server comes with the dev dependencies (`nats-server-bin`), so you don'
 
 ```sh
 uv sync                                 # install vd and the dev tools
-uv run vd init my-dept                  # a department with a manager and one general worker
+uv run vd init my-dept                  # a department with a manager, a general worker and a reviewer
 cd my-dept
 # edit project.yaml: add your repos, the shared library and the context repo
 uv run vd validate                      # check every agent and reference
@@ -40,7 +41,7 @@ uv run vd reply req-1a2b3c4d5e/main/manager "Yes, return the build version too"
 uv run vd status                        # what started, finished, got blocked or failed, and the cost
 ```
 
-`vd run --role developer --copies 3` runs only some roles, or several copies of a role.
+`vd run --role worker --copies 3` runs only some roles, or several copies of a role.
 Copies of a role split its queue between them. Use `--nats URL` or `VD_NATS` to reach
 a NATS server somewhere else.
 
@@ -59,9 +60,9 @@ The header of an agent's file:
 
 ```yaml
 ---
-name: developer
-purpose: Implements a well-defined piece of code on the team branch, with tests.
-accepts: A coding task from a manager naming the repos and the success criteria.
+name: frontend
+purpose: Works on the website and checks each change in a real browser.
+accepts: A task on the website from a manager, naming the repos and the success criteria.
 kind: worker              # or manager
 model: claude-opus-5-5
 environment: browser      # see Environments; leave it out for the base image

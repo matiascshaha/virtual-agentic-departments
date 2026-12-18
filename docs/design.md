@@ -119,9 +119,13 @@ is open by default; an optional `relationships` list narrows it (R24).
 
 **Any agent can ask the person a question.** `message_human` puts the question in the human outbox
 with the asker's job address, and `vd reply <job> "text"` drops the answer into that job's mailbox.
-For a manager the answer starts a new turn. The caveat: a worker reads its mailbox only while
-waiting inside `send_message`, and the reader is deleted after each task, so a person's answer to a
-worker's question has no reader today.
+For a manager the answer starts a new turn. A worker sees it while it works.
+
+**A worker hears new messages while it works.** The runner checks the job's mailbox after each tool
+call, and once more when the worker is about to stop, and shows it what came in (R45). So a manager can
+correct a running task, using the job address that `assign_task` returns. Mail is acknowledged only once
+the run has succeeded, so a retry gets it again. A message that arrives after a worker's last check
+waits for the job's next task.
 
 ## 3. Managers hold jobs with leases, so any copy can take over
 
@@ -197,9 +201,15 @@ copy B takes the job and resumes the session.
 ## 4. A worker runs one task at a time, in a fresh clone
 
 **A worker copy pulls one task, does it, and pulls the next.** Pulling is atomic, so two copies
-never get the same task (R20). A manager can name a label, such as `worker.checkout`; tasks with the
-same label share a job, so they run in order and the worker remembers the earlier ones. If another
-copy holds that job's lease, the task goes back on the queue for 5 seconds.
+never get the same task (R20). Each task a manager assigns starts a new job. The manager names it, the
+code makes the name unique, as in `worker.checkout-1a2b3c4d5e`, and the tool returns the job's
+address (R46). To go on with a job, the manager passes that address back: its tasks run in order,
+and the worker remembers the earlier ones. If another copy holds that job's lease, the task goes
+back on the queue for 5 seconds.
+
+**The manager's record lists every job it started, and which are open.** Each turn shows it the
+list. A task is sent first and recorded second, so a crash in between can start a task twice, but
+never leaves a job on the list that nobody works on. A repeated turn is told that it is one.
 
 **Every task starts from a fresh clone.** The worker clones the repos its header lists, the repos
 the task names and the shared library, on the team branch, plus the context repo to read the plan.
@@ -249,10 +259,10 @@ the default branch, which changes only through a manager's merge.
 
 **Managers split large work into sub-scopes.** `delegate_scope` sends a scope to the manager role,
 and any free manager copy takes it as a new job one level down. By default a request goes at most 3
-levels deep, and each manager has at most 10 direct reports (R3). A sub-scope merges into its
+levels deep, and each manager has at most 10 jobs that have not reported back (R3). A sub-scope merges into its
 parent's branch, or, with `own_pull_request`, straight into the default branch, for a piece that
-can ship alone. Delegating under the name of a finished scope, or of another manager's scope, returns
-an error, and the manager picks a new name.
+can ship alone. Every delegation starts a new scope: the code makes its name unique, so two managers
+can both call a piece `payments`.
 
 ```mermaid
 flowchart TD

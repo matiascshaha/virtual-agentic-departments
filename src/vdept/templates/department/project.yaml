@@ -42,7 +42,7 @@ review:
 
 limits:
   max_depth: 3      # levels of managers
-  max_reports: 10   # direct reports per manager
+  max_reports: 10   # jobs a manager can have open at once
 
 channels:
   - adapter: slack

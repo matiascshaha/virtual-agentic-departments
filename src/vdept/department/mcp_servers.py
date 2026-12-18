@@ -92,7 +92,7 @@ def _check_pinned(command: str, args: list[str]) -> None:
     if not named:
         raise ValueError(f"name the package to run, for example {example}")
     for package in packages:
-        if not pinned.match(package):
+        if not pinned.match(package) or (package not in named and "==" not in package):  # uvx reads --with x@1.0 as a file
             raise ValueError(f"pin {package!r} to an exact version, for example {example}")
 
 

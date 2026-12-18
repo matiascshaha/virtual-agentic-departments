@@ -15,6 +15,7 @@ from urllib.parse import unquote
 import yaml
 from pydantic import BaseModel, Field
 
+from ..files import replace_file
 from ..git import run
 from .config import AgentSpec, ConfigError, split_header
 
@@ -77,8 +78,8 @@ def _copy(entry: str, skill: Path, source: Path, dest: Path) -> None:
         raise SkillError(f"the skill {name!r} contains symbolic links")
     try:
         header, _ = split_header((skill / "SKILL.md").read_text(), Path("SKILL.md"))
-    except (ConfigError, UnicodeDecodeError):
-        header = {}
+    except (ConfigError, UnicodeDecodeError) as e:
+        raise SkillError(f"the skill {name!r} cannot be read. A text with a colon in its header needs quotes: {e}") from e
     if not header.get("description"):
         raise SkillError(f"the skill {name!r} needs a description in the header of its SKILL.md. Without one, the agent never sees it")
     if (dest / name).exists():
@@ -159,6 +160,6 @@ def _read_lock(root: Path) -> dict[str, LockedSkill]:
 def _write_lock(root: Path, lock: dict[str, LockedSkill]) -> None:
     path = root / LOCK_FILE
     if lock:
-        path.write_text(LOCK_NOTE + yaml.safe_dump({link: locked.model_dump() for link, locked in sorted(lock.items())}))
+        replace_file(path, LOCK_NOTE + yaml.safe_dump({link: locked.model_dump() for link, locked in sorted(lock.items())}))
     else:
         path.unlink(missing_ok=True)

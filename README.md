@@ -281,6 +281,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | --- | --- |
 | `cli.py` | The `vd` command |
 | `git.py` | Git workspaces: clone, sync and push |
+| `files.py` | Writing a file in one step |
 | `department/` | Load and check a department, its routes and relationships, and compile the agent registry |
 | `messages/` | The message envelope and subject names |
 | `runtime/` | Running the agents: worker and manager runners, their tools and plan files |

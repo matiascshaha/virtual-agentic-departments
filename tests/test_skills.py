@@ -16,6 +16,8 @@ from vdept.department import skills
 from vdept.department.config import AgentSpec, load_agent
 from vdept.department.mcp_servers import McpServer
 from vdept.department.skills import SkillError, gather
+from vdept.department.validate import validate
+from vdept.deploy import images
 from vdept.harness.base import HarnessRequest
 from vdept.harness.claude import ClaudeHarness
 
@@ -117,7 +119,12 @@ async def test_a_skill_that_cannot_be_used_is_an_error(department, acme, tmp_pat
         folder.mkdir(parents=True)
         (folder / "SKILL.md").write_text(skill("x"))
     (department / "skills/sneaky/keys").symlink_to(tmp_path / "private")
-    for name, text in {"plain": "No header.\n", "unnamed": "---\nname: unnamed\n---\n", "odd, name": skill("x")}.items():
+    for name, text in {
+        "plain": "No header.\n",
+        "colon": "---\ndescription: Use when: testing\n---\n",
+        "unnamed": "---\nname: unnamed\n---\n",
+        "odd, name": skill("x"),
+    }.items():
         (department / "skills" / name).mkdir()
         (department / "skills" / name / "SKILL.md").write_text(text)
     for listed, problem in {
@@ -125,7 +132,8 @@ async def test_a_skill_that_cannot_be_used_is_an_error(department, acme, tmp_pat
         ("../know-how",): "outside the department's skills/ folder",
         ("../../private",): "outside the department's skills/ folder",
         ("../skills/none",): "has no SKILL.md",
-        ("../skills/plain",): "'plain' needs a description",
+        ("../skills/plain",): "'plain' cannot be read",
+        ("../skills/colon",): "'colon' cannot be read. A text with a colon in its header needs quotes",
         ("../skills/unnamed",): "'unnamed' needs a description",
         ("../skills/odd, name",): "must be named with letters",
         ("../skills/sneaky",): "symbolic links",
@@ -157,6 +165,17 @@ async def test_fetching_a_skill_from_a_git_hook_leaves_the_callers_repo_alone(de
     assert not (department / ".git/index").exists()
 
 
+def test_building_one_agent_keeps_the_other_agents_links(department, acme):
+    change(acme, {"tools/csv/SKILL.md": skill("csv")})
+    edit_header(department, "worker", f"skills: ['{LINK}']")
+    edit_header(department, "manager", "skills: ['https://github.com/acme/skills/tree/main/tools/csv']")
+    CliRunner().invoke(app, ["validate", "-p", str(department)])
+    locked = (department / "vd.lock").read_text()
+    dept, _ = validate(department)
+    images.build(dept, "v1", agents=["worker"], docker=lambda args, cwd: None, log=lambda _: None)
+    assert locked.count("commit:") == 2 and (department / "vd.lock").read_text() == locked
+
+
 def test_validate_locks_links_and_says_so(department, acme):
     edit_header(department, "worker", f"skills: ['{LINK}']")
     result = CliRunner().invoke(app, ["validate", "-p", str(department)])
@@ -173,6 +192,7 @@ def test_validate_locks_links_and_says_so(department, acme):
         ("{command: /usr/bin/uvx, args: [some-mcp]}", "pin 'some-mcp' to an exact version"),
         ("{command: uvx, args: [--from=other, some-mcp==1.0]}", "pin 'other' to an exact version"),
         ("{command: uvx, args: [--with, other, some-mcp==1.0]}", "pin 'other' to an exact version"),
+        ("{command: uvx, args: [--with, other@1.0, some-mcp==1.0]}", "pin 'other@1.0' to an exact version"),
         ("{command: uvx, args: [--with, 'other,some-mcp==1.0', some-mcp==1.0]}", "pin 'other,some-mcp==1.0'"),
         ("{command: uvx, args: [--with-requirements, x.txt, some-mcp==1.0]}", "--with-requirements is not supported"),
         ("{command: uvx}", "name the package to run"),

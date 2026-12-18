@@ -242,7 +242,7 @@ def build(
         docker(["build", "--tag", base, "."], ctx)
     with tempfile.TemporaryDirectory(prefix="vdept-skills-") as skills:
         try:
-            asyncio.run(gather(dept.root, {name: dept.agents[name] for name in names}, Path(skills)))
+            asyncio.run(gather(dept.root, dept.agents, Path(skills)))
         except SkillError as e:
             raise ImageError(str(e)) from e
         for image in images:

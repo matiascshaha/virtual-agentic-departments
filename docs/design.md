@@ -408,6 +408,7 @@ holds up.
 | `backends/` | The bus, leases, job records and session store: NATS, or in memory for tests |
 | `harness/` | The model loop: the Claude Agent SDK, or scripted agents for tests |
 | `git.py` | Clones, team branches, commits and pushes |
+| `files.py` | Writing a file in one step |
 | `channels/` | The terminal channel (`vd ask`, `vd reply`) and `vd status` |
 | `deploy/` | Images, the Helm chart, deploy and ship |
 | `templates/` | The starter department and the chart's fixed templates |

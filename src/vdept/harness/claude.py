@@ -8,6 +8,7 @@ session store and are resumed on the next task for the same job.
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +57,9 @@ def _sdk_server(server: McpServer) -> dict[str, Any]:
     """Claude Code fills in ${VARIABLES} itself, so a secret never shows on its command line."""
     if server.url is not None:
         return {"type": "http", "url": server.url, "headers": server.headers}
-    return {"type": "stdio", "command": server.command, "args": server.args, "env": server.env}
+    installed = server.uvx_options and "VD_AGENT" in os.environ  # an agent's image already holds its packages
+    env = {"UV_OFFLINE": "1"} if installed else {}
+    return {"type": "stdio", "command": server.command, "args": server.args, "env": env | server.env}
 
 
 def _skill_names(folder: Path) -> list[str]:

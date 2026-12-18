@@ -16,7 +16,6 @@ from pathlib import Path
 from ..backends.base import Delivery
 from ..department.config import AgentSpec
 from ..department.routing import resolve_route
-from ..department.skills import skills_of
 from ..git import Git, GitError, clone, git_env, install_commit_checks, push_work
 from ..harness.base import HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, Event
@@ -123,7 +122,7 @@ class WorkerRunner:
             max_budget_usd=header.max_budget_usd,
             timeout_s=header.timeout_minutes * 60,
             env=git_env(self.role),
-            skills=skills_of(rt.root, self.role),
+            skills=rt.skills_of(self.role),
         )
         result = await rt.harness.run(request)
         push_note = ""

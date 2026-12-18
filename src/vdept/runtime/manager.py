@@ -14,7 +14,6 @@ import asyncio
 import shutil
 
 from ..department.config import AgentSpec
-from ..department.skills import skills_of
 from ..git import Git, GitError, clone, git_env, push_work, sync_team_branch
 from ..harness.base import HarnessRequest
 from ..messages.envelope import Envelope, Event
@@ -252,7 +251,7 @@ class JobWorker:
             max_budget_usd=self.agent.header.max_budget_usd,
             timeout_s=self.agent.header.timeout_minutes * 60,
             env=git_env(self.agent.name),
-            skills=skills_of(rt.root, self.agent.name),
+            skills=rt.skills_of(self.agent.name),
         )
         async with heartbeat(rt, delivery, None):
             result = await rt.harness.run(request)

@@ -1,4 +1,4 @@
-"""The vd command line: init, validate, build, push, generate, deploy, ship, setup, run, ask, reply, status, dev-server."""
+"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, status, dev-server."""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def validate_cmd(path: Path = PathArg) -> None:
 
 
 def _validated(path: Path, *, upgrade: bool = False):
-    """Validate the department, compile its registry and gather its agents' skills; any error stops the command (R26)."""
+    """Validate the department, its agents' skills included, and compile its registry; any error stops the command (R26)."""
     from .department.registry import compile_registry, write_registry
     from .department.validate import validate
 
@@ -73,15 +73,22 @@ def _validated(path: Path, *, upgrade: bool = False):
         _fail(f"{len(issues)} error(s).")
     registry = compile_registry(dept.project, dept.agents)
     write_registry(dept.root, registry)
-    asyncio.run(_gather_skills(dept.root, dept.agents, upgrade=upgrade))
+    if not _in_agent_image():
+        with tempfile.TemporaryDirectory(prefix="vdept-skills-") as skills:
+            asyncio.run(_gather_skills(dept.root, dept.agents, Path(skills), upgrade=upgrade))
     return dept, registry
 
 
-async def _gather_skills(root: Path, agents: dict[str, AgentSpec], *, upgrade: bool = False) -> None:
+def _in_agent_image() -> bool:
+    """`vd build` already put the agent's skills in its image, and left out the files they came from."""
+    return "VD_AGENT" in os.environ
+
+
+async def _gather_skills(root: Path, agents: dict[str, AgentSpec], dest: Path, *, upgrade: bool = False) -> None:
     from .department.skills import LOCK_FILE, SkillError, gather
 
     try:
-        changed = await gather(root, agents, upgrade=upgrade)
+        changed = await gather(root, agents, dest, upgrade=upgrade)
     except SkillError as e:
         _fail(str(e))
     for link, commit in changed.items():
@@ -98,18 +105,19 @@ AgentOpt = typer.Option(None, "--agent", "-a", help="Only these agents (repeatab
 
 
 @app.command()
-def build(
-    path: Path = PathArg,
-    registry: str = RegistryOpt,
-    version: str = VersionOpt,
-    agent: list[str] = AgentOpt,
-    upgrade: bool = typer.Option(False, "--upgrade", help="Move linked skills to the newest commit of their branch or tag (vd.lock)."),
-) -> None:
+def upgrade(path: Path = PathArg) -> None:
+    """Move every linked skill to the newest commit of its branch or tag, in vd.lock (R10)."""
+    _validated(path, upgrade=True)
+    typer.secho("Linked skills are at their newest commits.", fg="green")
+
+
+@app.command()
+def build(path: Path = PathArg, registry: str = RegistryOpt, version: str = VersionOpt, agent: list[str] = AgentOpt) -> None:
     """Build the base image and one image per agent (R17, R18). Validation errors stop it."""
     from .deploy import images
     from .deploy.chart import registry_from_values
 
-    dept, _ = _validated(path, upgrade=upgrade)
+    dept, _ = _validated(path)
     try:
         reg = images.resolve_registry(registry, registry_from_values(dept.root))
         ver = images.image_version(dept.root, version)
@@ -292,6 +300,7 @@ def run(
 
 async def _run(root: Path, nats_url: str, roles: list[str] | None, copies: int, workdir: Path | None) -> None:
     from .backends.sessions import BlobSessionStore
+    from .deploy.images import SKILLS_DIR
     from .harness.claude import ClaudeHarness
     from .runtime.department import InvalidDepartment, load_runtime, start
 
@@ -315,8 +324,11 @@ async def _run(root: Path, nats_url: str, roles: list[str] | None, copies: int, 
             if missing := sorted(spec.variables - os.environ.keys()):
                 await backend.close()
                 _fail(f"agents/{name}.md: the MCP server {server} needs {', '.join(missing)} in the environment")
-    if "VD_AGENT" not in os.environ:  # an agent's image already holds its skills
-        await _gather_skills(root, rt.agents)
+    if _in_agent_image():
+        rt.skills_dir = root / SKILLS_DIR
+    else:
+        rt.skills_dir = Path(tempfile.mkdtemp(prefix="vdept-skills-"))
+        await _gather_skills(root, rt.agents, rt.skills_dir)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):

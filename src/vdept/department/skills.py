@@ -1,8 +1,8 @@
 """The skills each agent's file lists (R10).
 
-A skill is a folder in the department, or a link to a folder in a GitHub repo. `gather` copies
-each agent's skills to .vdept/skills/<agent>/skills/<name>/, where its runner finds them. The
-commit of every link is kept in vd.lock, so a link gives the same files until someone upgrades.
+An entry is a folder in the department's skills/ folder, or a link to a folder in a GitHub repo. It
+is one skill, or a folder of skills, which brings in all of them. The commit of every link is kept in
+vd.lock, so a link gives the same files until someone runs `vd upgrade`.
 """
 
 from __future__ import annotations
@@ -11,20 +11,22 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
+from urllib.parse import unquote
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..git import run
-from .config import AgentSpec
+from .config import AgentSpec, ConfigError, split_header
 
 LOCK_FILE = "vd.lock"
-LOCK_NOTE = "# Written by vd: the commit of each linked skill. Keep it in git. `vd build --upgrade` moves to newer commits.\n"
-SKILLS_DIR = Path(".vdept") / "skills"
+LOCK_NOTE = "# Written by vd: the commit of each linked skill. Keep it in git. `vd upgrade` moves to newer commits.\n"
 CACHE = Path.home() / ".cache" / "vdept" / "skills"
 LINK_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/tree/(.+?)/?$")
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA = r"^[0-9a-f]{40}$"
+NAME_RE = re.compile(r"^[\w.-]+$")
 NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}
+NOT_COPIED = shutil.ignore_patterns("__pycache__", ".git", ".env", ".env.*")
 
 
 class SkillError(Exception):
@@ -32,73 +34,87 @@ class SkillError(Exception):
 
 
 class LockedSkill(BaseModel):
-    commit: str
+    commit: str = Field(pattern=SHA)
     path: str
 
 
-def skills_of(root: Path, agent: str) -> Path | None:
-    """The folder that holds this agent's gathered skills, in skills/<name>/."""
-    folder = root / SKILLS_DIR / agent
-    return folder if folder.is_dir() else None
-
-
-async def gather(root: Path, agents: dict[str, AgentSpec], *, upgrade: bool = False, cache: Path | None = None) -> dict[str, str]:
-    """Copy every agent's skills into place. Returns the links whose commit is new in vd.lock."""
+async def gather(root: Path, agents: dict[str, AgentSpec], dest: Path, *, upgrade: bool = False) -> dict[str, str]:
+    """Copy each agent's skills to dest/<agent>/skills/<name>/. Returns the links whose commit is new in vd.lock."""
     old = _read_lock(root)
     lock: dict[str, LockedSkill] = {}
     refs: dict[str, dict[str, str]] = {}
     problems: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="vdept-skills-") as tmp:
-        for agent, spec in agents.items():
-            for skill in dict.fromkeys(spec.header.skills):
-                try:
-                    if skill.startswith("https://"):
-                        if skill not in lock:
-                            lock[skill] = old[skill] if skill in old and not upgrade else await _resolve(skill, refs)
-                        repo = LINK_RE.match(skill).group(1)
-                        source = await _fetch(repo, lock[skill].commit, cache or CACHE)
-                        folder = source / lock[skill].path
-                    else:
-                        source, folder = root, root / "agents" / skill
-                    _copy(folder, source, Path(tmp) / agent / "skills", skill)
-                except SkillError as e:
-                    problems.append(f"agents/{agent}.md: {e}")
-        if problems:
-            raise SkillError("\n".join(problems))
-        shutil.rmtree(root / SKILLS_DIR, ignore_errors=True)
-        shutil.copytree(tmp, root / SKILLS_DIR)
+    for agent, spec in agents.items():
+        for entry in dict.fromkeys(spec.header.skills):
+            try:
+                if entry.startswith("https://"):
+                    repo, rest = _split_link(entry)
+                    if entry not in lock:
+                        lock[entry] = old[entry] if entry in old and not upgrade else await _resolve(repo, rest, refs)
+                    source = await _fetch(repo, lock[entry].commit)
+                    folder = source / lock[entry].path
+                else:
+                    source, folder = root / "skills", root / "agents" / entry
+                for skill in _find(entry, folder, source):
+                    _copy(skill, source, dest / agent / "skills")
+            except SkillError as e:
+                problems.append(f"agents/{agent}.md: {e}")
+    if problems:
+        raise SkillError("\n".join(problems))
     if lock != old:
         _write_lock(root, lock)
     return {link: locked.commit for link, locked in lock.items() if old.get(link) != locked}
 
 
-def _copy(folder: Path, source: Path, dest: Path, skill: str) -> None:
+def _find(entry: str, folder: Path, source: Path) -> list[Path]:
+    """The skill in this folder, or every skill under it."""
+    if not folder.resolve().is_relative_to(source.resolve()):
+        raise SkillError(f"{entry!r} is outside the department's skills/ folder, or the linked repo")
+    if (folder / "SKILL.md").is_file():
+        return [folder]
+    found = sorted(file.parent for file in folder.rglob("SKILL.md"))
+    skills = [skill for skill in found if not any(parent in found for parent in skill.parents)]
+    if not skills:
+        raise SkillError(f"{entry!r} has no SKILL.md in it. Use a folder such as ../skills/deploy, or a link to a folder on GitHub")
+    return skills
+
+
+def _copy(skill: Path, source: Path, dest: Path) -> None:
     """Copy one skill. Symbolic links are refused: one in someone else's repo could bring private files from here into an image."""
-    if not folder.resolve().is_relative_to(source.resolve()) or any(p.is_symlink() for p in folder.rglob("*")):
-        raise SkillError(f"skill {skill!r} leads out of its repo or contains symbolic links")
-    if not (folder / "SKILL.md").is_file():
-        raise SkillError(f"skill {skill!r} has no SKILL.md. Use a folder such as ../skills/deploy, or a link to a folder on GitHub")
-    target = dest / folder.resolve().name
-    if target.exists():
-        raise SkillError(f"two skills are named {target.name!r}")
-    shutil.copytree(folder, target, ignore=shutil.ignore_patterns("__pycache__", ".git"))
+    name = skill.parent.name if skill == source else skill.resolve().name
+    if not NAME_RE.match(name):
+        raise SkillError(f"the skill folder {name!r} must be named with letters, digits, dots and dashes")
+    if any(path.is_symlink() for path in skill.rglob("*")):
+        raise SkillError(f"the skill {name!r} contains symbolic links")
+    try:
+        header, _ = split_header((skill / "SKILL.md").read_text(), Path("SKILL.md"))
+    except (ConfigError, UnicodeDecodeError):
+        header = {}
+    if not header.get("description"):
+        raise SkillError(f"the skill {name!r} needs a description in the header of its SKILL.md. Without one, the agent never sees it")
+    if (dest / name).exists():
+        raise SkillError(f"two skills are named {name!r}")
+    shutil.copytree(skill, dest / name, ignore=NOT_COPIED)
 
 
-async def _resolve(link: str, refs: dict[str, dict[str, str]]) -> LockedSkill:
-    """Split a link into its branch or tag and its folder, and find the commit."""
+def _split_link(link: str) -> tuple[str, str]:
     match = LINK_RE.match(link)
     if match is None:
         raise SkillError(f"{link!r} is not a link to a folder, such as https://github.com/anthropics/skills/tree/main/skills/pdf")
-    repo, rest = match.groups()
+    return match.group(1), unquote(match.group(2))
+
+
+async def _resolve(repo: str, rest: str, refs: dict[str, dict[str, str]]) -> LockedSkill:
+    """Split the end of a link into its branch, tag or commit and its folder, and find the commit."""
     first, _, path = rest.partition("/")
-    if SHA_RE.match(first) and path:
+    if re.match(SHA, first):
         return LockedSkill(commit=first, path=path)
     if repo not in refs:
         refs[repo] = await _read_refs(repo)
-    ref = max((ref for ref in refs[repo] if rest.startswith(f"{ref}/")), key=len, default=None)
+    ref = max((ref for ref in refs[repo] if f"{rest}/".startswith(f"{ref}/")), key=len, default=None)
     if ref is None:
-        raise SkillError(f"{link!r} names no branch or tag of {repo} followed by a folder")
-    return LockedSkill(commit=refs[repo][ref], path=rest.removeprefix(f"{ref}/"))
+        raise SkillError(f"{rest!r} does not start with a branch or tag of {repo}")
+    return LockedSkill(commit=refs[repo][ref], path=rest[len(ref) + 1 :])
 
 
 async def _read_refs(repo: str) -> dict[str, str]:
@@ -111,9 +127,9 @@ async def _read_refs(repo: str) -> dict[str, str]:
     return tags | heads
 
 
-async def _fetch(repo: str, commit: str, cache: Path) -> Path:
+async def _fetch(repo: str, commit: str) -> Path:
     """A copy of the repo at one commit, kept for the next time."""
-    dest = cache / repo / commit
+    dest = CACHE / repo / commit
     if dest.is_dir():
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -127,8 +143,11 @@ async def _fetch(repo: str, commit: str, cache: Path) -> Path:
             result = await run(step, tmp, NO_PROMPT)
             if not result.ok:
                 raise SkillError(f"cannot fetch commit {commit[:12]} of {repo}: {result.output.strip()[-300:]}")
-        if not dest.is_dir():
+        try:
             tmp.rename(dest)
+        except OSError:  # another vd command fetched it first
+            if not dest.is_dir():
+                raise
         return dest
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

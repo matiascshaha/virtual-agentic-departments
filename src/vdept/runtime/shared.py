@@ -70,6 +70,7 @@ class Runtime:
     backend: Backend
     harness: Harness
     workdir: Path
+    skills_dir: Path | None = None  # each agent's skills, in <agent>/skills/<name>/ (R10)
     copy_id: str = field(default_factory=new_copy_id)
     renew_every: float = LEASE_RENEW_SECONDS
     poll_timeout: float = 1.0
@@ -87,6 +88,10 @@ class Runtime:
     def reviewed_github_name(self, name: str) -> str | None:
         covered = {repo.name: github_name for repo, github_name in reviewed_repos(self.project)}
         return covered.get(name) if self.reviewer else None
+
+    def skills_of(self, agent: str) -> Path | None:
+        folder = self.skills_dir and self.skills_dir / agent
+        return folder if folder and folder.is_dir() else None
 
     @property
     def sessions(self) -> BlobSessionStore:

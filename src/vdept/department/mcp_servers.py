@@ -3,18 +3,27 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 OWN_SERVER = "vdept"  # the name of the department's own tools
 _SECRET_VALUE = re.compile(
-    r"(sk-[A-Za-z0-9_-]{16,}|sk-ant-|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|xox[abprs]-|AKIA[0-9A-Z]{16}|-----BEGIN|eyJ[\w-]{10,}\.[\w-]{10,}\.)"
+    r"(sk-[A-Za-z0-9_-]{16,}|sk-ant-|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|xox[abprs]-|AKIA[0-9A-Z]{16}|-----BEGIN"
+    r"|eyJ[\w-]{10,}\.[\w-]{10,}\.|://[^/\s:@]*:(?!\$\{)[^/\s@]+@)"
 )
-_SECRET_NAME = re.compile(r"(token|secret|password|passwd|api[_-]?key|private[_-]?key|credential|authorization|cookie)", re.I)
+_SECRET_NAME = re.compile(
+    r"(token(?!s)|secret|password|passwd|api[_-]?key|private[_-]?key|credential|authorization|cookie)(?!.*_url$)", re.I
+)
 _VARIABLE = re.compile(r"\$\{(\w+)\}")
+_ONLY_A_VARIABLE = re.compile(r"^(\w+[ =])?\$\{\w+\}$")  # with a scheme in front, as in `Bearer ${TOKEN}`
 _NPM_PINNED = re.compile(r"^(@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*@\d+\.\d+\.\d+([-+][\w.]+)?$", re.I)
-_PY_PINNED = re.compile(r"^[A-Za-z0-9][\w.\-\[\],]*(==|@)\d+(\.\d+)*([\w.+-]*)$")
+_PY_PINNED = re.compile(r"^[A-Za-z0-9][\w.-]*(\[[\w.,-]+\])?(==|@)\d+(\.\d+)*[\w.+-]*$")
+_UVX_OPTIONS = {"--from", "--with", "--python", "-p", "--index", "--default-index", "--index-url", "--extra-index-url"}
+_NPX_OPTIONS = {"--package", "-p"}
+_NPX_FLAGS = {"--yes", "-y"}
+_OTHER_LAUNCHERS = {"uv", "pipx", "npm", "pnpm", "pnpx", "yarn", "bun", "bunx", "docker", "podman"}
 
 
 class McpServer(BaseModel):
@@ -38,66 +47,67 @@ class McpServer(BaseModel):
             raise ValueError("args and env go with a command")
         if self.url is not None and not re.match(r"^https?://\S+$", self.url):
             raise ValueError("url must start with https:// or http://")
-        if self.command is not None and (problem := _pin_problem(self.command, self.args)):
-            raise ValueError(problem)
         for name, value in (self.env | self.headers).items():
-            if _SECRET_VALUE.search(value) or (_SECRET_NAME.search(name) and value and not _VARIABLE.search(value)):
+            if _SECRET_VALUE.search(value) or (_SECRET_NAME.search(name) and value and not _ONLY_A_VARIABLE.match(value)):
                 raise ValueError(f"{name} looks like a secret. Name an environment variable instead, such as ${{MY_TOKEN}}")
         if any(_SECRET_VALUE.search(text) for text in [*self.args, self.url or ""]):
             raise ValueError("an argument or the url looks like a secret. Name an environment variable instead, such as ${MY_TOKEN}")
+        if self.command is not None:
+            _check_pinned(self.command, self.args)
         return self
 
     @property
     def variables(self) -> set[str]:
         """The environment variables it needs."""
-        texts = [*self.args, *self.env.values(), *self.headers.values(), self.url or ""]
+        texts = [self.command or "", *self.args, *self.env.values(), *self.headers.values(), self.url or ""]
         return {name for text in texts for name in _VARIABLE.findall(text)}
 
     @property
-    def python_package(self) -> str | None:
-        """The pinned package of a `uvx` server."""
-        package = _uvx_package(self.args) if self.command == "uvx" else None
-        return package and (package if "==" in package else package.replace("@", "==", 1))
+    def uvx_options(self) -> list[str] | None:
+        """For a server started with uvx: the options that install the same packages ahead of time."""
+        if self.command is None or Path(self.command).name != "uvx":
+            return None
+        options, rest = _split_args(self.args, _UVX_OPTIONS)
+        if "--from" not in dict(options):
+            options.append(("--from", re.sub(r"(?<!=)@", "==", rest[0], count=1)))
+        return [part for option in options for part in option]
 
 
-def _pin_problem(command: str, args: list[str]) -> str | None:
+def _check_pinned(command: str, args: list[str]) -> None:
     """A server runs from an exact version, so it changes only when its definition does."""
-    if command in ("npx", "bunx", "pnpx"):
-        explicit = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-p", "--package")]
-        pkg = explicit[0] if explicit else _first_operand(args, {"-c", "--call"})
-        if pkg is None or not _NPM_PINNED.match(pkg):
-            return f"pin the npm package to an exact version, for example some-mcp@1.2.3 (got {pkg!r})"
-    elif command == "uvx":
-        pkg = _uvx_package(args)
-        if pkg is None or not _PY_PINNED.match(pkg):
-            return f"pin the Python package to an exact version, for example some-mcp==1.2.3 (got {pkg!r})"
-    elif command == "pipx":
-        rest = args[args.index("run") + 1 :] if "run" in args else args
-        pkg = _first_operand(rest, {"--spec", "--python"})
-        spec = [rest[i + 1] for i, a in enumerate(rest[:-1]) if a == "--spec"]
-        pkg = spec[0] if spec else pkg
-        if pkg is None or not _PY_PINNED.match(pkg):
-            return f"pin the Python package to an exact version, for example some-mcp==1.2.3 (got {pkg!r})"
-    elif command in ("docker", "podman"):
-        if not any("@sha256:" in a for a in args):
-            return "pin the container image by digest (image@sha256:...)"
-    return None
+    launcher = Path(command).name
+    if launcher in _OTHER_LAUNCHERS:
+        raise ValueError(f"start the server with uvx or npx instead of {launcher}, so its version can be checked")
+    if launcher == "uvx":
+        options, rest = _split_args(args, _UVX_OPTIONS)
+        named = [value for name, value in options if name == "--from"] or rest[:1]
+        packages = named + [value for name, value in options if name == "--with"]
+        pinned, example = _PY_PINNED, "some-mcp==1.2.3"
+    elif launcher == "npx":
+        options, rest = _split_args(args, _NPX_OPTIONS, _NPX_FLAGS)
+        named = packages = [value for _, value in options] or rest[:1]
+        pinned, example = _NPM_PINNED, "some-mcp@1.2.3"
+    else:
+        return
+    if not named:
+        raise ValueError(f"name the package to run, for example {example}")
+    for package in packages:
+        if not pinned.match(package):
+            raise ValueError(f"pin {package!r} to an exact version, for example {example}")
 
 
-def _uvx_package(args: list[str]) -> str | None:
-    named = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--from"]
-    return named[0] if named else _first_operand(args, {"--with", "--python", "-p", "--index", "--index-url"})
-
-
-def _first_operand(args: list[str], takes_value: set[str]) -> str | None:
-    skip = False
-    for a in args:
-        if skip:
-            skip = False
+def _split_args(args: list[str], options: set[str], flags: set[str] = frozenset()) -> tuple[list[tuple[str, str]], list[str]]:
+    """Split a launcher's arguments into its own options and the rest, which starts with the program to run."""
+    given, rest = [], list(args)
+    while rest and rest[0].startswith("-"):
+        name, joined, value = rest.pop(0).partition("=")
+        if name in flags and not joined:
             continue
-        if a in takes_value:
-            skip = True
-            continue
-        if not a.startswith("-"):
-            return a
-    return None
+        if name not in options:
+            raise ValueError(f"the option {name} is not supported. Supported: {', '.join(sorted(options | flags))}")
+        if not joined:
+            if not rest:
+                raise ValueError(f"{name} needs a value")
+            value = rest.pop(0)
+        given.append((name, value))
+    return given, rest

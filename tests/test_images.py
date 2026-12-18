@@ -5,7 +5,6 @@ VD_DOCKER=1 also builds the template department with a real Docker daemon.
 
 from __future__ import annotations
 
-import asyncio
 import os
 import re
 import shutil
@@ -18,7 +17,6 @@ from typer.testing import CliRunner
 
 from vdept.cli import app
 from vdept.department.registry import REGISTRY_PATH, compile_registry, write_registry
-from vdept.department.skills import gather
 from vdept.department.validate import validate
 from vdept.deploy import images
 
@@ -195,16 +193,18 @@ def test_real_build(department):
 # Each agent's own skills and MCP servers (R10)
 
 
+SKILL = "---\ndescription: How we deploy.\n---\n\nDeploy it.\n"
+
+
 def test_an_image_holds_only_its_own_agents_skills_and_servers(department):
     (department / "skills" / "deploy").mkdir(parents=True)
-    (department / "skills" / "deploy" / "SKILL.md").write_text("Deploy it.\n")
+    (department / "skills" / "deploy" / "SKILL.md").write_text(SKILL)
     edit_header(department, "worker", "skills: [../skills/deploy]\nmcp_servers: {time: {command: uvx, args: [mcp-server-time==2026.11.4]}}")
     dept = load(department)
-    asyncio.run(gather(department, dept.agents))
     docker = Recorder()
     images.build(dept, "v1", agents=["manager", "worker"], docker=docker, log=lambda _: None)
     _, manager_ctx, worker_ctx = docker.contexts
-    assert worker_ctx["dept/.vdept/skills/worker/skills/deploy/SKILL.md"] == "Deploy it.\n"
+    assert worker_ctx["dept/.vdept/skills/worker/skills/deploy/SKILL.md"] == SKILL
     assert not any("skills" in path for path in manager_ctx)
     assert "RUN uvx --from mcp-server-time==2026.11.4 python -c pass" in worker_ctx["Dockerfile"]
     assert "uvx" not in manager_ctx["Dockerfile"]

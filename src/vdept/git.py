@@ -23,6 +23,10 @@ log = logging.getLogger(__name__)
 OUTPUT_TAIL = 3000
 
 
+# Git sets these while it runs a hook. Passed on, they would point our commands at the caller's repo.
+HOOK_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX")
+
+
 class GitError(Exception):
     pass
 
@@ -43,7 +47,7 @@ class CommandResult:
 
 
 async def run(args: list[str] | str, cwd: Path, env: dict[str, str] | None = None, timeout: float = 600) -> CommandResult:
-    full_env = {**os.environ, **(env or {})}
+    full_env = {name: value for name, value in os.environ.items() if name not in HOOK_VARIABLES} | (env or {})
     if isinstance(args, str):
         proc = await asyncio.create_subprocess_shell(
             args, cwd=cwd, env=full_env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT

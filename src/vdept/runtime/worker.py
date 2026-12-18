@@ -22,7 +22,7 @@ from ..harness.base import HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, new_id
 from ..messages.naming import session_id, token
 from ..records.base import Agent, Lock, LockLost, Task
-from .heartbeat import heartbeat
+from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
 from .shared import Outcome, Runtime, Turn, log, system_prompt
 from .tools import worker_tools
@@ -108,7 +108,7 @@ class WorkerRunner:
             await records.begin(lock, work.task.id)
             await rt.agent_event("started", me, work.task.id)
             try:
-                async with heartbeat(rt, delivery, lambda: records.renew(lock)):
+                async with while_locked(rt, lock, delivery):
                     result, outcome, push_note = await self.execute(work, workspace)
             except GitError as e:
                 result, outcome, push_note = HarnessResult(text="", is_error=True, error=str(e)), None, ""

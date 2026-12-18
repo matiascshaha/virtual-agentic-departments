@@ -187,8 +187,11 @@ Three rules keep it safe:
   not enough, because copies started with `vd run --copies` share one.
 - **Only the database's clock counts,** since the machines' clocks can differ.
 
-This protects the records, not the code. A machine that lost its lock could still push to git until
-its next save.
+**A machine that lost its lock stops.** It finds out the next time it renews, at most 10 seconds after
+it is back. VD then ends the agent's run and deletes the folder, and pushes nothing more. Ending the
+run takes a few seconds, so the agent itself could still push in those first 15 seconds or so: the
+lock protects the records, not git. A machine that cannot reach the database cannot find out, and
+goes on until it can.
 
 Locks built into Postgres do not fit a 30-minute task. A
 [row lock](https://www.postgresql.org/docs/current/explicit-locking.html) needs a transaction that

@@ -7,12 +7,13 @@ import contextlib
 
 import asyncpg
 import pytest
-from conftest import add_agent, make_backend, make_runtime
+from conftest import add_agent, make_backend, make_runtime, read_remote_file
 from test_agent_ids import edit_project, is_new
 from test_flow import TIMEOUT, collect_until_final, events, running, wait_closed
 from test_worker_mail import manager_of, run_request
 
 from vdept.channels.terminal import outbox, send_request
+from vdept.git import run
 from vdept.messages.envelope import Envelope
 
 
@@ -103,6 +104,81 @@ async def test_a_copy_that_comes_back_after_losing_its_lock_reports_nothing(depa
                 await asyncio.sleep(1)
     assert len(reports) == 1 and "from the new copy" in reports[0]
     assert [(e.type, e.copy_id) for e in await events(b) if e.agent == "worker" and e.type == "done"] == [("done", "copy-bbbbbb")]
+
+
+def freeze_first_machine(monkeypatch, backend, role: str) -> None:
+    """The first machine to become this agent cannot renew its lock until another machine has taken it."""
+    take, renew, taken_over = backend.records.take, backend.records.renew, asyncio.Event()
+
+    async def watched_take(agent_id, machine):
+        lock = await take(agent_id, machine)
+        if lock and agent_id.startswith(f"{role}-") and lock.number == 2:
+            taken_over.set()
+        return lock
+
+    async def frozen_renew(lock):
+        if lock.agent_id.startswith(f"{role}-") and lock.number == 1:
+            await taken_over.wait()
+        return await renew(lock)
+
+    monkeypatch.setattr(backend.records, "take", watched_take)
+    monkeypatch.setattr(backend.records, "renew", frozen_renew)
+
+
+@pytest.mark.parametrize("role", ["worker", "manager"])
+async def test_a_machine_that_wakes_up_after_losing_its_lock_stops_at_once(department, remotes, backend, monkeypatch, role):
+    """Machine A freezes and B takes over. Once A wakes up, its agent is stopped and none of its code is pushed."""
+    freeze_first_machine(monkeypatch, backend, role)
+    started, stopped, folders = asyncio.Event(), asyncio.Event(), []
+
+    async def frozen(request, call):
+        folders.append(request.cwd)
+        (request.cwd / "repos" / "backend" / "late.txt").write_text("from the machine that was gone")
+        started.set()
+        try:
+            await asyncio.sleep(TIMEOUT)
+        finally:
+            stopped.set()
+
+    async def until_the_other_stops():
+        await asyncio.wait_for(stopped.wait(), TIMEOUT / 2)  # while this machine is still at work
+
+    async def worker(request, call):
+        await until_the_other_stops()
+        return await call("finish_task", status="done", summary="from the new machine")
+
+    async def manager(request, call):
+        if role == "manager":
+            await until_the_other_stops()
+        elif is_new(request):
+            return await call("assign_task", role="worker", task="Build it", repos=["backend"])
+        await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
+        return await call("finish", status="done", summary=request.prompt[-2000:])
+
+    a, _ = make_runtime(department, {role: frozen}, backend=backend, copy_id="copy-aaaaaa")
+    b, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend, copy_id="copy-bbbbbb")
+    async with running(a, [role]), running(b, [r for r in ("manager", "worker") if r != role]):
+        request_id = await send_request(backend, b.names, "manager", "x")
+        await asyncio.wait_for(started.wait(), TIMEOUT)
+        async with running(b, [role]):
+            seen = await asyncio.wait_for(collect_until_final(b, request_id), TIMEOUT)
+            await wait_closed(b, seen[-1].reply_to)
+    assert [e.type for e in seen] == ["task.done"]
+    assert role == "manager" or "from the new machine" in seen[-1].payload["summary"]
+    assert not folders[0].exists()
+    for branch in ("main", f"{request_id}/main"):
+        assert read_remote_file(remotes / "backend.git", branch, "late.txt") is None
+
+
+async def test_stopping_the_work_also_stops_the_command_it_was_running(tmp_path):
+    """Such as a git push, when the lock is lost in the middle of it."""
+    command = asyncio.create_task(run("sleep 1; touch pushed", tmp_path))
+    await asyncio.sleep(0.2)
+    command.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await command
+    await asyncio.sleep(1.2)
+    assert not (tmp_path / "pushed").exists()
 
 
 async def test_a_task_or_request_that_is_sent_twice_is_done_once(department, backend):

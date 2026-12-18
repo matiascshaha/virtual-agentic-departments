@@ -20,8 +20,8 @@ from ..git import Git, GitError, clone, git_env, push_work, sync_team_branch
 from ..harness.base import HarnessRequest
 from ..messages.envelope import Envelope
 from ..messages.naming import session_id
-from ..records.base import Agent, Lock, Member, Task
-from .heartbeat import heartbeat
+from ..records.base import Agent, Lock, LockLost, Member, Task
+from .heartbeat import heartbeat, while_locked
 from .plan import plan_path, skeleton
 from .sending import send_unsent
 from .shared import Runtime, Turn, log, system_prompt
@@ -134,7 +134,7 @@ class ManagerAtWork:
             me = await records.get_agent(self.id)
             if me.status == "done":
                 return
-            async with heartbeat(rt, None, lambda: records.renew(self.lock)) as lost:
+            async with while_locked(rt, self.lock):
                 task = await records.latest_task(self.id)
                 if task.is_finished:  # a copy saved the result, then crashed before everyone knew
                     await self.close(me, task)
@@ -143,12 +143,14 @@ class ManagerAtWork:
                 if not await self.try_prepare(me, task):
                     return
                 await rt.agent_event("started", me, summary="took the scope")
-                while not lost.is_set() and not closed:
+                while not closed:
                     delivery = await rt.backend.bus.pull(mailbox, consumer, rt.poll_timeout)
                     if delivery is not None:
                         closed = await self.handle(delivery)
         except asyncio.CancelledError:
             raise
+        except LockLost as e:
+            log.warning("%s: %s; stopped", self.agent.name, e)
         except Exception:
             log.exception("%s: %s stopped on an error; another copy can take it over", self.agent.name, self.id)
         finally:

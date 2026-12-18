@@ -59,9 +59,11 @@ async def run(args: list[str] | str, cwd: Path, env: dict[str, str] | None = Non
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
     except TimeoutError:
-        proc.kill()
-        await proc.wait()
         return CommandResult(124, f"timed out after {timeout:.0f}s")
+    finally:
+        if proc.returncode is None:  # it timed out, or the work it was for was stopped
+            proc.kill()
+            await proc.wait()
     return CommandResult(proc.returncode or 0, out.decode(errors="replace"))
 
 

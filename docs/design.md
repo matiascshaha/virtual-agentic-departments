@@ -180,8 +180,8 @@ marked done, so a crash in between repeats the report rather than losing it.
 **A dead copy's managers are picked up within about a minute.** Every 10 seconds each manager copy
 looks for open managers of its role that have mail and that no copy holds, and takes them. The new owner
 clones fresh, reads the plan, and resumes the same model session, because the session id comes from
-the agent's id (R32). A turn already running is not stopped when its copy loses the lock, but nothing
-that it then saves is accepted.
+the agent's id (R32). A copy that only seemed dead stops its turn once it sees that its lock is gone,
+within about 15 seconds, and nothing that it then saves is accepted. The same goes for workers.
 
 ```mermaid
 sequenceDiagram
@@ -381,6 +381,7 @@ the worker's rules but leaves the manager open.
 | A model run errors or times out | Retried 3 times after 5, 10 and 20 s, then reported as blocked |
 | A run hits its budget | Not retried; blocked, suggesting a bigger budget or a smaller task |
 | A worker copy crashes | The task returns after 60 s; the agent's lock runs out after 30 s |
+| A copy freezes or loses its network, and comes back after another took over | It stops the agent's run, pushes nothing more and drops the result |
 | A manager copy dies | Another copy becomes that manager on its next sweep and resumes the session |
 | A manager's workspace cannot be prepared | Reported as blocked once the retries are used up; keeps trying and keeps the mail |
 | A push is rejected | Rebase once and push again; a failure is noted in the result |

@@ -1,6 +1,6 @@
 # Virtual Department: Requirements
 
-> This file is the source of truth: change the docs here, through pull requests. The [Claude Doc](https://claude.ai/artifact/SK4hY8PJS9qh9PNBWVKkeT) it started from is no longer updated. See also [Requirements](requirements.md), [System design](system-design.md), [Reviewer requirements and design](reviewer/) and [Architecture diagrams](architecture-diagrams.md).
+> This file is the source of truth: change the docs here, through pull requests. The [Claude Doc](https://claude.ai/artifact/SK4hY8PJS9qh9PNBWVKkeT) it started from is no longer updated. See also [Design](design.md) and [Reviewer requirements and design](reviewer/).
 
 ## 1. Summary
 
@@ -171,8 +171,8 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R17 | ~~How are versions assigned?~~ Decided Dec 10: the department's git commit, with `-dirty` for uncommitted changes, then the library version and a hash of the library, then the commons commit when there is a commons, so a library upgrade or a moved commons tag gives new tags; `--version` replaces the whole version. |
 | R18 | ~~Does the Terraform sample (R19) install KEDA?~~ Decided Dec 10: yes, both samples install it with Helm. |
 | R19 | Who maintains the samples as cloud services change? |
-| R38 | The design is in [System design](system-design.md), under Architecture. Still open: what the standard says (to be drafted with the person, then fixed); the exact shape of the record; how the system refuses record changes from other agents, since all agents share one GitHub token today; how the automatic checks, which live in the code repos, are protected the same way. |
-| R39 | How often does the job run, and what starts it? The rest of the design is in [System design](system-design.md), under Architecture. |
+| R38 | The design is in [Design](design.md), under Not built yet. Still open: what the standard says (to be drafted with the person, then fixed); the exact shape of the record; how the system refuses record changes from other agents, since all agents share one GitHub token today; how the automatic checks, which live in the code repos, are protected the same way. |
+| R39 | How often does the job run, and what starts it? The rest of the design is in [Design](design.md), under Not built yet. |
 
 ### Cross-cutting
 

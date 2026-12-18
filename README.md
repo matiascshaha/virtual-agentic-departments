@@ -40,6 +40,9 @@ uv run vd reply req-1a2b3c4d5e/main/manager "Yes, return the build version too"
 uv run vd status                        # what started, finished, got blocked or failed, and the cost
 ```
 
+An agent sees a new message after its current step, so you, its manager or another agent can also
+correct it while it works.
+
 `vd run --role worker --copies 3` runs only some roles, or several copies of a role.
 Copies of a role split its queue between them. Use `--nats URL` or `VD_NATS` to reach
 a NATS server somewhere else.
@@ -79,7 +82,7 @@ retries: 3
 Main `project.yaml` keys: `repos`, `shared_library` (the repo for code more than one
 service uses), `context_repo` (where plans and specs live), `agents`, `routes` (where a
 result goes next), `relationships` (who may message whom; leave it out and anyone can
-message anyone), `limits` (`max_depth` levels of managers, `max_reports` per manager)
+message anyone), `limits` (`max_depth` levels of managers, `max_reports` open jobs per manager)
 and `channels`.
 
 ## Skills and MCP servers
@@ -308,7 +311,7 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    - [ ] review: a worker who did not write it approves the API
    ```
 3. It assigns tasks to workers (`assign_task`) or hands a sub-scope to another manager
-   copy (`delegate_scope`), under a name no other scope in the request has used. Workers clone
+   copy (`delegate_scope`). The manager names the work and VD makes the name unique. Workers clone
    the repos fresh onto the team branch `<request>/<scope>`, do the work, push and report back. Each job has its own mailbox.
 4. When `check_criteria` passes, the manager opens a pull request, merges it and reports done: to its parent manager, or to you. A repo that is not on
    GitHub has no pull request, so there it merges the team branch directly.

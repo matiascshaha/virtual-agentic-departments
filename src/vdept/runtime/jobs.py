@@ -28,8 +28,18 @@ class JobRecord(BaseModel):
     base_branch: str | None = None
     spec: str = ""
     status: Literal["open", "closed"] = "open"
-    reports: list[str] = Field(default_factory=list)
+    reports: list[str] = Field(default_factory=list)  # every job this manager started
+    open_tasks: dict[str, str] = Field(default_factory=dict)  # task id to job, until the job reports back
     failed_starts: int = 0  # times in a row its workspace could not be prepared
+
+    @property
+    def open_jobs(self) -> set[str]:
+        return set(self.open_tasks.values())
+
+    def add_task(self, task_id: str, job: str) -> None:
+        if job not in self.reports:
+            self.reports.append(job)
+        self.open_tasks[task_id] = job
 
     def to_bytes(self) -> bytes:
         return self.model_dump_json().encode()

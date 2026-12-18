@@ -297,7 +297,7 @@ def run(
     database: str = DatabaseOpt,
     role: list[str] = typer.Option(None, "--role", "-r", help="Run only these roles (repeatable). Default: all."),
     copies: int = typer.Option(1, help="Copies of each role in this process."),
-    workdir: Path = typer.Option(None, help="Where task workspaces go. Default: a temp folder."),
+    workdir: Path = typer.Option(None, resolve_path=True, help="Where task workspaces go. Default: a temp folder."),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
     """Run the department's agents against a NATS server and a Postgres database, until Ctrl-C."""
@@ -411,12 +411,13 @@ def ask(
         typer.echo(f"Sent {request_id} to {manager}.")
         if wait:
             with contextlib.suppress(KeyboardInterrupt, asyncio.CancelledError):
-                async for env in stream:
-                    if env.request_id != request_id:
-                        continue
-                    typer.echo("\n" + terminal.render(env))
-                    if terminal.is_final(env):
-                        break
+                async with contextlib.aclosing(stream):  # before the connection it reads from closes
+                    async for env in stream:
+                        if env.request_id != request_id:
+                            continue
+                        typer.echo("\n" + terminal.render(env))
+                        if terminal.is_final(env):
+                            break
         await backend.close()
 
     asyncio.run(main())

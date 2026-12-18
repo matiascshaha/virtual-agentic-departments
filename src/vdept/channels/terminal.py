@@ -8,6 +8,7 @@ person's reply goes to the mailbox of the agent that asked.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Collection
+from contextlib import aclosing
 
 from ..backends.base import Backend, Bus
 from ..messages.envelope import Envelope, new_id
@@ -38,10 +39,11 @@ async def send_answer(backend: Backend, names: Names, managers: Collection[str],
 
 
 async def outbox(bus: Bus, names: Names, request_id: str | None = None, from_start: bool = False) -> AsyncIterator[Envelope]:
-    async for data in bus.subscribe(names.humans_outbox, from_start=from_start):
-        env = Envelope.from_bytes(data)
-        if request_id is None or env.request_id == request_id:
-            yield env
+    async with aclosing(bus.subscribe(names.humans_outbox, from_start=from_start)) as messages:
+        async for data in messages:
+            env = Envelope.from_bytes(data)
+            if request_id is None or env.request_id == request_id:
+                yield env
 
 
 def render(env: Envelope) -> str:

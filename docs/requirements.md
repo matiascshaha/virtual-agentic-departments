@@ -30,7 +30,7 @@ Tags: **\[placeholder\]** = proposed wording to replace; **\[restated\]** = take
 | G3 | Agents work together as a department | R2, R3, R11–R15, R23, R37, R38, R39, R40 |
 | G4 | Runs at scale and persists | R1, R8, R20, R36, R44 |
 | G5 | Safe and affordable to run | R4, R7, R43 |
-| G6 | Works with the channels people already use | R6, R31 |
+| G6 | Works with the channels people already use | R6, R31, R47 |
 
 ## 4. Non-goals
 
@@ -121,6 +121,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | --- | --- | --- | --- |
 | R6 | Deploy from any platform | The same package deploys to Codex, Claude Code, Slack and others through thin adapters. Adapters are the only platform-specific code. | Proposed |
 | R31 | Channel entry and credentials | Each connected channel names its entry manager, and its messages go straight to that manager. The library reuses the user's existing registry, cluster and cloud logins, and channel tokens are the only new secret it asks for. Every channel adapter follows one contract: a channel message becomes a bus task for the target manager, and replies go back to the channel. Slack comes first, and other channels are added one at a time. Each adapter is configured in project.yaml (adapter, target manager, and credentials from a Kubernetes secret). | Decided |
+| R47 | Follow up in the same conversation | Added Dec 18. A person can follow up on a request by writing in the same conversation, without knowing its ID or which agent to talk to. VD remembers which request a conversation belongs to, and sends the message to that request's entry manager. A new conversation starts a new request. In Slack, a thread is a conversation. Following up also works once the request is finished: the same manager takes it up again and remembers the earlier work. Restarting the client, the channel adapter or an agent does not break the link. A follow-up is never lost silently: if it cannot be delivered, the person is told. | Open |
 
 ## 6. Alternatives considered
 
@@ -181,6 +182,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R42 | How is network access limited? |
 | R43 | When is this worth adding, and which keys does it cover? Until then, an agent can see the keys it is given. |
 | R44 | When is this worth adding, and how long is history kept by default? Should the history live in a database such as Postgres, which [self-hosted Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/self-hosted) uses for its agents, sessions and session history? NATS would still carry the messages. Until then, the cloud setup keeps open work and sessions on one disk with no backup, and events, costs included, are deleted after 7 days. |
+| R47 | What counts as the same conversation in the terminal, for example the last request sent from that folder? How long after it finished can a request be taken up again? Until then, `vd ask` forgets the request when it ends, the person has to type the job address into `vd reply`, and a reply to a finished request is reported as sent although no agent reads it. |
 
 ### Cross-cutting
 

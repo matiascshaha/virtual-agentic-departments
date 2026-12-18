@@ -113,16 +113,19 @@ def test_an_environment_is_a_package_list_or_a_dockerfile_not_both(department):
         {"apt": ["--allow-unauthenticated"]},
         {"apt": ["git-"]},  # apt would remove git
         {"npm": ["tool@1.0.0 && id"]},
-        {"npm": ["--ignore-scripts"]},
-        {"npm": ["someone/repo"]},
+        {"npm": ["--ignore-scripts@1.0.0"]},
+        {"npm": ["someone/repo@1.0.0"]},
         {"npm": ["tool@https://x.com/a.tgz"]},
+        {"npm": ["tool"]},
+        {"pip": ["tool"]},
+        {"pip": ["tool>=1.0"]},
         {"npm": ["tool@latest"]},
         {"npm": ["tool@1.x"]},
         {"npm": ["tool@npm:other"]},
-        {"pip": ["ruff`id`"]},
-        {"pip": ["--index-url=https://x.com"]},
+        {"pip": ["ruff`id`==1.0"]},
+        {"pip": ["--index-url==1.0"]},
         {"pip": ["ruff @ https://x.com/a.whl"]},
-        {"pip": ["../ruff"]},
+        {"pip": ["../ruff==1.0"]},
         {"pip": [""]},
         {"cargo": ["hyperfine"]},
     ],
@@ -136,8 +139,8 @@ def test_a_package_is_only_a_name_and_a_version(department, packages):
 def test_ordinary_package_names_are_accepted(department):
     packages = {
         "apt": ["g++", "libssl3t64", "python3.13", "git=1:2.47.3-0+deb13u1"],
-        "npm": ["prettier", "@playwright/mcp@0.0.41", "typescript@5.9.0-beta.1"],
-        "pip": ["ruff==0.14.8", "httpie[socks]", "zope.interface"],
+        "npm": ["prettier@3.4.2", "@playwright/mcp@0.0.41", "typescript@5.9.0-beta.1"],
+        "pip": ["ruff==0.14.8", "httpie[socks]==3.2.4", "zope.interface==8.1"],
     }
     (department / "environments").mkdir()
     (department / "environments" / "tools.yaml").write_text(yaml.safe_dump({"packages": packages}))

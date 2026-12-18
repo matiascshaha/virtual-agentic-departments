@@ -314,6 +314,61 @@ async def test_scope_delegation_respects_max_depth(department):
     assert replies[1].startswith("ERROR: that would be 3 levels")
 
 
+async def test_a_finished_scope_takes_no_more_work(department):
+    replies = []
+
+    async def manager(request, call):
+        p = request.prompt
+        if "A person sent a new request" in p:
+            await call("delegate_scope", scope="payments", task="build payments")
+            return "delegated"
+        if "reports done" in p and "first part done" in p:
+            address = p.split("job ")[1].split(")")[0]
+            await wait_closed(rt, address)
+            replies.append(await call("delegate_scope", scope="Payments", task="add refunds"))
+            replies.append(await call("send_message", to=address, text="add refunds"))
+            replies.append(await call("delegate_scope", scope="payments-2", task="add refunds"))
+            return "delegated again"
+        await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
+        summary = "first part done" if "scope `payments`" in p else "refunds done" if "scope `payments-2`" in p else "all done"
+        await call("finish", status="done", summary=summary)
+        return "done"
+
+    rt, _ = make_runtime(department, {"manager": manager})
+    async with running(rt):
+        req = await send_request(rt.backend.bus, rt.names, "manager", "payments")
+        seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
+    assert is_final(seen[-1]) and seen[-1].payload["summary"] == "all done"
+    assert replies[0].startswith("ERROR: the scope 'payments' is already finished")
+    assert replies[1].startswith(f"ERROR: {req}/payments/manager is already finished")
+    assert replies[2].startswith("Delegated scope 'payments-2'")
+
+
+async def test_a_scope_name_belongs_to_the_manager_that_used_it_first(department):
+    replies = []
+
+    async def manager(request, call):
+        p = request.prompt
+        if "A person sent a new request" in p:
+            await call("delegate_scope", scope="payments", task="build payments")
+            replies.append(await call("delegate_scope", scope="payments", task="and refunds"))
+            return "delegated"
+        if "gave you the scope `payments`" in p and "build payments" in p:
+            replies.append(await call("delegate_scope", scope="main", task="take this back"))
+            return "waiting"
+        await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
+        await call("finish", status="done", summary="payments done" if "and refunds" in p else "all done")
+        return "done"
+
+    rt, _ = make_runtime(department, {"manager": manager})
+    async with running(rt):
+        req = await send_request(rt.backend.bus, rt.names, "manager", "payments")
+        seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
+    assert is_final(seen[-1]) and seen[-1].payload["summary"] == "all done"
+    assert replies[0].startswith("Delegated scope 'payments'")
+    assert replies[1].startswith("ERROR: another manager already uses the scope name 'main'")
+
+
 def test_registry_written_read_only(department: Path):
     make_runtime(department, {})
     path = department / ".vdept" / "registry.json"

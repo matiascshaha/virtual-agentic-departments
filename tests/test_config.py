@@ -77,7 +77,9 @@ def test_unlisted_file_and_missing_file(department):
 
 def test_an_old_agent_folder_is_an_error(department):
     (department / "agents" / "worker").mkdir()
-    assert "agents/worker/: an agent is one file, not a folder" in errors(department)
+    text = errors(department)
+    assert "agents/worker/: an agent is one file, not a folder" in text
+    assert "environments/worker.Dockerfile with `environment: worker` in the header" in text
     (department / "agents" / "worker.md").unlink()
     assert "agents/worker.md does not exist" not in errors(department)
 
@@ -114,6 +116,9 @@ def test_an_environment_is_a_package_list_or_a_dockerfile_not_both(department):
         {"npm": ["--ignore-scripts"]},
         {"npm": ["someone/repo"]},
         {"npm": ["tool@https://x.com/a.tgz"]},
+        {"npm": ["tool@latest"]},
+        {"npm": ["tool@1.x"]},
+        {"npm": ["tool@npm:other"]},
         {"pip": ["ruff`id`"]},
         {"pip": ["--index-url=https://x.com"]},
         {"pip": ["ruff @ https://x.com/a.whl"]},
@@ -136,7 +141,32 @@ def test_ordinary_package_names_are_accepted(department):
     }
     (department / "environments").mkdir()
     (department / "environments" / "tools.yaml").write_text(yaml.safe_dump({"packages": packages}))
+    edit_header(department, "worker", "environment: tools")
     assert validate(department)[1] == []
+
+
+def test_an_environment_no_agent_names_is_an_error(department):
+    (department / "environments").mkdir()
+    (department / "environments" / "tools.yaml").write_text("packages: {apt: [jq]}\n")
+    assert "environments/tools.yaml: no agent names it" in errors(department)
+
+
+@pytest.mark.parametrize("name", ["Tools", "my_tools", "tools-"])
+def test_an_environments_file_name_must_fit_an_image_name(department, name):
+    (department / "environments").mkdir()
+    (department / "environments" / f"{name}.yaml").write_text("packages: {apt: [jq]}\n")
+    edit_header(department, "worker", f"environment: {name}")
+    assert f"environments/{name}.yaml: file name must be lowercase" in errors(department)
+
+
+@pytest.mark.parametrize("file", ["agents/extra.md", "environments/tools.yaml", "environments/tools.Dockerfile"])
+def test_a_file_that_cannot_be_read_is_an_error(department, file):
+    path = department / file
+    path.mkdir(parents=True)
+    assert f"{file}: " in errors(department) and "cannot be read" in errors(department)
+    path.rmdir()
+    path.write_bytes(b"\xff\xfe")
+    assert "cannot be read" in errors(department)
 
 
 def test_routes_are_deterministic_first_match():

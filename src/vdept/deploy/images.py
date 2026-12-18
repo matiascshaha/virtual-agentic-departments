@@ -61,7 +61,7 @@ RUN apt-get update \\
 # git authenticates to GitHub with GH_TOKEN, from the department's secret, through gh (R23).
 RUN git config --system credential.https://github.com.helper '!gh auth git-credential'
 COPY requirements.txt /opt/vdept/requirements.txt
-RUN pip install --no-cache-dir -r /opt/vdept/requirements.txt uv=={uv}
+RUN pip install --no-cache-dir -r /opt/vdept/requirements.txt
 COPY vdept /opt/vdept/vdept
 ENV PYTHONPATH=/opt/vdept PYTHONUNBUFFERED=1
 RUN printf '#!/bin/sh\\nexec python -m vdept.cli "$@"\\n' > /usr/local/bin/vd && chmod +x /usr/local/bin/vd
@@ -78,9 +78,10 @@ FROM ${BASE}
 USER root
 """
 
+# Without Pattern-Only, apt reads an unknown name with a dot in it, such as php8.1, as a pattern.
 INSTALL_APT = """\
 RUN apt-get update \\
- && apt-get install -y --no-install-recommends {packages} \\
+ && apt-get install -y --no-install-recommends -o APT::Cmd::Pattern-Only=true {packages} \\
  && rm -rf /var/lib/apt/lists/*
 """
 
@@ -214,8 +215,8 @@ def base_context() -> Iterator[tuple[Path, str]]:
     """A build context for the base image, and its tag: vdept-base:<library version>-<content hash>."""
     with tempfile.TemporaryDirectory(prefix="vdept-base-") as tmp:
         ctx = Path(tmp)
-        (ctx / "Dockerfile").write_text(BASE_DOCKERFILE.format(uv=UV_VERSION))
-        (ctx / "requirements.txt").write_text("\n".join(_pinned_requirements()) + "\n")
+        (ctx / "Dockerfile").write_text(BASE_DOCKERFILE)
+        (ctx / "requirements.txt").write_text("\n".join([*_pinned_requirements(), f"uv=={UV_VERSION}"]) + "\n")
         _copy_package(ctx / "vdept")
         # A Python version can hold characters a Docker tag cannot (1.0+local), so they become '-'.
         version = re.sub(r"[^A-Za-z0-9_.-]", "-", importlib.metadata.version(DIST))
@@ -240,10 +241,20 @@ def _build_environment(environment: Environment, base: str, tag: str, docker: Do
     args = ["build", "--build-arg", f"BASE={base}", "--tag", tag]
     if environment.packages is None:
         docker([*args, "--file", str(environment.file), "."], environment.file.parent)
+        _check_base(environment, tag, docker)
         return
     with tempfile.TemporaryDirectory(prefix="vdept-environment-") as tmp:
         (Path(tmp) / "Dockerfile").write_text(_environment_dockerfile(environment.packages))
         docker([*args, "."], Path(tmp))
+
+
+def _check_base(environment: Environment, tag: str, docker: Docker) -> None:
+    try:
+        docker(["run", "--rm", "--user", "agent", "--entrypoint", "python", tag, "-c", "import vdept"], None)
+    except ImageError as e:
+        raise ImageError(
+            f"{ENVIRONMENTS_DIR}/{environment.file.name} must start from the base image: use `ARG BASE` and then `FROM ${{BASE}}`."
+        ) from e
 
 
 @contextmanager

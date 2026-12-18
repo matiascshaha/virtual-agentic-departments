@@ -284,8 +284,9 @@ agent, and `vd ask` sends a request. The cluster runs the same code; only where 
 a link to a folder in any GitHub repo (R10). `vd` records the exact commit of each link in
 `vd.lock`, which lives in the department's git repo, and only `vd upgrade` moves a link to a newer
 one. `vd run` and `vd build` each gather the skills for themselves, so one command never changes the
-files another is using. Validation stops if an MCP server's package is not pinned to an exact
-version or something looks like a secret.
+files another is using. Validation stops if a server started with `uvx` or `npx` is not
+pinned to an exact version, or something looks like a secret. It does not check the version of a
+server that an environment installs.
 
 **An environment is the container an agent runs in.** It is one file in `environments/`: a list of
 `apt`, `npm` and `pip` packages, or a Dockerfile when packages aren't enough (R42). An agent names its

@@ -13,7 +13,7 @@ _VERSION = r"[A-Za-z0-9]([A-Za-z0-9.+~:-]*[A-Za-z0-9])?"
 # These names go into a Dockerfile. An apt name must not end in '-', which tells apt to remove the package.
 _PACKAGE = {
     "apt": re.compile(rf"[a-z0-9][a-z0-9.+-]*[a-z0-9+](={_VERSION})?"),
-    "npm": re.compile(rf"(@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*(@{_VERSION})?"),
+    "npm": re.compile(r"(@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*(@\d+\.\d+\.\d+([-+][A-Za-z0-9.+-]+)?)?"),
     "pip": re.compile(rf"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?(\[[A-Za-z0-9._,-]+\])?(=={_VERSION})?"),
 }
 _EXAMPLE = {"apt": "chromium", "npm": "prettier@3.4.2", "pip": "ruff==0.14.8"}

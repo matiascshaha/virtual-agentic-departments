@@ -119,9 +119,13 @@ is open by default; an optional `relationships` list narrows it (R24).
 
 **Any agent can ask the person a question.** `message_human` puts the question in the human outbox
 with the asker's job address, and `vd reply <job> "text"` drops the answer into that job's mailbox.
-For a manager the answer starts a new turn. The caveat: a worker reads its mailbox only while
-waiting inside `send_message`, and the reader is deleted after each task, so a person's answer to a
-worker's question has no reader today.
+For a manager the answer starts a new turn. A worker sees it while it works.
+
+**A worker hears new messages while it works.** The runner checks the job's mailbox after each tool
+call, and once more when the worker is about to stop, and shows it what came in (R45). So a manager can
+correct a running task, using the job address that `assign_task` returns. Mail is acknowledged only once
+the run has succeeded, so a retry gets it again. A message that arrives after a worker's last check
+waits for the job's next task.
 
 ## 3. Managers hold jobs with leases, so any copy can take over
 

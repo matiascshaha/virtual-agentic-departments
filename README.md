@@ -40,6 +40,9 @@ uv run vd reply req-1a2b3c4d5e/main/manager "Yes, return the build version too"
 uv run vd status                        # what started, finished, got blocked or failed, and the cost
 ```
 
+An agent sees a new message after its current step, so you, its manager or another agent can also
+correct it while it works.
+
 `vd run --role worker --copies 3` runs only some roles, or several copies of a role.
 Copies of a role split its queue between them. Use `--nats URL` or `VD_NATS` to reach
 a NATS server somewhere else.

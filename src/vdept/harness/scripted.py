@@ -29,9 +29,11 @@ class ScriptedHarness:
 
         async def call(tool_name: str, **args: Any) -> str:
             try:
-                return await tools[tool_name].handler(args)
+                text = await tools[tool_name].handler(args)
             except ToolError as e:
-                return f"ERROR: {e}"
+                text = f"ERROR: {e}"
+            mail = await request.new_mail() if request.new_mail else ""
+            return f"{text}\n\n{mail}" if mail else text
 
         script = self.scripts.get(name)
         if script is None:

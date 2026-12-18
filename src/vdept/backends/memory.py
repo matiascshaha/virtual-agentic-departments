@@ -70,6 +70,7 @@ class MemoryBus:
         self._log: list[_Msg] = []
         self._seq = itertools.count(1)
         self._consumers: dict[str, _Consumer] = {}
+        self._settled: set[int] = set()  # acknowledged through a consumer that was since deleted
         self._cond = asyncio.Condition()
 
     async def setup(self) -> None:
@@ -90,7 +91,7 @@ class MemoryBus:
         now = time.monotonic()
         soonest: float | None = None
         for msg in self._log:
-            if msg.seq in c.acked or not subject_matches(c.filter, msg.subject):
+            if msg.seq in c.acked or msg.seq in self._settled or not subject_matches(c.filter, msg.subject):
                 continue
             if self.max_deliver and c.delivered.get(msg.seq, 0) >= self.max_deliver:
                 continue
@@ -140,7 +141,9 @@ class MemoryBus:
         return any(msg.subject == subject and msg.seq not in acked for msg in self._log)
 
     async def delete_consumer(self, subject: str, durable: str) -> None:
-        self._consumers.pop(durable, None)
+        consumer = self._consumers.pop(durable, None)
+        if consumer is not None:
+            self._settled |= consumer.acked
 
 
 class MemoryLeases:

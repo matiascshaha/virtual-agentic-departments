@@ -137,11 +137,16 @@ message is still in progress; otherwise NATS would hand it out again after 60 se
 turn, even a failed one, the manager pushes its plan and its own code changes. An idle manager
 costs one connection and no model calls.
 
-**A manager can also scale to zero between messages.** KEDA watches role queues, not the mailbox of
-each job, so whoever writes to a manager's mailbox also puts a `mail.waiting` notice on the manager's
-role queue. The notice starts a copy, which takes the job and resumes its session. It stays on
-the queue until the mailbox is empty, so KEDA never sees an idle manager while mail is waiting, being
-handled or held back for a retry. A test stops the manager after every message of a request.
+**A manager can also scale to zero between messages.** KEDA cannot watch the mailbox of each job, so
+whoever writes to an open manager job also puts a notice on a queue that KEDA watches, one per manager
+role. The notice starts a copy, which takes the job and resumes its session. It stays on the queue
+until the mailbox is empty: while mail is waiting, being handled or held back for a retry, KEDA sees
+work and keeps a copy. A test stops the manager after every message of a request. After an upgrade,
+the setup job sends the notices for mail stored by a version that had none.
+
+**A job that cannot start keeps the manager awake.** If its repos cannot be cloned, say, the manager
+keeps the mail and tries again about every 10 seconds, for as long as it takes. Once the agent's
+retries are used up (3 by default), it reports the job as blocked, one time, to the parent or the person.
 
 ```mermaid
 stateDiagram-v2
@@ -163,7 +168,7 @@ leave the job open for the next message, such as an answer. The report is sent b
 marked closed, so a crash in between repeats the report rather than losing it.
 
 **A dead copy's jobs are picked up within about a minute.** Every 10 seconds each manager copy
-sweeps the job records and takes any open job of its role whose lease has expired. The new owner
+sweeps the job records and takes any open job of its role that has mail and whose lease has expired. The new owner
 clones fresh, reads the plan, and resumes the same model session, because the session id comes from
 the job's name (R32). A lease is checked only between messages, so a turn already running is not
 stopped.
@@ -334,8 +339,13 @@ one version.
 per agent and an in-cluster NATS (R16, R18). A setup job creates the queues after each install or upgrade, so
 KEDA can watch them before any agent starts. By default KEDA scales workers from 0 to 3 copies as
 tasks wait, and managers stay at 1; a manager with `always_on: false` scales between 0 and 1. The
-reviewer has to stay on, because it finds pull requests by looking at GitHub every minute. Pods get 30 minutes to stop, the task timeout, so scaling down
-does not cut a task short. `vd deploy` stops if KEDA is missing.
+reviewer has to stay on, because it finds pull requests by looking at GitHub every minute. `vd deploy`
+stops if KEDA is missing, or if it is off and an agent would never start.
+
+**Stopping a pod cuts its work short.** A copy that is asked to stop cancels its model run at once; it
+does not use the 30 minutes the pod is given. The unfinished message comes back after 60 seconds, and
+the interrupted run counts as one of its tries. KEDA stops the last copy only when nothing is waiting or
+running, but going from several copies to fewer, or upgrading, can interrupt one that is working.
 
 **Secrets stay out of images.** Agents read one shared Kubernetes secret plus an optional
 per-agent one. Terraform samples for GCP and AWS
@@ -354,6 +364,7 @@ the worker's rules but leaves the job open.
 | A run hits its budget | Not retried; blocked, suggesting a bigger budget or a smaller task |
 | A worker copy crashes | The task returns after 60 s; the job lease frees after 30 s |
 | A manager copy dies | Another copy takes the job on its next sweep and resumes the session |
+| A manager cannot prepare a job's workspace | Reported as blocked once the retries are used up; keeps trying and keeps the mail |
 | A push is rejected | Rebase once and push again; a failure is noted in the result |
 | Pre-commit hooks keep failing | Two tries, then commit without the hooks |
 | A merge conflicts | Aborted; the manager is asked to rebase |

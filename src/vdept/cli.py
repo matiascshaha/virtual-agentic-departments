@@ -268,6 +268,7 @@ def setup(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
     """Create every stream, bucket and role queue on the bus (the one-time setup step, R16). Idempotent."""
     from .department.validate import validate
     from .deploy.chart import queues
+    from .runtime.jobs import notify_about_waiting_mail
 
     dept, issues = validate(path.resolve())
     if dept is None:
@@ -276,6 +277,7 @@ def setup(path: Path = PathArg, nats_url: str = NatsOpt) -> None:
     async def main() -> None:
         names = Names(dept.project.project)
         backend = await _connect(nats_url, names)  # connecting creates the streams and buckets
+        await notify_about_waiting_mail(backend, names)  # first: KEDA stops no copy while a queue it watches is missing
         count = 0
         for name, spec in dept.agents.items():
             for q in queues(names, name, spec.is_manager):

@@ -205,6 +205,10 @@ default and workers are not; the reviewer has to be. Changing `always_on` resets
 `minReplicas` the next time you run `vd generate`, which prints the change. Until then, a `minReplicas`
 you set yourself is kept. `maxReplicas` starts at 3 for workers and 1 for the others.
 
+More than one copy of a manager helps only when it has separate jobs, because one copy at a time owns a
+job and handles its messages in order. KEDA counts messages, not jobs, so several messages for one job
+can start extra copies that have nothing to do.
+
 `vd deploy` and `vd ship` are shortcuts on top of `generate` (R18), using your own kube
 context and Helm:
 
@@ -215,7 +219,8 @@ uv run vd deploy -n agents --context kind-dev --wait   # another namespace or cl
 ```
 
 Before installing, `vd deploy` stops if a role can scale but KEDA is not in the cluster
-(and prints the command to install it), and warns if the `<project>-secrets` secret is
+(and prints the command to install it), or if `keda.enabled` is false and an agent's `minReplicas` is 0,
+because nothing would start it. It warns if the `<project>-secrets` secret is
 missing or lacks one of its two keys. The Helm release is named after the project.
 
 ## Secrets

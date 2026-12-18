@@ -20,8 +20,9 @@ from ..harness.base import HarnessRequest
 from ..messages.envelope import Envelope, Event
 from ..messages.naming import JobKey, token
 from .heartbeat import heartbeat
+from .jobs import JobRecord
 from .plan import branch_name, plan_path, skeleton
-from .shared import JobRecord, Runtime, Turn, log, system_prompt
+from .shared import Runtime, Turn, log, system_prompt
 from .tools import manager_tools
 from .worker import backoff, checkout_repos
 
@@ -42,6 +43,7 @@ class ManagerRunner:
         loops = [
             asyncio.create_task(self._intake(names.requests(self.role), names.requests_consumer(self.role), stop)),
             asyncio.create_task(self._intake(names.tasks(self.role), names.role_consumer(self.role), stop)),
+            asyncio.create_task(self._intake(names.mail_notices(self.role), names.mail_notices_consumer(self.role), stop)),
             asyncio.create_task(self._sweep(stop)),
         ]
         try:
@@ -69,7 +71,7 @@ class ManagerRunner:
                 job = await self.open_job(env)
                 await self.rt.send_to_job(str(job), env)
                 await delivery.ack()
-                await self.try_take(job)
+                self.try_take(job)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -81,7 +83,7 @@ class ManagerRunner:
         record = await self.rt.get_record(str(job))
         is_open = record is not None and record.status == "open"
         if is_open and await self.rt.backend.bus.has_messages(self.rt.names.mailbox(job)):
-            await self.try_take(job)
+            self.try_take(job)
             await delivery.nak(delay=self.rt.renew_every)
         else:
             await delivery.ack()
@@ -109,7 +111,7 @@ class ManagerRunner:
         return job
 
     async def _sweep(self, stop: asyncio.Event) -> None:
-        """Take over open jobs whose owner's lease has expired."""
+        """Take over open jobs that have mail and whose owner's lease has expired."""
         while not stop.is_set():
             await asyncio.sleep(self.rt.renew_every)
             try:
@@ -117,18 +119,19 @@ class ManagerRunner:
                     if key in self.active:
                         continue
                     record = await self.rt.get_record(key)
-                    if record and record.status == "open" and record.role == self.role:
-                        await self.try_take(JobKey.parse(key))
+                    job = JobKey.parse(key)
+                    is_ours = record and record.status == "open" and record.role == self.role
+                    if is_ours and await self.rt.backend.bus.has_messages(self.rt.names.mailbox(job)):
+                        self.try_take(job)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.exception("%s: sweep error; continuing", self.role)
 
-    async def try_take(self, job: JobKey) -> None:
+    def try_take(self, job: JobKey) -> None:
+        """Not async: a copy's own lease never stops it, so nothing may run between the check and the entry in active."""
         key = str(job)
         if key in self.active:
-            return
-        if not await self.rt.backend.leases.acquire(key, self.rt.copy_id):
             return
         task = asyncio.create_task(JobWorker(self, job).run())
         self.active[key] = task
@@ -148,11 +151,14 @@ class JobWorker:
         rt, key = self.rt, str(self.job)
         closed = False
         try:
+            if not await rt.backend.leases.acquire(key, rt.copy_id):
+                return
             record = await rt.get_record(key)
             if record is None or record.status != "open":
                 return
             async with heartbeat(rt, None, key) as lost:
-                await self.prepare(record)
+                if not await self.try_prepare(record):
+                    return
                 await rt.event(
                     Event(
                         type="started",
@@ -179,6 +185,37 @@ class JobWorker:
             if closed:
                 await rt.backend.bus.delete_consumer(rt.names.mailbox(self.job), rt.names.mailbox_consumer(self.job))
             shutil.rmtree(self.workspace, ignore_errors=True)
+
+    async def try_prepare(self, record: JobRecord) -> bool:
+        """Prepare the workspace. The mail stays and the job is taken again later, but whoever waits for it hears of it once."""
+        try:
+            await self.prepare(record)
+        except Exception as e:
+            log.exception("%s: could not prepare job %s; trying again later", self.agent.name, self.job)
+            record.failed_starts += 1
+            if record.failed_starts == self.agent.header.retries + 1:
+                await self.report_failed_start(record, str(e))
+            await self.rt.put_record(record)
+            return False
+        if record.failed_starts:
+            record.failed_starts = 0
+            await self.rt.put_record(record)
+        return True
+
+    async def report_failed_start(self, record: JobRecord, error: str) -> None:
+        tried = f"{record.failed_starts} attempt(s) to prepare the workspace"
+        summary = f"The manager cannot start on its messages: {error}\n\nNothing is lost: they are kept, and it goes on trying."
+        await self.report(record, "blocked", summary, {"failure": {"tried": tried, "failed": error}})
+        await self.rt.event(
+            Event(
+                type="failed",
+                agent=self.agent.name,
+                job=str(self.job),
+                request_id=self.job.request_id,
+                copy_id=self.rt.copy_id,
+                summary=error[:300],
+            )
+        )
 
     async def prepare(self, record: JobRecord) -> None:
         """Clone the context repo, and the project's repos on the team branch (a manager picks

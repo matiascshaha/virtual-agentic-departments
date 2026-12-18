@@ -72,6 +72,9 @@ class Names:
     def tasks(self, role: str) -> str:
         return f"{self.prefix}.agent.{token(role)}.tasks"
 
+    def mail_notices(self, manager_role: str) -> str:
+        return f"{self.prefix}.requests.{token(manager_role)}_mail"  # agent names have no underscore
+
     def mailbox(self, job: JobKey) -> str:
         return f"{self.prefix}.job.{job.tokens}"
 
@@ -118,6 +121,9 @@ class Names:
 
     def requests_consumer(self, role: str) -> str:
         return f"requests-{token(role)}"
+
+    def mail_notices_consumer(self, role: str) -> str:
+        return f"mail-{token(role)}"
 
     def mailbox_consumer(self, job: JobKey) -> str:
         return f"job-{job.digest}"

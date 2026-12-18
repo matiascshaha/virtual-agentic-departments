@@ -37,6 +37,7 @@ async def test_a_finding_blocks_until_a_later_commit_fixes_it(department, remote
     assert "Important**: Typo" in thread["comments"]["nodes"][0]["body"]
     assert on_github.reviews[0]["body"].startswith("**1 finding: 1 Important.**")
     assert (model.count("Findings"), model.count("Ballot")) == (4, 3)
+    assert model.system_prompts == {runner.agent.prompt.strip()}
 
     asked, statuses = len(model.asked), len(on_github.statuses)
     await look(runner)

@@ -74,6 +74,13 @@ def test_unlisted_file_and_missing_file(department):
     assert "agent 'ghost' is listed but agents/ghost.md does not exist" in text
 
 
+def test_an_old_agent_folder_is_an_error(department):
+    (department / "agents" / "worker").mkdir()
+    assert "agents/worker/: an agent is one file, not a folder" in errors(department)
+    (department / "agents" / "worker.md").unlink()
+    assert "agents/worker.md does not exist" not in errors(department)
+
+
 def test_routes_are_deterministic_first_match():
     from vdept.department.config import Route
 

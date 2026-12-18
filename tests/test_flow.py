@@ -12,6 +12,7 @@ from conftest import make_runtime, read_remote_file
 
 from vdept.backends.memory import memory_backend
 from vdept.channels.terminal import is_final, outbox, send_request
+from vdept.department.config import load_agent
 from vdept.messages.envelope import Event
 from vdept.messages.naming import JobKey
 from vdept.runtime.department import start
@@ -116,6 +117,24 @@ async def worker(request, call):
         return await call("finish_task", status="done", summary="approved")
     hello.write_text("hello\n")
     return await call("finish_task", status="done", summary="added hello.txt")
+
+
+async def test_each_agent_is_given_the_text_of_its_file(department, remotes):
+    given: dict[str, str] = {}
+
+    def remember(script):
+        async def run(request, call):
+            given[request.agent.name] = request.system_prompt
+            return await script(request, call)
+
+        return run
+
+    rt, _ = make_runtime(department, {"manager": remember(manager_script([])), "worker": remember(worker)})
+    async with running(rt):
+        req = await send_request(rt.backend.bus, rt.names, "manager", "Add a hello file")
+        await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
+    for name in ("manager", "worker"):
+        assert load_agent(department / "agents" / f"{name}.md").prompt.strip() in given[name]
 
 
 async def test_request_planned_built_reviewed_merged(department, remotes):

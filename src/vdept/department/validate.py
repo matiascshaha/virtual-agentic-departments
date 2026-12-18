@@ -59,7 +59,10 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
 
     listed = set(project.agents)
     for name in project.agents:
-        if name not in agents and not (agents_dir / f"{name}.md").is_file():
+        if (agents_dir / name).is_dir():
+            move = f"move its text to agents/{name}.md and its Dockerfile, if it has one, to agents/{name}.Dockerfile, then delete the folder"
+            issues.append(Issue(f"agents/{name}/", f"an agent is one file, not a folder: {move}"))
+        elif name not in agents and not (agents_dir / f"{name}.md").is_file():
             issues.append(Issue("project.yaml", f"agent {name!r} is listed but agents/{name}.md does not exist"))
     if len(listed) != len(project.agents):
         issues.append(Issue("project.yaml", "agents list has duplicates"))

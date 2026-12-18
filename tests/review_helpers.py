@@ -28,12 +28,14 @@ class Model:
     def __init__(self, tier: Tier = Tier.LOW, another_person: bool = False):
         self.tier, self.another_person = tier, another_person
         self.asked: list[tuple[str, str]] = []
+        self.system_prompts: set[str] = set()
         self.error = ""
         self.finding = a_finding()
 
     def __call__(self, question: Question) -> dict:
         shape = question.answer_schema["title"]
         self.asked.append((shape, question.prompt))
+        self.system_prompts.add(question.system_prompt)
         if self.error:
             raise RuntimeError(self.error)
         has_typo = "+helo" in question.prompt

@@ -175,7 +175,10 @@ def _write_chart(dept, registry: str | None, version: str | None, out: Path | No
         ver = images.image_version(dept.root, version)
     except images.ImageError as e:
         _fail(str(e))
+    before = chart.read_values(target)
     chart.generate(dept, ver, reg, target)
+    for change in chart.changed_min_copies(before, chart.read_values(target)):
+        typer.echo(change)
     typer.secho(f"Wrote the Helm chart for {dept.project.project} at version {ver} to {target}", fg="green")
     if dept.project.channels:
         adapters = ", ".join(sorted({c.adapter for c in dept.project.channels}))
@@ -421,7 +424,7 @@ def reply(
 
     async def main() -> None:
         _, names, backend = await _bus(path.resolve(), nats_url)
-        await terminal.send_answer(backend.bus, names, job, text)
+        await terminal.send_answer(backend, names, job, text)
         typer.echo(f"Answer sent to {job}.")
         await backend.close()
 

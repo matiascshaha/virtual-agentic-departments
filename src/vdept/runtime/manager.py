@@ -1,4 +1,4 @@
-"""The manager runner: always on, but light (R1, R22).
+"""The manager runner: light while it waits, and safe to stop between messages (R1, R22).
 
 Requests and scope assignments arrive on the manager role's queues. Each becomes a job
 (request/scope/manager) with its own mailbox and a record in the job registry. A copy
@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 
+from ..backends.base import Delivery
 from ..department.config import AgentSpec
 from ..git import Git, GitError, clone, git_env, push_work, sync_team_branch
 from ..harness.base import HarnessRequest
@@ -62,8 +63,11 @@ class ManagerRunner:
                     log.error("%s: dropping a message that is not a valid envelope", self.role)
                     await delivery.ack()
                     continue
+                if env.type == "mail.waiting":
+                    await self.take_mail(delivery, JobKey.parse(env.payload["job"]))
+                    continue
                 job = await self.open_job(env)
-                await self.rt.send(self.rt.names.mailbox(job), env)
+                await self.rt.send_to_job(str(job), env)
                 await delivery.ack()
                 await self.try_take(job)
             except asyncio.CancelledError:
@@ -71,6 +75,16 @@ class ManagerRunner:
             except Exception:
                 log.exception("%s: intake error; continuing", self.role)
                 await asyncio.sleep(1)
+
+    async def take_mail(self, delivery: Delivery, job: JobKey) -> None:
+        """Keep the notice on the queue until the mailbox is empty, so the last copy is not scaled away before that."""
+        record = await self.rt.get_record(str(job))
+        is_open = record is not None and record.status == "open"
+        if is_open and await self.rt.backend.bus.has_messages(self.rt.names.mailbox(job)):
+            await self.try_take(job)
+            await delivery.nak(delay=self.rt.renew_every)
+        else:
+            await delivery.ack()
 
     async def open_job(self, env: Envelope) -> JobKey:
         """Create the job record for a new request or scope assignment (idempotent)."""

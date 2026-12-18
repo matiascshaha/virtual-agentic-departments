@@ -107,6 +107,7 @@ class AgentHeader(_Strict):
     purpose: str
     accepts: str
     kind: Literal["manager", "worker", "reviewer"] = "worker"
+    always_on: bool | None = None  # false: scales to zero when idle. Unset: true except for workers (R1)
     model: str = DEFAULT_MODEL
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     environment: str | None = None  # the container it runs in (R42); None is the base image
@@ -139,7 +140,9 @@ class AgentSpec(BaseModel):
 
     @property
     def is_always_on(self) -> bool:
-        return self.is_manager or self.is_reviewer
+        if self.header.always_on is None:
+            return self.header.kind != "worker"
+        return self.header.always_on
 
 
 def _read_text(path: Path) -> str:

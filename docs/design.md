@@ -1,8 +1,8 @@
 # How the virtual department works
 
 One AI assistant works on one thing at a time, and its context fills up as the work grows. A
-virtual department spreads a software project across many agents instead. Always-on **managers**
-own pieces of a request and see them through. Short-lived **workers** pick up tasks, change code
+virtual department spreads a software project across many agents instead. **Managers**
+own pieces of a request and see them through. **Workers** pick up tasks, change code
 and report back. The agents send small messages over a
 message bus (NATS) and share the actual work through git. This document explains how the pieces
 fit and what happens when something fails. What the system must do is in
@@ -31,9 +31,10 @@ optional routes, relationships, limits and channels. `vd validate` checks it all
 and compiles a read-only registry that every agent reads to learn who else is in the department
 (R25 to R28).
 
-**There are two kinds of agent.** A **manager** is always on: it owns a piece of a request,
-plans it, hands out work and merges the result. A **worker**, the default kind, starts for a task
-and stops after, so workers can scale to zero. A department needs at least one manager. Agents run on
+**Managers and workers do the building.** A **manager** owns a piece of a request, plans it, hands
+out work and merges the result. A **worker**, the default kind, does one task at a time. Either can be
+always on, or run only while there is work: `always_on` in the agent's file decides. By default
+managers are always on and workers scale to zero (R1). A department needs at least one manager. Agents run on
 `claude-opus-5-5` unless their header names another model.
 
 **Anything that must outlive a copy lives outside the agents.** A *copy* is one running instance of
@@ -44,7 +45,7 @@ model sessions. Git holds the code and the plans.
 flowchart LR
     person(["Person<br/>vd ask, vd reply, vd status"])
     subgraph dept["The department"]
-        mgr["Managers<br/>always on"]
+        mgr["Managers<br/>always on by default"]
         wrk["Workers<br/>0 or more copies"]
     end
     subgraph nats["NATS"]
@@ -135,6 +136,12 @@ so it sees what workers pushed. During the turn, a heartbeat tells NATS every 10
 message is still in progress; otherwise NATS would hand it out again after 60 seconds. After the
 turn, even a failed one, the manager pushes its plan and its own code changes. An idle manager
 costs one connection and no model calls.
+
+**A manager can also scale to zero between messages.** KEDA watches role queues, not the mailbox of
+each job, so whoever writes to a manager's mailbox also puts a `mail.waiting` notice on the manager's
+role queue. The notice starts a copy, which takes the job and resumes its session. It stays on
+the queue until the mailbox is empty, so KEDA never sees an idle manager while mail is waiting, being
+handled or held back for a retry. A test stops the manager after every message of a request.
 
 ```mermaid
 stateDiagram-v2
@@ -325,8 +332,9 @@ one version.
 
 **Kubernetes runs it with Helm and KEDA.** `vd generate` writes a Helm chart with one deployment
 per agent and an in-cluster NATS (R16, R18). A setup job creates the queues after each install or upgrade, so
-KEDA can watch them before any agent starts. KEDA scales workers from 0 to 3 copies as tasks wait;
-managers stay at 1. Pods get 30 minutes to stop, the task timeout, so scaling down
+KEDA can watch them before any agent starts. By default KEDA scales workers from 0 to 3 copies as
+tasks wait, and managers stay at 1; a manager with `always_on: false` scales between 0 and 1. The
+reviewer has to stay on, because it finds pull requests by looking at GitHub every minute. Pods get 30 minutes to stop, the task timeout, so scaling down
 does not cut a task short. `vd deploy` stops if KEDA is missing.
 
 **Secrets stay out of images.** Agents read one shared Kubernetes secret plus an optional

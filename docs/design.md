@@ -281,17 +281,17 @@ opens and merges a pull request with `gh` instead.
 agent, and `vd ask` sends a request. The cluster runs the same code; only where it runs changes.
 
 **Each agent's file lists its own skills and MCP servers.** A skill is a folder in the department or
-a link to a folder in any GitHub repo (R10). Linking a folder of skills brings in all of them. `vd`
-records the exact commit of each link in `vd.lock`, which lives in the department's git repo, and only
-`vd upgrade` moves a link to a newer one. `vd run` and `vd build` each gather the skills for themselves,
-so one command never changes the files another is using. Validation stops if an MCP server's package is not pinned to an exact version or something
-looks like a secret.
+a link to a folder in any GitHub repo (R10). `vd` records the exact commit of each link in
+`vd.lock`, which lives in the department's git repo, and only `vd upgrade` moves a link to a newer
+one. `vd run` and `vd build` each gather the skills for themselves, so one command never changes the
+files another is using. Validation stops if an MCP server's package is not pinned to an exact
+version or something looks like a secret.
 
 **Each agent becomes one image.** A shared base image adds git, `gh` and the library to
-`python:3.12-slim`. Each agent's image adds the department's config, that agent's skills and its `uvx`
-MCP servers, plus its own Dockerfile if it needs extra tools (R17). So a deployed agent downloads
-neither, and those servers run offline. The tag combines the department's commit, which includes `vd.lock`, and the library version,
-so a change to either gives a new tag.
+`python:3.12-slim`. Each agent's image adds the department's config, that agent's skills and its
+`uvx` MCP servers, plus its own Dockerfile if it needs extra tools (R17). So a deployed agent
+downloads neither, and those servers run offline. The tag combines the department's commit, which
+includes `vd.lock`, and the library version, so a change to either gives a new tag.
 
 ```mermaid
 flowchart LR

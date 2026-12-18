@@ -1,8 +1,7 @@
 """The skills each agent's file lists (R10).
 
-An entry is a folder in the department's skills/ folder, or a link to a folder in a GitHub repo. It
-is one skill, or a folder of skills, which brings in all of them. The commit of every link is kept in
-vd.lock, so a link gives the same files until someone runs `vd upgrade`.
+A skill is a folder in the department's skills/ folder, or a link to a folder in a GitHub repo. The
+commit of every link is kept in vd.lock, so a link gives the same files until someone runs `vd upgrade`.
 """
 
 from __future__ import annotations
@@ -55,8 +54,7 @@ async def gather(root: Path, agents: dict[str, AgentSpec], dest: Path, *, upgrad
                     folder = source / lock[entry].path
                 else:
                     source, folder = root / "skills", root / "agents" / entry
-                for skill in _find(entry, folder, source):
-                    _copy(skill, source, dest / agent / "skills")
+                _copy(entry, folder, source, dest / agent / "skills")
             except SkillError as e:
                 problems.append(f"agents/{agent}.md: {e}")
     if problems:
@@ -66,21 +64,12 @@ async def gather(root: Path, agents: dict[str, AgentSpec], dest: Path, *, upgrad
     return {link: locked.commit for link, locked in lock.items() if old.get(link) != locked}
 
 
-def _find(entry: str, folder: Path, source: Path) -> list[Path]:
-    """The skill in this folder, or every skill under it."""
-    if not folder.resolve().is_relative_to(source.resolve()):
-        raise SkillError(f"{entry!r} is outside the department's skills/ folder, or the linked repo")
-    if (folder / "SKILL.md").is_file():
-        return [folder]
-    found = sorted(file.parent for file in folder.rglob("SKILL.md"))
-    skills = [skill for skill in found if not any(parent in found for parent in skill.parents)]
-    if not skills:
-        raise SkillError(f"{entry!r} has no SKILL.md in it. Use a folder such as ../skills/deploy, or a link to a folder on GitHub")
-    return skills
-
-
-def _copy(skill: Path, source: Path, dest: Path) -> None:
+def _copy(entry: str, skill: Path, source: Path, dest: Path) -> None:
     """Copy one skill. Symbolic links are refused: one in someone else's repo could bring private files from here into an image."""
+    if not skill.resolve().is_relative_to(source.resolve()):
+        raise SkillError(f"{entry!r} is outside the department's skills/ folder, or the linked repo")
+    if not (skill / "SKILL.md").is_file():
+        raise SkillError(f"{entry!r} has no SKILL.md. Use a folder such as ../skills/deploy, or a link to a folder on GitHub")
     name = skill.parent.name if skill == source else skill.resolve().name
     if not NAME_RE.match(name):
         raise SkillError(f"the skill folder {name!r} must be named with letters, digits, dots and dashes")

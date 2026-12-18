@@ -87,7 +87,6 @@ Each agent's file lists its own skills and MCP servers. No other agent gets them
 skills:
   - ../skills/deploy                                                # a folder in this department
   - https://github.com/anthropics/skills/tree/main/skills/pdf       # a folder in any GitHub repo
-  - https://github.com/matiascshaha/agent-commons/tree/stable/plugins   # every skill in a folder
 mcp_servers:
   time:                                                             # a program in the agent's container
     command: uvx
@@ -99,17 +98,16 @@ mcp_servers:
 
 **Skills.** A skill is a folder with a `SKILL.md`, which needs a `description` in its header. The agent
 sees the name and description, and reads the rest when it needs it. Your own skills go in `skills/`.
-To link one, open its folder on GitHub and copy the address. To get many at once, link the folder that
-holds them, and the agent gets every skill under it.
+To link one, open its folder on GitHub and copy the address.
 
 The first `vd` command that sees a link records its exact commit in `vd.lock`. Keep that file in git:
 everyone gets the same files until you run `vd upgrade`, which moves every link to the newest commit of
 its branch or tag. Private repos work with your own git login.
 
-**MCP servers.** Start a package with `uvx` or `npx`, pinned to an exact version. Never put a secret in the file: write
-`${NAME}`, and set that environment variable where the agent runs (in a cluster, in the agents'
-secret). `vd run` stops if one is missing. The image has `uvx` but not Node, so a server that runs
-with `npx` needs Node from the agent's Dockerfile.
+**MCP servers.** Start a package with `uvx` or `npx`, pinned to an exact version. Never put a secret
+in the file: write `${NAME}`, and set that environment variable where the agent runs (in a cluster,
+in the agents' secret). `vd run` stops if one is missing. The image has `uvx` but not Node, so a
+server that runs with `npx` needs Node from the agent's Dockerfile.
 
 `vd build` copies an agent's skills into its image and installs its `uvx` servers there, so a
 deployed agent downloads neither. An `npx` server is downloaded when it starts.

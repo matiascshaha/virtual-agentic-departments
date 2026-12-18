@@ -93,12 +93,9 @@ async def test_a_link_can_name_a_branch_with_slashes_a_tag_or_a_commit(departmen
         assert await gathered(department, link) == ({link: commit}, {"pdf": skill("On a branch")})
 
 
-async def test_a_folder_of_skills_brings_in_all_of_them(department, acme):
-    change(acme, {"tools/my tools/csv/SKILL.md": skill("csv"), "tools/pdf/examples/old/SKILL.md": skill("part of pdf")})
-    everything = {"pdf": skill("Version 1"), "csv": skill("csv")}
-    for path in ("main", "main/tools"):
-        assert (await gathered(department, f"https://github.com/acme/skills/tree/{path}"))[1] == everything
-    assert (await gathered(department, "https://github.com/acme/skills/tree/main/tools/my%20tools"))[1] == {"csv": skill("csv")}
+async def test_a_linked_folder_can_have_a_space_in_its_name(department, acme):
+    change(acme, {"my tools/csv/SKILL.md": skill("csv")})
+    assert (await gathered(department, "https://github.com/acme/skills/tree/main/my%20tools/csv"))[1] == {"csv": skill("csv")}
 
 
 async def test_a_repo_can_be_one_skill(department, acme):
@@ -135,6 +132,7 @@ async def test_a_skill_that_cannot_be_used_is_an_error(department, acme, tmp_pat
         ("https://github.com/acme/skills",): "is not a link to a folder",
         ("https://github.com/acme/skills/tree/nope/tools/pdf",): "does not start with a branch or tag",
         ("https://github.com/acme/skills/tree/main/tools/none",): "has no SKILL.md",
+        ("https://github.com/acme/skills/tree/main/tools",): "has no SKILL.md",
         ("https://github.com/acme/skills/tree/main/../../x",): "or the linked repo",
         (LINK, "../skills/pdf"): "two skills are named 'pdf'",
     }.items():

@@ -2,7 +2,7 @@
 
 project.yaml defines the team (R13). Each agent is one file, agents/<name>.md (R25): a YAML
 header (between --- lines) holding name, purpose and what it accepts, plus optional runtime
-settings, then the agent's system prompt.
+settings, then the agent's system prompt. Each environment is one file in environments/ (R42).
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .environments import Environment, PackageList
 from .mcp_servers import McpServer
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
@@ -107,6 +108,7 @@ class AgentHeader(_Strict):
     kind: Literal["manager", "worker", "reviewer"] = "worker"
     model: str = DEFAULT_MODEL
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    environment: str | None = None  # the container it runs in (R42); None is the base image
     repos: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)  # folders, or links to folders on GitHub (R10)
     mcp_servers: dict[str, McpServer] = Field(default_factory=dict)
@@ -193,3 +195,12 @@ def load_agent(path: Path) -> AgentSpec:
     except ValidationError as e:
         raise ConfigError(_format_validation(path, e)) from e
     return AgentSpec(header=parsed, prompt=body)
+
+
+def load_environment(path: Path) -> Environment:
+    if path.suffix == ".Dockerfile":
+        return Environment(path, None)
+    try:
+        return Environment(path, PackageList.model_validate(_read_yaml(path)).packages)
+    except ValidationError as e:
+        raise ConfigError(_format_validation(path, e)) from e

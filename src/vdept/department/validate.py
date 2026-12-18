@@ -1,7 +1,7 @@
 """Validation before shipping (R26).
 
 Checks every agent file, unique names, that every reference exists (routes,
-relationships, channel targets, repos) and that the department has a manager role.
+relationships, channel targets, repos, environments) and that the department has a manager role.
 Any error stops build, deploy and run.
 """
 
@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..github import github_name
-from .config import NAME_RE, AgentSpec, ConfigError, Project, load_agent, load_project
+from .config import NAME_RE, AgentSpec, ConfigError, Project, load_agent, load_environment, load_project
+from .environments import ENVIRONMENTS_DIR, Environment
 from .mcp_servers import OWN_SERVER
 from .routing import HUMAN
 
@@ -33,6 +34,22 @@ class Department:
     root: Path
     project: Project
     agents: dict[str, AgentSpec]
+    environments: dict[str, Environment]
+
+
+def _load_environments(files: list[Path], issues: list[Issue]) -> dict[str, Environment]:
+    environments: dict[str, Environment] = {}
+    for file in files:
+        where = f"{ENVIRONMENTS_DIR}/{file.name}"
+        if not NAME_RE.match(file.stem):
+            issues.append(Issue(where, "file name must be lowercase letters, digits and dashes (it is the environment name)"))
+        if file.stem in environments:
+            issues.append(Issue(where, f"{file.stem!r} also has a Dockerfile: keep only one of the two"))
+        try:
+            environments[file.stem] = load_environment(file)
+        except ConfigError as e:
+            issues.append(Issue(where, str(e)))
+    return environments
 
 
 def validate(root: Path) -> tuple[Department | None, list[Issue]]:
@@ -64,7 +81,7 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
     listed = set(project.agents)
     for name in project.agents:
         if (agents_dir / name).is_dir():
-            move = f"move its text to agents/{name}.md and any Dockerfile to agents/{name}.Dockerfile, then delete the folder"
+            move = f"move its text to agents/{name}.md and any Dockerfile to environments/{name}.Dockerfile, then delete the folder"
             issues.append(Issue(f"agents/{name}/", f"an agent is one file, not a folder: {move}"))
         elif name not in agents and not (agents_dir / f"{name}.md").is_file():
             issues.append(Issue("project.yaml", f"agent {name!r} is listed but agents/{name}.md does not exist"))
@@ -73,6 +90,10 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
     for name in agents:
         if name not in listed:
             issues.append(Issue(f"agents/{name}.md", "file exists but the agent is not listed in project.yaml"))
+
+    for file in sorted(agents_dir.glob("*.Dockerfile")):
+        move = f"move it to environments/{file.name} and add `environment: {file.stem}` to the header of agents/{file.stem}.md"
+        issues.append(Issue(f"agents/{file.name}", f"a Dockerfile belongs to an environment, not to an agent: {move}"))
 
     active = {n: a for n, a in agents.items() if n in listed}
     managers = [n for n, a in active.items() if a.is_manager]
@@ -116,7 +137,13 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
         elif channel.target in active and not active[channel.target].is_manager:
             issues.append(Issue(f"project.yaml channels[{i}]", f"target {channel.target!r} must be a manager (R31)"))
 
+    environment_files = sorted([*(root / ENVIRONMENTS_DIR).glob("*.yaml"), *(root / ENVIRONMENTS_DIR).glob("*.Dockerfile")])
+    environments = _load_environments(environment_files, issues)
     for name, spec in active.items():
+        environment = spec.header.environment
+        if environment is not None and environment not in {file.stem for file in environment_files}:
+            missing = f"environments/{environment}.yaml or environments/{environment}.Dockerfile"
+            issues.append(Issue(f"agents/{name}.md", f"environment {environment!r} does not exist: add {missing}"))
         for repo in spec.header.repos:
             if repo not in repo_names:
                 issues.append(Issue(f"agents/{name}.md", f"repo {repo!r} is not in project.yaml repos"))
@@ -128,4 +155,4 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
 
     if issues:
         return None, issues
-    return Department(root=root, project=project, agents=active), []
+    return Department(root=root, project=project, agents=active, environments=environments), []

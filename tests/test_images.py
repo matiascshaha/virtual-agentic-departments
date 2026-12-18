@@ -132,16 +132,76 @@ def test_the_base_tag_is_stable_for_the_same_library(department):
     assert first.calls[0] == second.calls[0]
 
 
-def test_an_agent_dockerfile_builds_on_top_of_its_image(department):
-    (department / "agents" / "worker.Dockerfile").write_text("ARG BASE\nFROM ${BASE}\nUSER root\nRUN true\nUSER agent\n")
-    dept = load(department)
+def add_environment(root: Path, file: str, text: str) -> None:
+    (root / "environments").mkdir(exist_ok=True)
+    (root / "environments" / file).write_text(text)
+
+
+PACKAGES = "packages:\n  apt: [graphviz]\n  npm: ['@scope/tool@1.2.3']\n  pip: ['httpie[socks]==3.2.4']\n"
+
+
+def test_agents_that_share_an_environment_build_on_one_image(department):
+    add_environment(department, "tools.yaml", PACKAGES)
+    edit_header(department, "manager", "environment: tools")
+    edit_header(department, "worker", "environment: tools")
     docker = Recorder()
-    images.build(dept, "v1", agents=["worker"], docker=docker, log=lambda _: None)
-    _, core, custom = docker.calls
-    assert core[-3:] == ["--tag", "demo-worker:v1-core", "."]
-    assert custom[:3] == ["build", "--build-arg", "BASE=demo-worker:v1-core"]
-    assert custom[3:5] == ["--tag", "demo-worker:v1"] and custom[-3] == "--file"
-    assert "dept/agents/worker.Dockerfile" not in docker.contexts[1]  # only the extra layer uses it
+    images.build(load(department), "v1", docker=docker, log=lambda _: None)
+    base_call, environment_call, manager, reviewer, worker = docker.calls
+    tag = "vdept-environment/demo/tools:v1"
+    assert environment_call == ["build", "--build-arg", f"BASE={base_call[2]}", "--tag", tag, "."]
+    assert manager[2] == worker[2] == f"BASE={tag}"
+    assert reviewer[2] == f"BASE={base_call[2]}"
+
+
+def test_an_environments_packages_install_as_root_and_the_agent_does_not_run_as_root(department):
+    add_environment(department, "tools.yaml", PACKAGES)
+    edit_header(department, "worker", "environment: tools")
+    docker = Recorder()
+    images.build(load(department), "v1", agents=["worker"], docker=docker, log=lambda _: None)
+    _, environment, agent = (context["Dockerfile"] for context in docker.contexts)
+    root = environment.index("USER root")
+    assert root < environment.index("apt-get install -y --no-install-recommends graphviz")
+    assert root < environment.index("npm install --global @scope/tool@1.2.3")
+    assert root < environment.index("--constraint /opt/vdept/requirements.txt 'httpie[socks]==3.2.4'")
+    assert agent.index("FROM ${BASE}") < agent.index("USER agent") < agent.index("CMD")
+
+
+def test_an_environment_installs_only_the_package_managers_it_lists(department):
+    add_environment(department, "tools.yaml", "packages: {apt: [graphviz]}\n")
+    edit_header(department, "worker", "environment: tools")
+    docker = Recorder()
+    images.build(load(department), "v1", agents=["worker"], docker=docker, log=lambda _: None)
+    assert "npm" not in docker.contexts[1]["Dockerfile"] and "pip" not in docker.contexts[1]["Dockerfile"]
+
+
+def test_an_environment_can_be_a_dockerfile(department):
+    add_environment(department, "browser.Dockerfile", "ARG BASE\nFROM ${BASE}\nUSER root\nRUN true\n")
+    edit_header(department, "worker", "environment: browser")
+    docker = Recorder()
+    images.build(load(department), "v1", agents=["worker"], docker=docker, log=lambda _: None)
+    base_call, environment, agent = docker.calls
+    tag = "vdept-environment/demo/browser:v1"
+    file = str(department / "environments" / "browser.Dockerfile")
+    assert environment == ["build", "--build-arg", f"BASE={base_call[2]}", "--tag", tag, "--file", file, "."]
+    assert agent[2] == f"BASE={tag}"
+
+
+def test_the_department_in_an_image_is_valid(department, tmp_path):
+    """`vd run` validates the copy in the image, so it needs the environments its agents name."""
+    add_environment(department, "tools.yaml", PACKAGES)
+    add_environment(department, "browser.Dockerfile", "ARG BASE\nFROM ${BASE}\n")
+    edit_header(department, "worker", "environment: tools")
+    with images.agent_context(load(department), "worker", tmp_path) as ctx:
+        assert validate(ctx / "dept")[1] == []
+
+
+def test_a_changed_environment_marks_the_version_dirty(department):
+    (department / ".gitignore").write_text(".vdept/\n")
+    add_environment(department, "tools.yaml", PACKAGES)
+    commit_all(department)
+    assert "-dirty" not in images.image_version(department)
+    add_environment(department, "tools.yaml", "packages: {pip: [ruff]}\n")
+    assert "-dirty" in images.image_version(department)
 
 
 def test_git_in_the_images_pushes_with_gh_token():

@@ -230,7 +230,7 @@ def test_a_changed_environment_marks_the_version_dirty(department):
     add_environment(department, "tools.yaml", PACKAGES)
     commit_all(department)
     assert "-dirty" not in images.image_version(department)
-    add_environment(department, "tools.yaml", "packages: {pip: [ruff]}\n")
+    add_environment(department, "tools.yaml", "packages: {pip: [ruff==0.14.8]}\n")
     assert "-dirty" in images.image_version(department)
 
 

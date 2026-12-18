@@ -110,8 +110,7 @@ its branch or tag. Private repos work with your own git login.
 in the file: write `${NAME}`, and set that environment variable where the agent runs (in a cluster,
 in the agents' secret). `vd run` stops if one is missing. The base image has `uvx` but not Node. For
 a Node server, list its npm package in the agent's [environment](#environments) and use the program it
-installs as the `command`. That package needs an exact version too (R10), but `vd validate` does not
-check it.
+installs as the `command`.
 
 `vd build` copies an agent's skills into its image and installs its `uvx` servers there, so a
 deployed agent downloads neither. An `npx` server is downloaded when it starts.
@@ -133,8 +132,9 @@ packages:
   pip: [httpie==3.2.4]
 ```
 
-A version is optional, but without one a later build can install a newer package. `pip` packages share
-Python with the library, so the build stops if one needs other versions of the library's dependencies.
+`npm` and `pip` packages need an exact version, so a later build installs the same one. For `apt` it is
+optional, because Debian removes old versions and the build would then fail. `pip` packages share Python
+with the library, so the build stops if one needs other versions of the library's dependencies.
 For Rust, Go or Ruby, install the toolchain with `apt` or write a Dockerfile.
 
 When packages aren't enough, write a Dockerfile instead, here `environments/infra.Dockerfile`. It must

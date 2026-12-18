@@ -284,20 +284,27 @@ agent, and `vd ask` sends a request. The cluster runs the same code; only where 
 a link to a folder in any GitHub repo (R10). `vd` records the exact commit of each link in
 `vd.lock`, which lives in the department's git repo, and only `vd upgrade` moves a link to a newer
 one. `vd run` and `vd build` each gather the skills for themselves, so one command never changes the
-files another is using. Validation stops if an MCP server's package is not pinned to an exact
-version or something looks like a secret.
+files another is using. Validation stops if a server started with `uvx` or `npx` is not
+pinned to an exact version, or something looks like a secret. It does not check the version of a
+server that an environment installs.
+
+**An environment is the container an agent runs in.** It is one file in `environments/`: a list of
+`apt`, `npm` and `pip` packages, or a Dockerfile when packages aren't enough (R42). An agent names its
+environment in its file, and several agents can share one. An agent that names none gets the plain base
+image. How to limit network access is not decided.
 
 **Each agent becomes one image.** A shared base image adds git, `gh` and the library to
-`python:3.12-slim`. Each agent's image adds the department's config, that agent's skills and its
-`uvx` MCP servers, plus its own Dockerfile if it needs extra tools (R17). So a deployed agent
-downloads neither, and those servers run offline. The tag combines the department's commit, which
-includes `vd.lock`, and the library version, so a change to either gives a new tag.
+`python:3.12-slim`, and each environment's image is built once on top of it. Each agent's image adds the
+department's config, that agent's skills and its `uvx` MCP servers to its environment (R17). So a
+deployed agent downloads neither, and those servers run offline. Packages install as root, and the
+agent always runs as a normal user. The tag combines the department's commit, which includes its
+environments and `vd.lock`, and the library version, so a change to either gives a new tag.
 
 ```mermaid
 flowchart LR
-    folder["Department folder<br/>project.yaml, agents, skills"] --> validate["vd validate<br/>and the registry"]
+    folder["Department folder<br/>project.yaml, agents,<br/>environments, skills"] --> validate["vd validate<br/>and the registry"]
     links["Linked skills<br/>at the commits in vd.lock"] --> validate
-    validate --> build["vd build<br/>base image and one image per agent"]
+    validate --> build["vd build<br/>base image, environments,<br/>one image per agent"]
     build --> push["vd push<br/>with the user's Docker login"]
     validate --> chart["vd generate<br/>Helm chart"]
     push --> deploy["vd deploy<br/>preflight, then helm upgrade"]
@@ -402,7 +409,7 @@ holds up.
 | Folder under `src/vdept/` | What it does |
 | --- | --- |
 | `cli.py` | The `vd` command |
-| `department/` | Loads and validates a department, its routes and relationships; compiles the registry; gathers the agents' skills |
+| `department/` | Loads and validates a department, its environments, routes and relationships; compiles the registry; gathers the agents' skills |
 | `messages/` | The message format and every derived name: subjects, mailboxes, branches, images |
 | `runtime/` | The manager and worker runners, their tools, plans and success criteria |
 | `backends/` | The bus, leases, job records and session store: NATS, or in memory for tests |

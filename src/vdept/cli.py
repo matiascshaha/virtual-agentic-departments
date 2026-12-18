@@ -16,7 +16,7 @@ from pathlib import Path
 import typer
 
 from .channels import terminal
-from .department.config import NAME_RE, AgentSpec, ConfigError, load_project
+from .department.config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, load_project
 from .messages.naming import Names
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Virtual Department: run a department of agents.")
@@ -40,7 +40,7 @@ def init(
     path = path.resolve()
     name = project or path.name
     if not NAME_RE.match(name):
-        _fail(f"Project name {name!r} must be lowercase letters, digits and dashes. Pass --project.")
+        _fail(f"Project name {name!r} {NAME_RULE}. Pass --project.")
     if (path / "project.yaml").exists():
         _fail(f"{path / 'project.yaml'} already exists.")
     template = resources.files("vdept") / "templates" / "department"
@@ -113,7 +113,7 @@ def upgrade(path: Path = PathArg) -> None:
 
 @app.command()
 def build(path: Path = PathArg, registry: str = RegistryOpt, version: str = VersionOpt, agent: list[str] = AgentOpt) -> None:
-    """Build the base image and one image per agent (R17, R18). Validation errors stop it."""
+    """Build the base image, one image per environment and one per agent (R17, R18). Validation errors stop it."""
     from .deploy import images
     from .deploy.chart import registry_from_values
 

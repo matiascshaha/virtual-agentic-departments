@@ -50,6 +50,7 @@ a NATS server somewhere else.
 my-dept/
   project.yaml            the team: repos, agents, routes, relationships, limits, channels
   agents/<name>.md        one agent: a YAML header, then its system prompt
+  environments/           the containers agents run in, when they need more than the base image
   skills/<name>/SKILL.md  your own skills, for the agents that list them
   vd.lock                 the exact commit of each linked skill (written by vd, kept in git)
 ```
@@ -63,6 +64,7 @@ purpose: Implements a well-defined piece of code on the team branch, with tests.
 accepts: A coding task from a manager naming the repos and the success criteria.
 kind: worker              # or manager
 model: claude-opus-5-5
+environment: browser      # see Environments; leave it out for the base image
 skills: [../skills/deploy]  # folders, or links to folders on GitHub
 mcp_servers: {}           # see Skills and MCP servers
 repos: []                 # repos it always gets, on top of the ones a task names
@@ -106,8 +108,10 @@ its branch or tag. Private repos work with your own git login.
 
 **MCP servers.** Start a package with `uvx` or `npx`, pinned to an exact version. Never put a secret
 in the file: write `${NAME}`, and set that environment variable where the agent runs (in a cluster,
-in the agents' secret). `vd run` stops if one is missing. The image has `uvx` but not Node, so a
-server that runs with `npx` needs Node from the agent's Dockerfile.
+in the agents' secret). `vd run` stops if one is missing. The base image has `uvx` but not Node. For
+a Node server, list its npm package in the agent's [environment](#environments) and use the program it
+installs as the `command`. That package needs an exact version too (R10), but `vd validate` does not
+check it.
 
 `vd build` copies an agent's skills into its image and installs its `uvx` servers there, so a
 deployed agent downloads neither. An `npx` server is downloaded when it starts.
@@ -115,13 +119,48 @@ deployed agent downloads neither. An `npx` server is downloaded when it starts.
 Web access is separate: the Agent SDK has WebFetch and WebSearch built in. An agent that
 needs them opts in with `web: true` in its file; agents without it get no web tools.
 
+## Environments
+
+An environment is the container an agent runs in (R42). An agent that needs more than the base image
+(Python, git, `gh` and `uv`) names one in its file, such as `environment: browser`. Several agents can
+share it. Each environment is one file, and the file name is its name. Usually it lists packages, as
+in `environments/browser.yaml`:
+
+```yaml
+packages:
+  apt: [chromium]              # system packages
+  npm: [prettier@3.4.2]        # also installs Node 24
+  pip: [httpie==3.2.4]
+```
+
+A version is optional, but without one a later build can install a newer package. `pip` packages share
+Python with the library, so the build stops if one needs other versions of the library's dependencies.
+For Rust, Go or Ruby, install the toolchain with `apt` or write a Dockerfile.
+
+When packages aren't enough, write a Dockerfile instead, here `environments/infra.Dockerfile`. It must
+start from the base image, as in the first two lines, or the build stops:
+
+```dockerfile
+ARG BASE
+FROM ${BASE}
+USER root
+COPY --from=hashicorp/terraform:1.14 /bin/terraform /usr/local/bin/terraform
+```
+
+The agent still runs as the user `agent`, not as root. Environments apply to images only: `vd run` on
+your machine uses the tools you have installed.
+
+To move an older `agents/<name>.Dockerfile`, put it in `environments/` with any files it copies, and add
+`environment: <name>` to the agent's header. `vd validate` stops until you do. The Dockerfile now runs
+before the department is added, so it cannot use files in `/dept`, and its `CMD` is replaced.
+
 ## Images (build and push)
 
-Each agent runs from its own image: the library's base image plus the department, started as
-that one role. `vd build` validates first, so any error stops it (R26).
+Each agent runs from its own image: its environment, or the library's base image, plus the department,
+started as that one role. `vd build` validates first, so any error stops it (R26).
 
 ```sh
-uv run vd build                               # the base image, then <project>-<agent>:<version> for each agent
+uv run vd build                               # the base image, environments, then <project>-<agent>:<version> for each agent
 uv run vd build --registry ghcr.io/you        # also tag them for your registry
 uv run vd push --registry ghcr.io/you         # push with your existing Docker login (or set VD_REGISTRY)
 ```
@@ -131,16 +170,7 @@ changes), then the library version and a hash of the library, for example
 `3f9a1c2b7d4e-vd0.1.0-8c1e2f4a`. Upgrading the library gives new tags, and so does
 committing upgraded skills, because `vd.lock` is in the department's commit. The cluster then pulls the
 new images. Commit before you ship; `--version` replaces the whole version. `--agent worker` builds or
-pushes only some agents. An agent that needs extra tools, such as a browser, gets an
-`agents/<name>.Dockerfile`, built on top of its image:
-
-```dockerfile
-ARG BASE
-FROM ${BASE}
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends chromium
-USER agent
-```
+pushes only some agents.
 
 ## Deploy to Kubernetes (generate, deploy, ship)
 
@@ -282,13 +312,13 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `cli.py` | The `vd` command |
 | `git.py` | Git workspaces: clone, sync and push |
 | `files.py` | Writing a file in one step |
-| `department/` | Load and check a department, its routes and relationships, and compile the agent registry |
+| `department/` | Load and check a department, its environments, routes and relationships, and compile the agent registry |
 | `messages/` | The message envelope and subject names |
 | `runtime/` | Running the agents: worker and manager runners, their tools and plan files |
 | `backends/` | The bus, leases, job registry and session store: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
 | `channels/` | The terminal channel and the status view |
-| `deploy/` | The base image and one image per agent; the Helm chart; deploy and ship |
+| `deploy/` | The base image, one image per environment and one per agent; the Helm chart; deploy and ship |
 | `templates/` | The department `vd init` creates, and the chart's fixed templates |
 
 ## Tests

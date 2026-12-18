@@ -27,10 +27,12 @@ class Recorder:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
         self.contexts: list[dict[str, str]] = []
+        self.folders: list[Path] = []
 
     def __call__(self, args: list[str], cwd: Path | None) -> None:
         self.calls.append(args)
         if args[0] == "build":
+            self.folders.append(cwd)
             self.contexts.append({str(p.relative_to(cwd)): p.read_text() for p in cwd.rglob("*") if p.is_file() and p.suffix != ".pyc"})
 
 
@@ -108,6 +110,7 @@ def test_build_makes_the_base_then_one_image_per_agent(department):
     base_ctx = docker.contexts[0]
     assert "vdept/cli.py" in base_ctx and "USER agent" in base_ctx["Dockerfile"]
     assert any(line.startswith("claude-agent-sdk==") for line in base_ctx["requirements.txt"].splitlines())
+    assert f"uv=={images.UV_VERSION}" in base_ctx["requirements.txt"].splitlines()
 
     assert agent_calls[0] == [
         "build",
@@ -132,16 +135,103 @@ def test_the_base_tag_is_stable_for_the_same_library(department):
     assert first.calls[0] == second.calls[0]
 
 
-def test_an_agent_dockerfile_builds_on_top_of_its_image(department):
-    (department / "agents" / "worker.Dockerfile").write_text("ARG BASE\nFROM ${BASE}\nUSER root\nRUN true\nUSER agent\n")
-    dept = load(department)
+def add_environment(root: Path, file: str, text: str) -> None:
+    (root / "environments").mkdir(exist_ok=True)
+    (root / "environments" / file).write_text(text)
+
+
+PACKAGES = "packages:\n  apt: [graphviz]\n  npm: ['@scope/tool@1.2.3']\n  pip: ['httpie[socks]==3.2.4']\n"
+
+
+def test_agents_that_share_an_environment_build_on_one_image(department):
+    add_environment(department, "tools.yaml", PACKAGES)
+    edit_header(department, "manager", "environment: tools")
+    edit_header(department, "worker", "environment: tools")
     docker = Recorder()
-    images.build(dept, "v1", agents=["worker"], docker=docker, log=lambda _: None)
-    _, core, custom = docker.calls
-    assert core[-3:] == ["--tag", "demo-worker:v1-core", "."]
-    assert custom[:3] == ["build", "--build-arg", "BASE=demo-worker:v1-core"]
-    assert custom[3:5] == ["--tag", "demo-worker:v1"] and custom[-3] == "--file"
-    assert "dept/agents/worker.Dockerfile" not in docker.contexts[1]  # only the extra layer uses it
+    images.build(load(department), "v1", docker=docker, log=lambda _: None)
+    base_call, environment_call, manager, reviewer, worker = docker.calls
+    tag = "vdept-environment/demo/tools:v1"
+    assert environment_call == ["build", "--build-arg", f"BASE={base_call[2]}", "--tag", tag, "."]
+    assert manager[2] == worker[2] == f"BASE={tag}"
+    assert reviewer[2] == f"BASE={base_call[2]}"
+
+
+def test_an_environments_packages_install_as_root_and_the_agent_does_not_run_as_root(department):
+    add_environment(department, "tools.yaml", PACKAGES)
+    edit_header(department, "worker", "environment: tools\nmcp_servers: {time: {command: uvx, args: [mcp-server-time==2026.11.4]}}")
+    docker = Recorder()
+    images.build(load(department), "v1", agents=["worker"], docker=docker, log=lambda _: None)
+    _, environment, agent = (context["Dockerfile"] for context in docker.contexts)
+    steps = [
+        "USER root",
+        "apt-get update",
+        "apt-get install -y --no-install-recommends -o APT::Cmd::Pattern-Only=true graphviz",
+        "/usr/local/bin/node /usr/local/bin/node",
+        "/usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm",
+        "npm-cli.js /usr/local/bin/npm",
+        "npx-cli.js /usr/local/bin/npx",
+        "npm install --global @scope/tool@1.2.3",
+        "--constraint /opt/vdept/requirements.txt 'httpie[socks]==3.2.4' && pip check",
+    ]
+    places = [environment.index(step) for step in steps]
+    assert places == sorted(places)
+    assert agent.index("FROM ${BASE}") < agent.index("USER agent") < agent.index("RUN uvx") < agent.index("CMD")
+
+
+def test_an_environment_installs_only_the_package_managers_it_lists(department):
+    add_environment(department, "tools.yaml", "packages: {apt: [graphviz]}\n")
+    edit_header(department, "worker", "environment: tools")
+    docker = Recorder()
+    images.build(load(department), "v1", agents=["worker"], docker=docker, log=lambda _: None)
+    assert "npm" not in docker.contexts[1]["Dockerfile"] and "pip" not in docker.contexts[1]["Dockerfile"]
+
+
+def test_an_environment_can_be_a_dockerfile(department):
+    add_environment(department, "browser.Dockerfile", "ARG BASE\nFROM ${BASE}\nUSER root\nRUN true\n")
+    edit_header(department, "worker", "environment: browser")
+    docker = Recorder()
+    images.build(load(department), "v1", agents=["worker"], docker=docker, log=lambda _: None)
+    base_call, environment, check, agent = docker.calls
+    tag = "vdept-environment/demo/browser:v1"
+    file = str(department / "environments" / "browser.Dockerfile")
+    assert environment == ["build", "--build-arg", f"BASE={base_call[2]}", "--tag", tag, "--file", file, "."]
+    assert docker.folders[1] == department / "environments"
+    assert check[0] == "run" and tag in check
+    assert agent[2] == f"BASE={tag}"
+
+
+def test_a_dockerfile_that_does_not_start_from_the_base_image_stops_the_build(department):
+    add_environment(department, "browser.Dockerfile", "FROM python:3.12-slim\n")
+    edit_header(department, "worker", "environment: browser")
+    calls = []
+
+    def docker(args, cwd):
+        calls.append(args[0])
+        if args[0] == "run":
+            raise images.ImageError("failed")
+
+    with pytest.raises(images.ImageError, match="environments/browser.Dockerfile must start from the base image"):
+        images.build(load(department), "v1", agents=["worker"], docker=docker, log=lambda _: None)
+    assert calls == ["build", "build", "run"]
+
+
+def test_the_department_in_an_image_is_valid(department, tmp_path):
+    """`vd run` validates the copy in the image, so it needs the environments its agents name."""
+    add_environment(department, "tools.yaml", PACKAGES)
+    add_environment(department, "browser.Dockerfile", "ARG BASE\nFROM ${BASE}\n")
+    edit_header(department, "manager", "environment: browser")
+    edit_header(department, "worker", "environment: tools")
+    with images.agent_context(load(department), "worker", tmp_path) as ctx:
+        assert validate(ctx / "dept")[1] == []
+
+
+def test_a_changed_environment_marks_the_version_dirty(department):
+    (department / ".gitignore").write_text(".vdept/\n")
+    add_environment(department, "tools.yaml", PACKAGES)
+    commit_all(department)
+    assert "-dirty" not in images.image_version(department)
+    add_environment(department, "tools.yaml", "packages: {pip: [ruff]}\n")
+    assert "-dirty" in images.image_version(department)
 
 
 def test_git_in_the_images_pushes_with_gh_token():
@@ -181,13 +271,16 @@ def test_build_stops_on_validation_errors(department):
     not os.environ.get("VD_DOCKER") or not shutil.which("docker"), reason="set VD_DOCKER=1 to build with a real Docker daemon"
 )
 def test_real_build(department):
-    dept = load(department)
-    images.build(dept, "test", agents=["worker"], log=lambda _: None)
+    add_environment(department, "tools.yaml", "packages: {apt: [lua5.4], npm: [semver@7.7.2], pip: [httpie==3.2.4]}\n")
+    edit_header(department, "worker", "environment: tools")
+    images.build(load(department), "test", agents=["worker"], log=lambda _: None)
+    script = "set -e; vd validate --path /dept; lua5.4 -v; semver 1.2.3; npx --version; http --version; id -un"
     out = subprocess.run(
-        ["docker", "run", "--rm", "demo-worker:test", "vd", "validate", "--path", "/dept"], capture_output=True, text=True, check=False
+        ["docker", "run", "--rm", "--network", "none", "demo-worker:test", "sh", "-c", script], capture_output=True, text=True, check=False
     )
     assert out.returncode == 0, out.stdout + out.stderr
     assert "OK: 3 agents" in out.stdout
+    assert out.stdout.endswith("\nagent\n")
 
 
 # Each agent's own skills and MCP servers (R10)

@@ -40,6 +40,10 @@ def manager_of(task: str, **assign):
     return manager
 
 
+def job_address(reply: str) -> str:
+    return reply.split("job address is ")[1].split(":")[0]
+
+
 async def run_request(rt) -> str:
     async with running(rt):
         req = await send_request(rt.backend.bus, rt.names, "manager", "x")
@@ -68,8 +72,8 @@ async def test_manager_corrects_a_running_worker(department, backend):
 
     async def manager(request, call):
         if "A person sent a new request" in request.prompt:
-            reply = await call("assign_task", role="worker", task="Use table A", worker="api")
-            address = reply.split("its job address, ")[1].rstrip(".")
+            reply = await call("assign_task", role="worker", task="Use table A", name="api")
+            address = job_address(reply)
             addresses.append(address)
             await asyncio.wait_for(started.wait(), TIMEOUT)
             assert "No copy is working" not in await call("send_message", to=address, text="Use table B instead")
@@ -86,7 +90,7 @@ async def test_manager_corrects_a_running_worker(department, backend):
 
     rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend)
     assert "used table B" in await run_request(rt)
-    assert addresses[0].endswith("/main/worker.api")
+    assert "/main/worker.api-" in addresses[0]
 
 
 async def test_a_persons_answer_reaches_the_worker_that_asked(department, backend):
@@ -140,18 +144,22 @@ async def test_a_retry_gets_the_mail_of_the_failed_run_again(department, backend
 
 
 async def test_mail_for_an_idle_job_waits_for_its_next_task_and_is_read_once(department, backend):
-    shown, notes = [], []
+    shown, notes, address = [], [], []
 
     async def manager(request, call):
         if "A person sent a new request" in request.prompt:
-            req = request.prompt.split("entry manager for request ")[1].split(".")[0]
-            notes.append(await call("send_message", to=f"{req}/main/worker", text="Mind the tests"))
-            await call("assign_task", role="worker", task="first")
+            address.append(job_address(await call("assign_task", role="worker", task="first")))
             return "assigned"
-        if len(shown) == 1:
-            await call("assign_task", role="worker", task="second")
+        if len(shown) < 3:
+            for _ in range(100):  # until the worker has let go of the job
+                if await rt.backend.leases.holder(address[0]) is None:
+                    break
+                await asyncio.sleep(0.05)
+            if len(shown) == 1:
+                notes.append(await call("send_message", to=address[0], text="Mind the tests"))
+            await call("assign_task", role="worker", task="more", job=address[0])
             return "assigned again"
-        await call("finish", status="blocked", summary="both done")
+        await call("finish", status="blocked", summary="all done")
         return "reported"
 
     async def worker(request, call):
@@ -161,7 +169,7 @@ async def test_mail_for_an_idle_job_waits_for_its_next_task_and_is_read_once(dep
     rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend)
     await run_request(rt)
     assert "No copy is working on that job now" in notes[0]
-    assert "Mind the tests" in shown[0] and shown[1] == ""
+    assert shown[0] == "" and "Mind the tests" in shown[1] and shown[2] == ""
 
 
 async def test_a_mailbox_that_cannot_be_read_does_not_stop_the_work(department, monkeypatch):
@@ -169,7 +177,7 @@ async def test_a_mailbox_that_cannot_be_read_does_not_stop_the_work(department, 
     pull = rt.backend.bus.pull
 
     async def broken(subject, durable, timeout):
-        if subject.endswith(".worker"):
+        if ".worker-task-" in subject:
             raise ConnectionError("no bus")
         return await pull(subject, durable, timeout)
 

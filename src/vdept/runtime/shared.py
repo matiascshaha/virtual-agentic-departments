@@ -154,7 +154,9 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "must pass, '- [ ] review: <what>' for a review, which you tick once it approves.",
             "merge and finish(status='done') work only once check_criteria passes, so the evidence, not a report, decides done.",
             *([REVIEW_RULE] if rt.reviewer else []),
-            f"Limits: at most {limits.max_depth} levels of managers and {limits.max_reports} direct reports per manager.",
+            "The system makes each job's address; you only name the work. Copy addresses exactly as the tools, reports and your job list "
+            "give them, and put them in your plan, so that workers can reach each other.",
+            f"Limits: at most {limits.max_depth} levels of managers, and {limits.max_reports} jobs per manager that have not reported back.",
         ]
     else:
         rules.append(

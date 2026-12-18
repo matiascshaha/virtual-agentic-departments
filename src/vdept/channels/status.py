@@ -66,10 +66,11 @@ def render(snap: Snapshot) -> str:
     if not snap.jobs:
         return "No activity yet."
     rows = sorted(snap.jobs.values(), key=lambda s: s.at, reverse=True)
-    lines = [f"{'JOB':<44} {'STATE':<8} {'TASKS':>5} {'COST':>9}  LAST"]
+    width = max([44, *(len(s.job) for s in rows)])
+    lines = [f"{'JOB':<{width}} {'STATE':<8} {'TASKS':>5} {'COST':>9}  LAST"]
     for s in rows:
         last = s.last.replace("\n", " ")[:60]
-        lines.append(f"{s.job:<44} {s.state:<8} {s.tasks:>5} {f'${s.cost_usd:.2f}':>9}  {last}")
+        lines.append(f"{s.job:<{width}} {s.state:<8} {s.tasks:>5} {f'${s.cost_usd:.2f}':>9}  {last}")
     lines.append("")
     lines.append("Cost by request: " + ", ".join(f"{k} ${v:.2f}" for k, v in snap.cost_by("request").items()))
     lines.append("Cost by agent:   " + ", ".join(f"{k} ${v:.2f}" for k, v in snap.cost_by("agent").items()))

@@ -11,7 +11,7 @@ document explains how it does it.
 
 ## Where it sits
 
-The reviewer is a core role, like the manager: its `soul.md` says `kind: reviewer`, and a department
+The reviewer is a core role, like the manager: its file says `kind: reviewer`, and a department
 has one. It covers every GitHub repo in the project, runs as a single copy, and is always on. It only
 calls the model when there is something to review, so an idle reviewer costs nothing.
 

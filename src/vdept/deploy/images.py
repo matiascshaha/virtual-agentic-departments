@@ -2,8 +2,8 @@
 
 The base image holds Python, git, gh, uv and this library at the exact dependency versions
 installed here. An agent's image is the base image plus the department (project.yaml, the
-agent folders, skills and the compiled registry), started as that one role. An agent that
-needs extra tools adds a Dockerfile to its folder; it is built on top of the agent's image:
+agent files, skills and the compiled registry), started as that one role. An agent that
+needs extra tools adds agents/<name>.Dockerfile; it is built on top of the agent's image:
 
     ARG BASE
     FROM ${BASE}
@@ -305,7 +305,7 @@ def agent_context(dept: Department, agent: str, baked: BakedCommons | None = Non
             try:
                 plugins = fetch.plugin_paths(baked.root, baked.plugins_for(dept, agent))
             except fetch.CommonsError as e:
-                raise ImageError(f"agents/{agent}: {e}") from e
+                raise ImageError(f"agents/{agent}.md: {e}") from e
             for plugin in plugins:
                 shutil.copytree(plugin, ctx / "commons" / "plugins" / plugin.name, ignore=shutil.ignore_patterns(".git"))
             if plugins:
@@ -314,9 +314,10 @@ def agent_context(dept: Department, agent: str, baked: BakedCommons | None = Non
         out = ctx / "dept"
         out.mkdir()
         shutil.copy2(dept.root / "project.yaml", out / "project.yaml")
-        ignore = shutil.ignore_patterns("Dockerfile", "__pycache__", ".git")
+        ignore = shutil.ignore_patterns("__pycache__", ".git")
+        (out / "agents").mkdir()
         for name in dept.agents:
-            shutil.copytree(dept.root / "agents" / name, out / "agents" / name, ignore=ignore)
+            shutil.copy2(dept.root / "agents" / f"{name}.md", out / "agents")
         if (dept.root / "skills").is_dir():
             shutil.copytree(dept.root / "skills", out / "skills", ignore=ignore)
         registry = dept.root / REGISTRY_PATH
@@ -350,7 +351,7 @@ def build(
         docker(["build", "--tag", base, "."], ctx)
     for image in images:
         tags = [image.local] + ([image.remote] if image.remote else [])
-        custom = dept.root / "agents" / image.agent / "Dockerfile"
+        custom = dept.root / "agents" / f"{image.agent}.Dockerfile"
         log(f"Building {image.local}" + (" (with its own Dockerfile)" if custom.is_file() else ""))
         with agent_context(dept, image.agent, baked) as ctx:
             first = f"{image.local}-core" if custom.is_file() else None

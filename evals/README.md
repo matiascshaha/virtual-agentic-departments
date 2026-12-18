@@ -44,7 +44,7 @@ Or with the key in the macOS Keychain, stored once with
 
 The key stays on your machine: the agents' Claude calls go through Inspect's sandbox agent
 bridge, a proxy in the sandbox. That is also how every call ends up in the log, with tokens and timing. Each agent keeps the model its
-`soul.md` names. `--model` is the person's model (the `person` role), plus any call that does
+file names. `--model` is the person's model (the `person` role), plus any call that does
 not name a Claude model. Each agent's `max_budget_usd` still caps what one task can spend.
 
 ### With your own Claude plan
@@ -76,7 +76,7 @@ without its approval, so people who use a department you ship need an API key
 ### Options
 
 - `-T claude_model=claude-haiku-5-5` runs every agent on one model, instead of the one in its
-  `soul.md` (Opus 5.5 by default). Works with an API key too.
+  file (Opus 5.5 by default). Works with an API key too.
 - `-T trials=5` sets the attempts per task (default 3).
 - `-T tasks=add-json-flag` runs only some tasks.
 
@@ -134,7 +134,7 @@ findings per clean change; and `asked_too_few`, how often it asked fewer people 
 it should. `usd_per_review` is what one review cost. Each sample's explanation says caught, MISSED
 or clean.
 
-The reviewer runs on this machine, with no sandbox and no Docker, on the model its `soul.md` names.
+The reviewer runs on this machine, with no sandbox and no Docker, on the model its file names.
 It uses `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` from the environment (see above).
 `mockllm/model` is only there because Inspect wants a model; nothing calls it. `-T depth=deep` and
 `-T max_usd=5` change how hard it looks and its limit per review.

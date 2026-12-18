@@ -55,7 +55,7 @@ def init(
 
 @app.command("validate")
 def validate_cmd(path: Path = PathArg) -> None:
-    """Check every agent folder and reference before shipping (R26)."""
+    """Check every agent file and reference before shipping (R26)."""
     dept, registry, note = _validated(path)
     managers = ", ".join(registry.managers())
     typer.secho(f"OK: {len(dept.agents)} agents ({managers} as manager), {len(dept.project.repos)} repos{note}.", fg="green")
@@ -84,7 +84,7 @@ def _verify_commons(dept) -> str:
 
     ref = dept.project.commons
     wanted = {"project.yaml commons.plugins": ref.plugins}
-    wanted.update({f"agents/{n}/soul.md plugins": a.header.plugins for n, a in dept.agents.items() if a.header.plugins})
+    wanted.update({f"agents/{n}.md plugins": a.header.plugins for n, a in dept.agents.items() if a.header.plugins})
     try:
         sha, problems = asyncio.run(fetch.verify(ref.url, ref.ref, wanted, Path(tempfile.gettempdir()) / "vdept-commons"))
     except fetch.CommonsError as e:

@@ -61,8 +61,8 @@ def read_cases() -> list[Sample]:
 
 
 def load_reviewer() -> AgentSpec:
-    with resources.as_file(resources.files("vdept") / "templates" / "department" / "agents" / "reviewer") as folder:
-        return load_agent(folder)
+    with resources.as_file(resources.files("vdept") / "templates" / "department" / "agents" / "reviewer.md") as path:
+        return load_agent(path)
 
 
 def with_todays_rules(change: Change) -> Change:

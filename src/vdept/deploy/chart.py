@@ -1,7 +1,7 @@
 """vd generate (R16, R18, R20): one Helm chart for the whole department.
 
 The templates are fixed and ship with the library; what changes per department is the
-values.yaml, generated from project.yaml and the agent folders. Regenerating keeps what the
+values.yaml, generated from project.yaml and the agent files. Regenerating keeps what the
 user set in values.yaml (registry, copies, resources, NATS and KEDA settings) and refreshes
 what comes from the department (the agents, their kinds and queues, the image version).
 """

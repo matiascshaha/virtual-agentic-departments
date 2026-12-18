@@ -60,7 +60,7 @@ def department(
 ) -> Task:
     """agent: department, oracle or noop. trials: attempts per task. tasks: comma-separated task ids.
     minutes: how long the department gets per trial. claude_model: the model every agent uses,
-    instead of the one in its soul.md. agent_models, plan: see run_department."""
+    instead of the one in its file. agent_models, plan: see run_department."""
     if plan and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         raise ValueError("plan=true needs CLAUDE_CODE_OAUTH_TOKEN; `claude setup-token` creates one (evals/README.md)")
     run = run_on_plan(minutes, claude_model or PLAN_PERSON) if plan else run_department(minutes, agent_models)
@@ -153,7 +153,7 @@ def run_department(minutes: int = 30, agent_models: bool = True) -> Solver:
 
     Every Claude call the agents make goes through Inspect's sandbox agent bridge, so the log
     holds them all, with tokens and timing. The API key stays on your machine. Each agent keeps
-    the model its soul.md names; with agent_models=False every call goes to the eval's --model
+    the model its file names; with agent_models=False every call goes to the eval's --model
     instead (mockllm/model for a $0 check of the plumbing). The person is the `person` model
     role, by default the eval's --model.
     """

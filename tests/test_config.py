@@ -39,8 +39,8 @@ def test_yaml_on_key_is_read_as_on(department):
 
 
 def test_missing_manager_stops_validation(department):
-    soul = department / "agents" / "manager" / "soul.md"
-    soul.write_text(soul.read_text().replace("kind: manager\n", ""))
+    agent_file = department / "agents" / "manager.md"
+    agent_file.write_text(agent_file.read_text().replace("kind: manager\n", ""))
     assert "no manager role" in errors(department)
 
 
@@ -59,19 +59,26 @@ def test_references_must_exist(department):
     assert "must be a manager" in text
 
 
-def test_agent_name_must_match_folder_and_repos_exist(department):
-    soul = department / "agents" / "worker" / "soul.md"
-    soul.write_text(soul.read_text().replace("name: worker", "name: tester\nrepos: [frontend]"))
+def test_agent_name_must_match_file_and_repos_exist(department):
+    agent_file = department / "agents" / "worker.md"
+    agent_file.write_text(agent_file.read_text().replace("name: worker", "name: tester\nrepos: [frontend]"))
     text = errors(department)
-    assert "must match the folder name" in text
+    assert "must match the file name" in text
     assert "repo 'frontend' is not in project.yaml" in text
 
 
-def test_unlisted_folder_and_missing_folder(department):
+def test_unlisted_file_and_missing_file(department):
     edit_project(department, agents=["manager", "ghost"])
     text = errors(department)
-    assert "agents/worker: folder exists but the agent is not listed" in text
-    assert "agent 'ghost' is listed but agents/ghost/ does not exist" in text
+    assert "agents/worker.md: file exists but the agent is not listed" in text
+    assert "agent 'ghost' is listed but agents/ghost.md does not exist" in text
+
+
+def test_an_old_agent_folder_is_an_error(department):
+    (department / "agents" / "worker").mkdir()
+    assert "agents/worker/: an agent is one file, not a folder" in errors(department)
+    (department / "agents" / "worker.md").unlink()
+    assert "agents/worker.md does not exist" not in errors(department)
 
 
 def test_routes_are_deterministic_first_match():

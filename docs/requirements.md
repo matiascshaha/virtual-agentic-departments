@@ -180,7 +180,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R39 | How often does the job run, and what starts it? The rest of the design is in [Design](design.md), under Not built yet. |
 | R42 | How is network access limited? |
 | R43 | When is this worth adding, and which keys does it cover? Until then, an agent can see the keys it is given. |
-| R44 | When is this worth adding, and how long is history kept by default? Until then, the cloud setup keeps open work and sessions on one disk with no backup, and events, costs included, are deleted after 7 days. |
+| R44 | When is this worth adding, and how long is history kept by default? Should the history live in a database such as Postgres, which [self-hosted Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/self-hosted) uses for its agents, sessions and session history? NATS would still carry the messages. Until then, the cloud setup keeps open work and sessions on one disk with no backup, and events, costs included, are deleted after 7 days. |
 
 ### Cross-cutting
 

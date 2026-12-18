@@ -50,7 +50,8 @@ a NATS server somewhere else.
 my-dept/
   project.yaml            the team: repos, agents, routes, relationships, limits, channels
   agents/<name>.md        one agent: a YAML header, then its system prompt
-  skills/<name>/SKILL.md  skills agents can include
+  skills/<name>/SKILL.md  your own skills, for the agents that list them
+  vd.lock                 the exact commit of each linked skill (written by vd, kept in git)
 ```
 
 The header of an agent's file:
@@ -62,7 +63,8 @@ purpose: Implements a well-defined piece of code on the team branch, with tests.
 accepts: A coding task from a manager naming the repos and the success criteria.
 kind: worker              # or manager
 model: claude-opus-5-5
-skills: [first-principles]
+skills: [../skills/deploy]  # folders, or links to folders on GitHub
+mcp_servers: {}           # see Skills and MCP servers
 repos: []                 # repos it always gets, on top of the ones a task names
 web: false                # true: allow the SDK's built-in WebFetch and WebSearch
 max_budget_usd: 5         # hard dollar cap per task
@@ -77,40 +79,40 @@ result goes next), `relationships` (who may message whom; leave it out and anyon
 message anyone), `limits` (`max_depth` levels of managers, `max_reports` per manager)
 and `channels`.
 
-## Shared skills and MCP servers (the commons)
+## Skills and MCP servers
 
-A commons is one repo of skills and MCP servers that every agent and product shares,
-whatever AI provider it runs on (R10). It follows the open
-[Agent Plugins](https://github.com/agentplugins/agent-plugins-spec) standard, so Codex reads
-it as is; `vd commons build` generates the files Claude Code needs.
-
-```sh
-uv run vd commons init my-commons --owner me   # a commons with one example plugin
-uv run vd commons build -p my-commons          # regenerate the catalog and Claude Code's files
-uv run vd commons check -p my-commons          # for CI: the standard, exact pins, no secrets
-```
-
-The commons has one small plugin per job (`requirements-doc`, `code-review`, `testing`,
-`system-design`, `first-principles`), like Anthropic's official plugin marketplace. A
-department lists the ones every agent needs in `project.yaml`, and an agent's file adds
-its own with `plugins: [first-principles]`:
+Each agent's file lists its own skills and MCP servers. No other agent gets them (R10):
 
 ```yaml
-commons:
-  url: github.com/you/agent-commons
-  ref: stable          # a tag to follow, or an exact commit to pin
-  plugins: [requirements-doc, system-design, code-review, testing]   # every agent gets these
+skills:
+  - ../skills/deploy                                                # a folder in this department
+  - https://github.com/anthropics/skills/tree/main/skills/pdf       # a folder in any GitHub repo
+mcp_servers:
+  time:                                                             # a program in the agent's container
+    command: uvx
+    args: [mcp-server-time==2026.11.4]
+  tickets:                                                          # a server that already runs somewhere
+    url: https://tickets.example.com/mcp
+    headers: {Authorization: "Bearer ${TICKETS_TOKEN}"}
 ```
 
-`vd build` resolves the ref to one commit and bakes the plugins each agent uses into its
-image, with the commit as an image label (`vdept.commons.commit`) and their pinned `uvx` MCP
-servers pre-installed. Deployed agents never fetch the commons: no GitHub access or token in
-the cluster, and every run uses the commit the image was built with. A local `vd run` has no
-image, so it resolves the ref at each task start and fetches that commit (cached). Either way
-the agent gets the plugins' skills and MCP servers. `vd validate` checks that the commons and
-every named plugin exist.
+**Skills.** A skill is a folder with a `SKILL.md`, which needs a `description` in its header. The agent
+sees the name and description, and reads the rest when it needs it. Your own skills go in `skills/`.
+To link one, open its folder on GitHub and copy the address.
 
-Web access is not a plugin: the Agent SDK has WebFetch and WebSearch built in. An agent that
+The first `vd` command that sees a link records its exact commit in `vd.lock`. Keep that file in git:
+everyone gets the same files until you run `vd upgrade`, which moves every link to the newest commit of
+its branch or tag. Private repos work with your own git login.
+
+**MCP servers.** Start a package with `uvx` or `npx`, pinned to an exact version. Never put a secret
+in the file: write `${NAME}`, and set that environment variable where the agent runs (in a cluster,
+in the agents' secret). `vd run` stops if one is missing. The image has `uvx` but not Node, so a
+server that runs with `npx` needs Node from the agent's Dockerfile.
+
+`vd build` copies an agent's skills into its image and installs its `uvx` servers there, so a
+deployed agent downloads neither. An `npx` server is downloaded when it starts.
+
+Web access is separate: the Agent SDK has WebFetch and WebSearch built in. An agent that
 needs them opts in with `web: true` in its file; agents without it get no web tools.
 
 ## Images (build and push)
@@ -125,14 +127,10 @@ uv run vd push --registry ghcr.io/you         # push with your existing Docker l
 ```
 
 The version is the department's git commit (`-dirty` when its folder has uncommitted
-changes), then the library version and a hash of the library, then the commons commit
-when the department uses a commons, for example `3f9a1c2b7d4e-vd0.1.0-8c1e2f4a-c5d6e7f8a`.
-Upgrading the library or moving the commons tag therefore gives new tags, and the cluster
-pulls the new code even when the department has not changed. Commit before you ship;
-`--version` replaces the whole version. If the department follows a commons tag, `vd ship`
-keeps build and deploy at one commons commit; with separate `vd build` and `vd deploy`, a
-tag that moves in between names images that were never built, so pass the same `--version`
-to both. `--agent worker` builds or
+changes), then the library version and a hash of the library, for example
+`3f9a1c2b7d4e-vd0.1.0-8c1e2f4a`. Upgrading the library gives new tags, and so does
+committing upgraded skills, because `vd.lock` is in the department's commit. The cluster then pulls the
+new images. Commit before you ship; `--version` replaces the whole version. `--agent worker` builds or
 pushes only some agents. An agent that needs extra tools, such as a browser, gets an
 `agents/<name>.Dockerfile`, built on top of its image:
 
@@ -283,6 +281,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | --- | --- |
 | `cli.py` | The `vd` command |
 | `git.py` | Git workspaces: clone, sync and push |
+| `files.py` | Writing a file in one step |
 | `department/` | Load and check a department, its routes and relationships, and compile the agent registry |
 | `messages/` | The message envelope and subject names |
 | `runtime/` | Running the agents: worker and manager runners, their tools and plan files |
@@ -290,7 +289,6 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
 | `channels/` | The terminal channel and the status view |
 | `deploy/` | The base image and one image per agent; the Helm chart; deploy and ship |
-| `commons/` | The commons: authoring (the Agent Plugins format, checks, Claude Code's files) and fetching |
 | `templates/` | The department `vd init` creates, and the chart's fixed templates |
 
 ## Tests

@@ -1,18 +1,22 @@
 """Validation before shipping (R26).
 
 Checks every agent file, unique names, that every reference exists (routes,
-relationships, channel targets, repos, skills) and that the department has a manager role.
+relationships, channel targets, repos) and that the department has a manager role.
 Any error stops build, deploy and run.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..github import github_name
 from .config import NAME_RE, AgentSpec, ConfigError, Project, load_agent, load_project
+from .mcp_servers import OWN_SERVER
 from .routing import HUMAN
+
+SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
 
 
 @dataclass
@@ -79,7 +83,7 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
         issues.append(Issue("project.yaml", "only one agent can have kind: reviewer, because it covers every repo"))
 
     for name, agent in active.items():
-        ignored = [setting for setting in ("skills", "plugins", "web", "effort", "repos") if getattr(agent.header, setting)]
+        ignored = [setting for setting in ("skills", "mcp_servers", "web", "effort", "repos") if getattr(agent.header, setting)]
         if agent.is_reviewer and ignored:
             issues.append(Issue(f"agents/{name}.md", f"the reviewer does not use {', '.join(ignored)}; remove it"))
     for repo in project.repos:
@@ -116,11 +120,11 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
         for repo in spec.header.repos:
             if repo not in repo_names:
                 issues.append(Issue(f"agents/{name}.md", f"repo {repo!r} is not in project.yaml repos"))
-        if spec.header.plugins and project.commons is None:
-            issues.append(Issue(f"agents/{name}.md", "lists plugins, but project.yaml has no commons"))
-        for skill in spec.header.skills:
-            if not (root / "skills" / skill / "SKILL.md").is_file():
-                issues.append(Issue(f"agents/{name}.md", f"skill {skill!r} not found at skills/{skill}/SKILL.md"))
+        for server in spec.header.mcp_servers:
+            if server == OWN_SERVER or not SERVER_NAME_RE.match(server):
+                issues.append(
+                    Issue(f"agents/{name}.md", f"MCP server name {server!r} must be letters, digits and dashes, and not {OWN_SERVER}")
+                )
 
     if issues:
         return None, issues

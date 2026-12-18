@@ -40,7 +40,7 @@ class HarnessRequest:
     max_budget_usd: float
     timeout_s: float
     env: dict[str, str] = field(default_factory=dict)
-    plugins: list[Path] = field(default_factory=list)  # commons plugin folders (R10)
+    skills: Path | None = None  # a folder with the agent's skills in skills/<name>/ (R10)
 
 
 @dataclass

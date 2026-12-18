@@ -14,8 +14,7 @@ from pydantic import BaseModel, Field
 
 from ..backends.base import LEASE_RENEW_SECONDS, Backend
 from ..backends.sessions import BlobSessionStore
-from ..commons import fetch
-from ..department.config import AgentSpec, Project, load_skill
+from ..department.config import AgentSpec, Project
 from ..department.registry import Registry
 from ..git import Git
 from ..harness.base import Harness
@@ -71,13 +70,12 @@ class Runtime:
     backend: Backend
     harness: Harness
     workdir: Path
+    skills_dir: Path | None = None  # each agent's skills, in <agent>/skills/<name>/ (R10)
     copy_id: str = field(default_factory=new_copy_id)
     renew_every: float = LEASE_RENEW_SECONDS
     poll_timeout: float = 1.0
     retry_base: float = 5.0  # first retry delay in seconds; doubles each attempt, capped at 60
     review_every: float = 60.0  # seconds between looks at the open pull requests (R40)
-    # The commons plugins baked into this image by `vd build` (R10). Unset: fetch at task start.
-    commons_dir: Path | None = field(default_factory=lambda: Path(p) if (p := os.environ.get("VD_COMMONS_DIR")) else None)
 
     @property
     def names(self) -> Names:
@@ -90,6 +88,10 @@ class Runtime:
     def reviewed_github_name(self, name: str) -> str | None:
         covered = {repo.name: github_name for repo, github_name in reviewed_repos(self.project)}
         return covered.get(name) if self.reviewer else None
+
+    def skills_of(self, agent: str) -> Path | None:
+        folder = self.skills_dir and self.skills_dir / agent
+        return folder if folder and folder.is_dir() else None
 
     @property
     def sessions(self) -> BlobSessionStore:
@@ -106,18 +108,6 @@ class Runtime:
             await self.backend.bus.publish(self.names.events, event.to_bytes())
         except Exception:  # observability must never stop work
             log.exception("could not publish event")
-
-    async def commons_plugins(self, agent: AgentSpec) -> list[Path]:
-        """The commons plugin folders this agent gets for its next task (R10)."""
-        ref = self.project.commons
-        names = list(dict.fromkeys([*(ref.plugins if ref else []), *agent.header.plugins]))
-        if ref is None or not names:
-            return []
-        if self.commons_dir is not None:  # in a built image: the plugins are already here
-            return fetch.plugin_paths(self.commons_dir, names)
-        sha = await fetch.resolve(ref.url, ref.ref)
-        root = await fetch.fetch(ref.url, sha, self.workdir / "commons")
-        return fetch.plugin_paths(root, names)
 
     async def get_record(self, job: str) -> JobRecord | None:
         data = await self.backend.jobs.get(job)
@@ -150,8 +140,6 @@ class Turn:
 def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
     header = agent.header
     parts = [agent.prompt.strip()]
-    for skill in header.skills:
-        parts += [f"# Skill: {skill}", load_skill(rt.root, skill).strip()]
 
     roster = "\n".join(f"- `{a.name}` ({a.kind}): {a.purpose} Accepts: {a.accepts}" for a in rt.registry.agents.values())
     repo_lines = []

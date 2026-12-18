@@ -8,6 +8,8 @@ session store and are resumed on the next task for the same job.
 from __future__ import annotations
 
 import asyncio
+import os
+from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import (
@@ -20,19 +22,24 @@ from claude_agent_sdk import (
 )
 
 from ..backends.sessions import BlobSessionStore
-from ..commons.fetch import claude_grants
+from ..department.mcp_servers import OWN_SERVER, McpServer
 from .base import Answer, HarnessRequest, HarnessResult, Question, ToolError, ToolSpec
 
-SERVER = "vdept"
+SERVER = OWN_SERVER
 BUILTIN_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "TodoWrite"]
 READ_ONLY_TOOLS = ["Read", "Glob", "Grep"]
 NO_GITHUB_TOKEN = {"GH_TOKEN": "", "GITHUB_TOKEN": ""}
 WEB_TOOLS = ["WebFetch", "WebSearch"]  # built into the SDK; an agent opts in with `web: true`
 
 
-def allowed_tools(request: HarnessRequest, plugin_servers: list[str]) -> list[str]:
+def allowed_tools(request: HarnessRequest) -> list[str]:
     web = WEB_TOOLS if request.agent.header.web else []
-    return BUILTIN_TOOLS + web + [f"mcp__{SERVER}__{t.name}" for t in request.tools] + plugin_servers
+    return (
+        BUILTIN_TOOLS
+        + web
+        + [f"mcp__{SERVER}__{t.name}" for t in request.tools]
+        + [f"mcp__{name}" for name in request.agent.header.mcp_servers]
+    )
 
 
 def _sdk_tool(spec: ToolSpec):
@@ -46,6 +53,20 @@ def _sdk_tool(spec: ToolSpec):
     return tool(spec.name, spec.description, spec.schema)(handler)
 
 
+def _sdk_server(server: McpServer) -> dict[str, Any]:
+    """Claude Code fills in ${VARIABLES} itself, so a secret never shows on its command line."""
+    if server.url is not None:
+        return {"type": "http", "url": server.url, "headers": server.headers}
+    installed = server.uvx_options and "VD_AGENT" in os.environ  # an agent's image already holds its packages
+    env = {"UV_OFFLINE": "1"} if installed else {}
+    return {"type": "stdio", "command": server.command, "args": server.args, "env": env | server.env}
+
+
+def _skill_names(folder: Path) -> list[str]:
+    """Claude Code loads the folder as a plugin, so it calls each skill <folder>:<skill>."""
+    return [f"{folder.name}:{skill.name}" for skill in sorted((folder / "skills").iterdir())]
+
+
 class ClaudeHarness:
     def __init__(self, session_store: BlobSessionStore):
         self.session_store = session_store
@@ -53,20 +74,14 @@ class ClaudeHarness:
     async def run(self, request: HarnessRequest) -> HarnessResult:
         header = request.agent.header
         server = create_sdk_mcp_server(SERVER, tools=[_sdk_tool(t) for t in request.tools])
-        plugin_skills: list[str] = []
-        plugin_servers: list[str] = []
-        for plugin in request.plugins:
-            skills, servers = claude_grants(plugin)
-            plugin_skills += skills
-            plugin_servers += servers
         options = ClaudeAgentOptions(
             system_prompt=request.system_prompt,
             model=header.model,
             effort=header.effort,
             cwd=str(request.cwd),
-            mcp_servers={SERVER: server},
-            allowed_tools=allowed_tools(request, plugin_servers),
-            skills=plugin_skills if request.plugins else None,
+            mcp_servers={SERVER: server, **{name: _sdk_server(s) for name, s in header.mcp_servers.items()}},
+            allowed_tools=allowed_tools(request),
+            skills=_skill_names(request.skills) if request.skills else None,
             permission_mode="dontAsk",
             max_budget_usd=request.max_budget_usd,
             session_store=self.session_store,
@@ -74,7 +89,7 @@ class ClaudeHarness:
             session_id=None if request.resume else request.session_id,
             setting_sources=[],
             env=request.env,
-            plugins=[{"type": "local", "path": str(p)} for p in request.plugins],
+            plugins=[{"type": "local", "path": str(request.skills)}] if request.skills else [],
         )
         result = await _last_result(request.prompt, options, request.timeout_s)
         if isinstance(result, str):

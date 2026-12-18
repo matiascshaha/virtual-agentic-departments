@@ -14,6 +14,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .mcp_servers import McpServer
+
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 DEFAULT_MODEL = "claude-opus-5-5"
 
@@ -72,14 +74,6 @@ class Channel(_Strict):
     credentials: str | None = None
 
 
-class CommonsRef(_Strict):
-    """The shared commons of skills and MCP servers (R10): which repo, which version, which plugins."""
-
-    url: str
-    ref: str = "stable"  # a tag to follow, or an exact commit to pin
-    plugins: list[str] = Field(default_factory=list)  # every agent gets these
-
-
 class ReviewSettings(_Strict):
     """Who gets the lighter approval paths, and whether existing code is reviewed every night (R40)."""
 
@@ -98,7 +92,6 @@ class Project(_Strict):
     relationships: list[Relationship] | None = None
     limits: Limits = Field(default_factory=Limits)
     channels: list[Channel] = Field(default_factory=list)
-    commons: CommonsRef | None = None
     review: ReviewSettings = Field(default_factory=ReviewSettings)
 
     def repo(self, name: str) -> Repo | None:
@@ -115,8 +108,8 @@ class AgentHeader(_Strict):
     model: str = DEFAULT_MODEL
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     repos: list[str] = Field(default_factory=list)
-    skills: list[str] = Field(default_factory=list)
-    plugins: list[str] = Field(default_factory=list)  # extra commons plugins for this agent
+    skills: list[str] = Field(default_factory=list)  # folders, or links to folders on GitHub (R10)
+    mcp_servers: dict[str, McpServer] = Field(default_factory=dict)
     web: bool = False  # opt in to the SDK's built-in WebFetch and WebSearch tools
     max_budget_usd: float = Field(default=5.0, gt=0)
     timeout_minutes: float = Field(default=30.0, gt=0)
@@ -200,8 +193,3 @@ def load_agent(path: Path) -> AgentSpec:
     except ValidationError as e:
         raise ConfigError(_format_validation(path, e)) from e
     return AgentSpec(header=parsed, prompt=body)
-
-
-def load_skill(root: Path, name: str) -> str:
-    path = root / "skills" / name / "SKILL.md"
-    return path.read_text()

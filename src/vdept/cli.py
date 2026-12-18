@@ -1,4 +1,4 @@
-"""The vd command line: init, validate, build, push, generate, deploy, ship, setup, run, ask, reply, status, dev-server."""
+"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, status, dev-server."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pathlib import Path
 import typer
 
 from .channels import terminal
-from .department.config import NAME_RE, ConfigError, load_project
+from .department.config import NAME_RE, AgentSpec, ConfigError, load_project
 from .messages.naming import Names
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Virtual Department: run a department of agents.")
@@ -56,13 +56,13 @@ def init(
 @app.command("validate")
 def validate_cmd(path: Path = PathArg) -> None:
     """Check every agent file and reference before shipping (R26)."""
-    dept, registry, note = _validated(path)
+    dept, registry = _validated(path)
     managers = ", ".join(registry.managers())
-    typer.secho(f"OK: {len(dept.agents)} agents ({managers} as manager), {len(dept.project.repos)} repos{note}.", fg="green")
+    typer.secho(f"OK: {len(dept.agents)} agents ({managers} as manager), {len(dept.project.repos)} repos.", fg="green")
 
 
-def _validated(path: Path):
-    """Validate the department and compile its registry; any error stops the command (R26)."""
+def _validated(path: Path, *, upgrade: bool = False):
+    """Validate the department, its agents' skills included, and compile its registry; any error stops the command (R26)."""
     from .department.registry import compile_registry, write_registry
     from .department.validate import validate
 
@@ -73,77 +73,28 @@ def _validated(path: Path):
         _fail(f"{len(issues)} error(s).")
     registry = compile_registry(dept.project, dept.agents)
     write_registry(dept.root, registry)
-    note = ""
-    if dept.project.commons is not None:
-        note = _verify_commons(dept)
-    return dept, registry, note
+    if not _in_agent_image():
+        with tempfile.TemporaryDirectory(prefix="vdept-skills-") as skills:
+            asyncio.run(_gather_skills(dept.root, dept.agents, Path(skills), upgrade=upgrade))
+    return dept, registry
 
 
-def _verify_commons(dept) -> str:
-    from .commons import fetch
+def _in_agent_image() -> bool:
+    """`vd build` already put the agent's skills in its image, and left out the files they came from."""
+    return "VD_AGENT" in os.environ
 
-    ref = dept.project.commons
-    wanted = {"project.yaml commons.plugins": ref.plugins}
-    wanted.update({f"agents/{n}.md plugins": a.header.plugins for n, a in dept.agents.items() if a.header.plugins})
+
+async def _gather_skills(root: Path, agents: dict[str, AgentSpec], dest: Path, *, upgrade: bool = False) -> None:
+    from .department.skills import LOCK_FILE, SkillError, gather
+
     try:
-        sha, problems = asyncio.run(fetch.verify(ref.url, ref.ref, wanted, Path(tempfile.gettempdir()) / "vdept-commons"))
-    except fetch.CommonsError as e:
-        _fail(f"error  {e}")
-    for problem in problems:
-        typer.secho(f"error  {problem}", fg="red")
-    if problems:
-        _fail(f"{len(problems)} error(s).")
-    return f", commons {ref.ref} at {sha[:12]}"
-
-
-commons_app = typer.Typer(no_args_is_help=True, help="Create and maintain a commons of shared skills and MCP servers (R10).")
-app.add_typer(commons_app, name="commons")
-CommonsPath = typer.Option(Path("."), "--path", "-p", help="The commons folder (holds commons.yaml).")
-
-
-@commons_app.command("init")
-def commons_init(
-    path: Path = typer.Argument(Path("."), help="Folder to create the commons in."),
-    name: str = typer.Option(None, help="Commons name; defaults to the folder name."),
-    owner: str = typer.Option(..., help="Who owns it: a person or team name."),
-) -> None:
-    """Create a commons: one example plugin with a skill, in the Agent Plugins format."""
-    from .commons import authoring
-
-    path = path.resolve()
-    path.mkdir(parents=True, exist_ok=True)
-    try:
-        authoring.init(path, name or path.name, owner)
-    except (FileExistsError, ValueError) as e:
+        changed = await gather(root, agents, dest, upgrade=upgrade)
+    except SkillError as e:
         _fail(str(e))
-    typer.echo(f"Created commons {name or path.name!r} in {path}")
-    typer.echo("Next: add a plugin per job under plugins/, then `vd commons build` and commit.")
-
-
-@commons_app.command("build")
-def commons_build(path: Path = CommonsPath) -> None:
-    """Regenerate the catalog and Claude Code's files from plugin.json and mcp.json."""
-    from .commons import authoring
-
-    changed, problems = authoring.build(path.resolve())
-    if problems:
-        for p in problems:
-            typer.secho(f"error  {p}", fg="red")
-        _fail(f"{len(problems)} error(s); nothing was written.")
-    typer.secho(f"Built. {len(changed)} file(s) changed" + (": " + ", ".join(changed) if changed else "."), fg="green")
-
-
-@commons_app.command("check")
-def commons_check(path: Path = CommonsPath) -> None:
-    """Check the commons against the standard and our rules (for CI)."""
-    from .commons import authoring
-
-    problems = authoring.check(path.resolve())
-    if problems:
-        for p in problems:
-            typer.secho(f"error  {p}", fg="red")
-        _fail(f"{len(problems)} error(s).")
-    typer.secho("OK: the commons follows the standard and is built.", fg="green")
+    for link, commit in changed.items():
+        typer.echo(f"Locked {link} at {commit[:12]}")
+    if changed:
+        typer.echo(f"Commit {LOCK_FILE}, so every build uses these commits.")
 
 
 RegistryOpt = typer.Option(
@@ -154,17 +105,23 @@ AgentOpt = typer.Option(None, "--agent", "-a", help="Only these agents (repeatab
 
 
 @app.command()
+def upgrade(path: Path = PathArg) -> None:
+    """Move every linked skill to the newest commit of its branch or tag, in vd.lock (R10)."""
+    _validated(path, upgrade=True)
+    typer.secho("Linked skills are at their newest commits.", fg="green")
+
+
+@app.command()
 def build(path: Path = PathArg, registry: str = RegistryOpt, version: str = VersionOpt, agent: list[str] = AgentOpt) -> None:
     """Build the base image and one image per agent (R17, R18). Validation errors stop it."""
     from .deploy import images
     from .deploy.chart import registry_from_values
 
-    dept, _, _ = _validated(path)
+    dept, _ = _validated(path)
     try:
         reg = images.resolve_registry(registry, registry_from_values(dept.root))
-        baked = images.resolve_commons(dept)
-        ver = images.version_for(dept, version, baked)
-        built = images.build(dept, ver, reg, agent or None, log=typer.echo, baked=baked)
+        ver = images.image_version(dept.root, version)
+        built = images.build(dept, ver, reg, agent or None, log=typer.echo)
     except images.ImageError as e:
         _fail(str(e))
     typer.secho(f"Built {len(built)} image(s) at version {ver}:", fg="green")
@@ -188,7 +145,7 @@ def push(path: Path = PathArg, registry: str = RegistryOpt, version: str = Versi
         reg = images.resolve_registry(registry, registry_from_values(dept.root))
         if reg is None:
             _fail("No registry set. Pass --registry (for example ghcr.io/you) or set VD_REGISTRY.")
-        ver = images.version_for(dept, version)
+        ver = images.image_version(dept.root, version)
         pushed = images.push(dept, ver, reg, agent or None, log=typer.echo)
     except images.ImageError as e:
         _fail(f"{e} Did you run `vd build` for this version?")
@@ -203,7 +160,7 @@ def generate(
     out: Path = typer.Option(None, "--out", "-o", help="Where to write the chart. Default: deploy/chart in the department."),
 ) -> None:
     """Render one Helm chart for the whole department (R16, R18). Validation errors stop it."""
-    dept, _, _ = _validated(path)
+    dept, _ = _validated(path)
     target = _write_chart(dept, registry, version, out)
     typer.echo(f"Next: helm upgrade --install {dept.project.project} {target}  (or `vd deploy`)")
 
@@ -215,7 +172,7 @@ def _write_chart(dept, registry: str | None, version: str | None, out: Path | No
     target = (out or dept.root / chart.DEFAULT_OUT).resolve()
     try:
         reg = images.resolve_registry(registry)  # values.yaml already holds its own registry
-        ver = images.version_for(dept, version)
+        ver = images.image_version(dept.root, version)
     except images.ImageError as e:
         _fail(str(e))
     chart.generate(dept, ver, reg, target)
@@ -269,7 +226,7 @@ def deploy(
     """Regenerate the chart and install it with Helm (R18). A convenience: `vd generate` is the canonical step."""
     from .deploy.helm import Target
 
-    dept, _, _ = _validated(path)
+    dept, _ = _validated(path)
     _deploy(dept, registry, version, out, Target(namespace, context), wait, timeout)
 
 
@@ -289,14 +246,13 @@ def ship(
     from .deploy.chart import registry_from_values
     from .deploy.helm import Target
 
-    dept, _, _ = _validated(path)
+    dept, _ = _validated(path)
     try:
         reg = images.resolve_registry(registry, registry_from_values(dept.root, out.resolve() if out else None))
         if reg is None:
             _fail("No registry set, and the cluster needs one to pull from. Pass --registry (for example ghcr.io/you) or set VD_REGISTRY.")
-        baked = images.resolve_commons(dept)
-        ver = images.version_for(dept, version, baked)
-        images.build(dept, ver, reg, log=typer.echo, baked=baked)
+        ver = images.image_version(dept.root, version)
+        images.build(dept, ver, reg, log=typer.echo)
         images.push(dept, ver, reg, log=typer.echo)
     except images.ImageError as e:
         _fail(str(e))
@@ -344,6 +300,7 @@ def run(
 
 async def _run(root: Path, nats_url: str, roles: list[str] | None, copies: int, workdir: Path | None) -> None:
     from .backends.sessions import BlobSessionStore
+    from .deploy.images import SKILLS_DIR
     from .harness.claude import ClaudeHarness
     from .runtime.department import InvalidDepartment, load_runtime, start
 
@@ -362,6 +319,16 @@ async def _run(root: Path, nats_url: str, roles: list[str] | None, copies: int, 
     if unknown:
         await backend.close()
         _fail(f"Unknown roles: {', '.join(unknown)}")
+    for name in roles or rt.agents:
+        for server, spec in rt.agents[name].header.mcp_servers.items():
+            if missing := sorted(spec.variables - os.environ.keys()):
+                await backend.close()
+                _fail(f"agents/{name}.md: the MCP server {server} needs {', '.join(missing)} in the environment")
+    if _in_agent_image():
+        rt.skills_dir = root / SKILLS_DIR
+    else:
+        rt.skills_dir = Path(tempfile.mkdtemp(prefix="vdept-skills-"))
+        await _gather_skills(root, rt.agents, rt.skills_dir)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -510,7 +477,7 @@ def review_report(
     from .review.pull_request_statistics import count_responses, read_statistics, statistics_text
     from .review.reviewed_repos import reviewed_repos
 
-    dept, _, _ = _validated(path)
+    dept, _ = _validated(path)
     reviewer = next((agent for agent in dept.agents.values() if agent.is_reviewer), None)
     if reviewer is None:
         _fail("This department has no reviewer (an agent with kind: reviewer).")

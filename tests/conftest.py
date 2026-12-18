@@ -71,6 +71,12 @@ def add_agent(root: Path, name: str, purpose: str = "A second kind of worker, fo
     (root / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
 
 
+def edit_header(root: Path, agent: str, lines: str) -> None:
+    """Add lines to the header of an agent's file."""
+    path = root / "agents" / f"{agent}.md"
+    path.write_text(path.read_text().replace("\n---\n", f"\n{lines}\n---\n", 1))
+
+
 @pytest.fixture
 def remotes(department: Path) -> Path:
     return department.parent / "remotes"
@@ -111,26 +117,6 @@ def nats_url(tmp_path: Path):
     yield f"nats://127.0.0.1:{port}"
     proc.terminate()
     proc.wait(5)
-
-
-@pytest.fixture
-def made(tmp_path: Path) -> Path:
-    """A fresh commons (R10), made with `vd commons init`."""
-    from vdept.commons import authoring
-
-    root = tmp_path / "agent-commons"
-    root.mkdir()
-    authoring.init(root, "agent-commons", "Matias")
-    return root
-
-
-@pytest.fixture
-def remote(tmp_path: Path) -> Path:
-    """An empty bare repo to publish a commons to."""
-    bare = tmp_path / "remotes" / "agent-commons.git"
-    bare.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main"], cwd=bare, check=True)
-    return bare
 
 
 @pytest.fixture

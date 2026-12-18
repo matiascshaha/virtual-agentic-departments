@@ -280,21 +280,23 @@ opens and merges a pull request with `gh` instead.
 **Locally, the department runs in one process.** `vd dev-server` starts NATS, `vd run` starts every
 agent, and `vd ask` sends a request. The cluster runs the same code; only where it runs changes.
 
-**Shared skills and MCP servers come from the commons.** The *commons* is one git repo of plugins
-in the open Agent Plugins format (R10). `vd commons check` fails in CI if generated files drift, an
-MCP server is not pinned to an exact version, or something looks like a secret. A local run
-fetches the commons each task; an image carries it baked in at one commit, so a deployed agent
-never fetches it.
+**Each agent's file lists its own skills and MCP servers.** A skill is a folder in the department or
+a link to a folder in any GitHub repo (R10). `vd` records the exact commit of each link in
+`vd.lock`, which lives in the department's git repo, and only `vd upgrade` moves a link to a newer
+one. `vd run` and `vd build` each gather the skills for themselves, so one command never changes the
+files another is using. Validation stops if an MCP server's package is not pinned to an exact
+version or something looks like a secret.
 
 **Each agent becomes one image.** A shared base image adds git, `gh` and the library to
-`python:3.12-slim`. Each agent's image adds the department folder and its plugins, plus its own
-Dockerfile if it needs extra tools (R17). The tag combines the department's commit, the library
-version and the commons commit, so a change to any of them gives a new tag.
+`python:3.12-slim`. Each agent's image adds the department's config, that agent's skills and its
+`uvx` MCP servers, plus its own Dockerfile if it needs extra tools (R17). So a deployed agent
+downloads neither, and those servers run offline. The tag combines the department's commit, which
+includes `vd.lock`, and the library version, so a change to either gives a new tag.
 
 ```mermaid
 flowchart LR
     folder["Department folder<br/>project.yaml, agents, skills"] --> validate["vd validate<br/>and the registry"]
-    commons["Commons<br/>at one commit"] --> build
+    links["Linked skills<br/>at the commits in vd.lock"] --> validate
     validate --> build["vd build<br/>base image and one image per agent"]
     build --> push["vd push<br/>with the user's Docker login"]
     validate --> chart["vd generate<br/>Helm chart"]
@@ -400,13 +402,13 @@ holds up.
 | Folder under `src/vdept/` | What it does |
 | --- | --- |
 | `cli.py` | The `vd` command |
-| `department/` | Loads and validates a department, its routes and relationships; compiles the registry |
+| `department/` | Loads and validates a department, its routes and relationships; compiles the registry; gathers the agents' skills |
 | `messages/` | The message format and every derived name: subjects, mailboxes, branches, images |
 | `runtime/` | The manager and worker runners, their tools, plans and success criteria |
 | `backends/` | The bus, leases, job records and session store: NATS, or in memory for tests |
 | `harness/` | The model loop: the Claude Agent SDK, or scripted agents for tests |
 | `git.py` | Clones, team branches, commits and pushes |
+| `files.py` | Writing a file in one step |
 | `channels/` | The terminal channel (`vd ask`, `vd reply`) and `vd status` |
-| `commons/` | Authoring, checking and fetching the commons |
 | `deploy/` | Images, the Helm chart, deploy and ship |
 | `templates/` | The starter department and the chart's fixed templates |

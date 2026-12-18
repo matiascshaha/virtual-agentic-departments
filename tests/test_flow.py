@@ -13,6 +13,7 @@ from conftest import make_runtime, read_remote_file
 from vdept.backends.memory import memory_backend
 from vdept.channels.terminal import is_final, outbox, send_request
 from vdept.department.config import load_agent
+from vdept.harness.base import HarnessRequest
 from vdept.messages.envelope import Event
 from vdept.messages.naming import JobKey
 from vdept.runtime.department import start
@@ -119,22 +120,26 @@ async def worker(request, call):
     return await call("finish_task", status="done", summary="added hello.txt")
 
 
-async def test_each_agent_is_given_the_text_of_its_file(department, remotes):
-    given: dict[str, str] = {}
+async def test_each_agent_is_given_the_text_of_its_file_and_its_skills(department, remotes):
+    given: dict[str, HarnessRequest] = {}
 
     def remember(script):
         async def run(request, call):
-            given[request.agent.name] = request.system_prompt
+            given[request.agent.name] = request
             return await script(request, call)
 
         return run
 
     rt, _ = make_runtime(department, {"manager": remember(manager_script([])), "worker": remember(worker)})
+    rt.skills_dir = department / "gathered"
+    for name in ("manager", "worker"):
+        (rt.skills_dir / name).mkdir(parents=True)
     async with running(rt):
         req = await send_request(rt.backend.bus, rt.names, "manager", "Add a hello file")
         await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     for name in ("manager", "worker"):
-        assert load_agent(department / "agents" / f"{name}.md").prompt.strip() in given[name]
+        assert load_agent(department / "agents" / f"{name}.md").prompt.strip() in given[name].system_prompt
+        assert given[name].skills == rt.skills_dir / name
 
 
 async def test_request_planned_built_reviewed_merged(department, remotes):

@@ -27,7 +27,7 @@ def test_template_department_is_valid(department):
     assert issues == []
     assert set(dept.agents) == {"manager", "reviewer", "worker"}
     assert dept.agents["manager"].is_manager
-    assert dept.agents["manager"].header.skills == []  # know-how comes from commons skills
+    assert dept.agents["manager"].header.skills == []
 
 
 def test_yaml_on_key_is_read_as_on(department):

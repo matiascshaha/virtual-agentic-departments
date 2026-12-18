@@ -6,7 +6,7 @@ How VD works today is in [Design](design.md). R-numbers point to [Requirements](
 In short:
 
 - **Five tables hold the work:** what was asked, who is on it, what each agent was told to do, what
-  happened each time, and who said what to whom.
+  happened each time, and who said what to whom. A sixth holds the sessions: each agent's memory.
 - **NATS is the doorbell, Postgres is the notebook.** A NATS message says that something happened.
   The database says how things stand now. If a message is out of date, the database is right.
 - **An agent is not a machine.** `worker.api` is a name that a machine takes on while it works. If
@@ -17,7 +17,7 @@ In short:
 
 | Place | What it holds |
 | --- | --- |
-| Postgres | Requests, agents, tasks, runs, messages, locks, saved Claude conversations |
+| Postgres | Requests, agents, tasks, runs, messages, locks, sessions |
 | NATS | Messages on their way: the queue of each role, and the inbox of each agent |
 | Git | Code, each manager's plan, and the roles (`agents/*.md`) |
 
@@ -35,9 +35,11 @@ erDiagram
     agents ||--o{ runs : "does"
     tasks |o--o{ runs : "is tried in"
     requests ||--o{ messages : "has"
+    agents ||--o{ session_entries : "remembers in"
 ```
 
-**Figure 1:** A request has agents. Agents have tasks, and each try at a task is a run.
+**Figure 1:** A request has agents. Agents have tasks, and each try at a task is a run. An agent's
+session is its memory across runs.
 
 ### `requests`: what did the person ask for?
 
@@ -107,11 +109,24 @@ unfinished run as `crashed`.
 This covers messages between agents, questions to the person, and the person's answers and
 follow-ups. A finished task's report is not repeated here: it is in `tasks.result`.
 
-### Saved conversations
+### `session_entries`: what does each agent remember?
 
-Each agent's conversation with Claude also moves into Postgres, one row per entry. Today every save
-rewrites the whole conversation, which gets slower as it grows. VD uses these rows to give an agent
-its memory back; people would rarely read them.
+A session is the record of everything an agent and Claude said and did (R32). VD loads it when the
+agent gets more work, so the agent remembers the earlier work on any machine. An agent has one
+session, stored as many entries.
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `agent_id` | `req-42/main/worker.api-1a2b` | Whose memory it is |
+| `part` | `main` | `main`, or one of the helper agents that Claude started itself |
+| `position` | `17` | The order of the entries |
+| `entry_id` | | Claude's own id for the entry, so that a repeated save adds nothing twice |
+| `entry` | `{"type": "assistant", ...}` | The entry, exactly as Claude wrote it |
+| `created_at` | | |
+
+Today NATS keeps each session as one file, and every save rewrites all of it, which gets slower as
+it grows. With one row per entry, a save only adds the new rows. People would rarely read this
+table, and it will be by far the largest.
 
 ## 3. From a request to a result
 
@@ -141,7 +156,7 @@ its memory back; people would rarely read them.
 
 ## 4. Locks: one machine per agent
 
-Two machines must never be the same agent at once. They would tangle its conversation, do the work
+Two machines must never be the same agent at once. They would tangle its session, do the work
 twice and cost twice as much. It can happen when:
 
 - a machine only looks dead, because its network dropped, and comes back after another took over;
@@ -199,13 +214,13 @@ Each step is its own pull request, and VD works after each one.
 1. **Records and locks:** `requests`, `agents` and `tasks`, with Postgres running locally.
 2. **Runs:** `runs`, and `vd status` reads from the database. Managers can look up their workers.
 3. **Conversations with the person:** `messages`, and following up (R47).
-4. **The rest:** saved Claude conversations, then what section 6 lists.
+4. **The rest:** sessions, then what section 6 lists.
 
 ## 8. Not decided yet
 
 - **The password.** Agents run shell commands as the same user as VD's code, so they could read it.
   On hold. It must be settled before this runs in the cloud with real data.
 - **Local Postgres:** how it starts without extra setup for the person.
-- **How long to keep things:** finished requests, and the history (R44).
+- **How long to keep things:** finished requests, sessions and the history (R44).
 - **Work that waits for other work (R49).** It needs a way to say "start this after that", most
   likely one more column on `tasks`.

@@ -425,7 +425,7 @@ department names a Slack channel (R31), but no adapter exists yet. People use `v
 and `vd status`.
 
 **The central database (R48) is designed, not built.** Requests, agents, tasks, runs and messages are
-to be kept in Postgres, with the locks and the saved conversations. NATS would carry only messages.
+to be kept in Postgres, with the locks and the sessions. NATS would carry only messages.
 The tables are in [Database design](database.md).
 
 **Some planned backends and protections are missing.** NATS is the only bus, though R11 allows

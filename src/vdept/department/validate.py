@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..github import github_name
-from .config import NAME_RE, AgentSpec, ConfigError, Project, load_agent, load_environment, load_project
+from .config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, Project, load_agent, load_environment, load_project
 from .environments import ENVIRONMENTS_DIR, Environment
 from .mcp_servers import OWN_SERVER
 from .routing import HUMAN
@@ -42,7 +42,7 @@ def _load_environments(files: list[Path], issues: list[Issue]) -> dict[str, Envi
     for file in files:
         where = f"{ENVIRONMENTS_DIR}/{file.name}"
         if not NAME_RE.match(file.stem):
-            issues.append(Issue(where, "file name must be lowercase letters, digits and dashes (it is the environment name)"))
+            issues.append(Issue(where, f"file name {NAME_RULE} (it is the environment name)"))
         if file.stem in environments:
             issues.append(Issue(where, f"{file.stem!r} also has a Dockerfile: keep only one of the two"))
         try:
@@ -60,7 +60,7 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
         return None, [Issue("project.yaml", str(e))]
 
     if not NAME_RE.match(project.project):
-        issues.append(Issue("project.yaml", f"project name {project.project!r} must be lowercase letters, digits and dashes"))
+        issues.append(Issue("project.yaml", f"project name {project.project!r} {NAME_RULE}"))
 
     agents_dir = root / "agents"
     files = sorted(agents_dir.glob("*.md")) if agents_dir.is_dir() else []
@@ -68,7 +68,7 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
     for file in files:
         where = f"agents/{file.name}"
         if not NAME_RE.match(file.stem):
-            issues.append(Issue(where, "file name must be lowercase letters, digits and dashes (it is the agent name)"))
+            issues.append(Issue(where, f"file name {NAME_RULE} (it is the agent name)"))
         try:
             spec = load_agent(file)
         except ConfigError as e:
@@ -81,7 +81,10 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
     listed = set(project.agents)
     for name in project.agents:
         if (agents_dir / name).is_dir():
-            move = f"move its text to agents/{name}.md and any Dockerfile to environments/{name}.Dockerfile, then delete the folder"
+            move = (
+                f"move its text to agents/{name}.md, and any Dockerfile to environments/{name}.Dockerfile "
+                f"with `environment: {name}` in the header of agents/{name}.md, then delete the folder"
+            )
             issues.append(Issue(f"agents/{name}/", f"an agent is one file, not a folder: {move}"))
         elif name not in agents and not (agents_dir / f"{name}.md").is_file():
             issues.append(Issue("project.yaml", f"agent {name!r} is listed but agents/{name}.md does not exist"))
@@ -139,6 +142,12 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
 
     environment_files = sorted([*(root / ENVIRONMENTS_DIR).glob("*.yaml"), *(root / ENVIRONMENTS_DIR).glob("*.Dockerfile")])
     environments = _load_environments(environment_files, issues)
+    named = {spec.header.environment for spec in agents.values()}
+    for file in environment_files:
+        if file.stem not in named:
+            issues.append(
+                Issue(f"{ENVIRONMENTS_DIR}/{file.name}", f"no agent names it: add `environment: {file.stem}` to one, or delete it")
+            )
     for name, spec in active.items():
         environment = spec.header.environment
         if environment is not None and environment not in {file.stem for file in environment_files}:

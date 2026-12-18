@@ -109,8 +109,9 @@ its branch or tag. Private repos work with your own git login.
 **MCP servers.** Start a package with `uvx` or `npx`, pinned to an exact version. Never put a secret
 in the file: write `${NAME}`, and set that environment variable where the agent runs (in a cluster,
 in the agents' secret). `vd run` stops if one is missing. The base image has `uvx` but not Node. For
-a Node server, list its npm package in the agent's [environment](#environments), with an exact version
-(R10), and use the program it installs as the `command`.
+a Node server, list its npm package in the agent's [environment](#environments) and use the program it
+installs as the `command`. That package needs an exact version too (R10), but `vd validate` does not
+check it.
 
 `vd build` copies an agent's skills into its image and installs its `uvx` servers there, so a
 deployed agent downloads neither. An `npx` server is downloaded when it starts.
@@ -136,7 +137,8 @@ A version is optional, but without one a later build can install a newer package
 Python with the library, so the build stops if one needs other versions of the library's dependencies.
 For Rust, Go or Ruby, install the toolchain with `apt` or write a Dockerfile.
 
-When packages aren't enough, write a Dockerfile instead, here `environments/infra.Dockerfile`:
+When packages aren't enough, write a Dockerfile instead, here `environments/infra.Dockerfile`. It must
+start from the base image, as in the first two lines, or the build stops:
 
 ```dockerfile
 ARG BASE
@@ -148,8 +150,9 @@ COPY --from=hashicorp/terraform:1.14 /bin/terraform /usr/local/bin/terraform
 The agent still runs as the user `agent`, not as root. Environments apply to images only: `vd run` on
 your machine uses the tools you have installed.
 
-To move an older `agents/<name>.Dockerfile`, put it in `environments/` and add `environment: <name>` to
-the agent's header. `vd validate` stops until you do.
+To move an older `agents/<name>.Dockerfile`, put it in `environments/` with any files it copies, and add
+`environment: <name>` to the agent's header. `vd validate` stops until you do. The Dockerfile now runs
+before the department is added, so it cannot use files in `/dept`, and its `CMD` is replaced.
 
 ## Images (build and push)
 

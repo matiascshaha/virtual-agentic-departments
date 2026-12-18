@@ -17,7 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from .environments import Environment, PackageList
 from .mcp_servers import McpServer
 
-NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
+NAME_RE = re.compile(r"^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$")
+NAME_RULE = "must be lowercase letters, digits and dashes, and not end in a dash"
 DEFAULT_MODEL = "claude-opus-5-5"
 
 
@@ -141,11 +142,18 @@ class AgentSpec(BaseModel):
         return self.is_manager or self.is_reviewer
 
 
-def _read_yaml(path: Path) -> dict:
+def _read_text(path: Path) -> str:
     try:
-        data = yaml.safe_load(path.read_text())
+        return path.read_text()
     except FileNotFoundError as e:
         raise ConfigError(f"{path}: file not found") from e
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigError(f"{path}: cannot be read as a text file: {e}") from e
+
+
+def _read_yaml(path: Path) -> dict:
+    try:
+        data = yaml.safe_load(_read_text(path))
     except yaml.YAMLError as e:
         raise ConfigError(f"{path}: invalid YAML: {e}") from e
     if not isinstance(data, dict):
@@ -189,7 +197,7 @@ def split_header(text: str, path: Path) -> tuple[dict, str]:
 
 
 def load_agent(path: Path) -> AgentSpec:
-    header, body = split_header(path.read_text(), path)
+    header, body = split_header(_read_text(path), path)
     try:
         parsed = AgentHeader.model_validate(header)
     except ValidationError as e:
@@ -199,6 +207,7 @@ def load_agent(path: Path) -> AgentSpec:
 
 def load_environment(path: Path) -> Environment:
     if path.suffix == ".Dockerfile":
+        _read_text(path)
         return Environment(path, None)
     try:
         return Environment(path, PackageList.model_validate(_read_yaml(path)).packages)

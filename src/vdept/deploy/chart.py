@@ -51,11 +51,13 @@ class Queue:
 
 
 def queues(names: Names, agent: str, is_manager: bool) -> list[Queue]:
-    """The pull queues a role reads: its task queue, and for a manager also its request queue."""
+    """The pull queues a role reads: its task queue, and for a manager also its requests and the notices of mail for its jobs."""
     role = Queue(names.work_stream, names.role_consumer(agent), names.tasks(agent))
     if not is_manager:
         return [role]
-    return [Queue(names.work_stream, names.requests_consumer(agent), names.requests(agent)), role]
+    requests = Queue(names.work_stream, names.requests_consumer(agent), names.requests(agent))
+    mail = Queue(names.work_stream, names.mail_notices_consumer(agent), names.mail_notices(agent))
+    return [requests, role, mail]
 
 
 def default_values(dept: Department, version: str, registry: str | None) -> dict[str, Any]:
@@ -126,10 +128,10 @@ def _was_always_on(existing: dict[str, Any]) -> bool:
 
 
 def changed_min_copies(before: dict[str, Any] | None, after: dict[str, Any]) -> list[str]:
-    """Regenerating changes a minReplicas only when the agent's file changed always_on, so say so."""
+    """Regenerating changes a minReplicas only when the agent's file changed always_on or its kind, so say so."""
     old = (before or {}).get("agents") or {}
     return [
-        f"{name}: minReplicas {old[name]['minReplicas']} -> {agent['minReplicas']}, because its file now has always_on: {str(agent['alwaysOn']).lower()}"
+        f"{name}: minReplicas {old[name]['minReplicas']} -> {agent['minReplicas']}, because its file now {'keeps it always on' if agent['alwaysOn'] else 'lets it scale to zero'}"
         for name, agent in after["agents"].items()
         if (old.get(name) or {}).get("minReplicas", agent["minReplicas"]) != agent["minReplicas"]
     ]

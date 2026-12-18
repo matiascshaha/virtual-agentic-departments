@@ -61,11 +61,11 @@ GCP_SECRETS = {
 }
 
 
-def values(keda: bool = True, worker_max: int = 3, external: dict | None = None) -> dict:
+def values(keda: bool = True, worker_min: int = 0, worker_max: int = 3, external: dict | None = None) -> dict:
     return {
         "keda": {"enabled": keda},
         "secrets": {"name": "demo-secrets", "external": external or {"provider": {}, "keys": {}}},
-        "agents": {"manager": {"minReplicas": 1, "maxReplicas": 1}, "worker": {"minReplicas": 0, "maxReplicas": worker_max}},
+        "agents": {"manager": {"minReplicas": 1, "maxReplicas": 1}, "worker": {"minReplicas": worker_min, "maxReplicas": worker_max}},
     }
 
 
@@ -84,15 +84,21 @@ def test_helm_command_targets_the_chosen_cluster_and_namespace():
 
 def test_preflight_stops_when_keda_is_missing(cluster):
     cluster.keda = False
-    with pytest.raises(DeployError, match="KEDA is not installed"):
+    with pytest.raises(DeployError, match="KEDA is not installed(.|\n)*give every agent a minReplicas of at least 1"):
         helm.preflight(values(), Target(kube_context="kind-dev"))
     assert cluster.calls[0][:3] == ["kubectl", "--context", "kind-dev"]
 
 
 def test_preflight_skips_keda_when_nothing_scales(cluster):
     cluster.keda = False
-    assert helm.preflight(values(keda=False), Target()) == []
+    assert helm.preflight(values(keda=False, worker_min=1), Target()) == []
     assert not any(helm.KEDA_CRD in c for c in cluster.calls)
+
+
+def test_preflight_stops_when_keda_is_off_and_an_agent_would_never_run(cluster):
+    with pytest.raises(DeployError, match="nothing would ever start worker"):
+        helm.preflight(values(keda=False), Target())
+    assert helm.preflight(values(keda=False, worker_max=0), Target()) == [], "0 and 0 is an agent paused on purpose"
 
 
 def test_preflight_warns_about_a_missing_secret_in_the_namespace(cluster):

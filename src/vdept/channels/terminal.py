@@ -11,8 +11,8 @@ from collections.abc import AsyncIterator
 
 from ..backends.base import Backend, Bus
 from ..messages.envelope import Envelope, new_id
-from ..messages.mail import send_to_job
 from ..messages.naming import JobKey, Names
+from ..runtime.jobs import send_to_job
 
 
 async def send_request(bus: Bus, names: Names, target: str, text: str, channel: str = "cli") -> str:

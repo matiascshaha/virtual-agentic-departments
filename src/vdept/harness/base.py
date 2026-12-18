@@ -41,6 +41,7 @@ class HarnessRequest:
     timeout_s: float
     env: dict[str, str] = field(default_factory=dict)
     skills: Path | None = None  # a folder with the agent's skills in skills/<name>/ (R10)
+    new_mail: Callable[[], Awaitable[str]] | None = None  # asked after each tool call and before the run ends (R45)
 
 
 @dataclass

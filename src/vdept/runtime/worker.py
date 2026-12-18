@@ -21,6 +21,7 @@ from ..harness.base import HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, Event
 from ..messages.naming import JobKey, token
 from .heartbeat import heartbeat
+from .mail import acknowledge_mail, new_mail
 from .shared import Outcome, Runtime, Turn, log, system_prompt
 from .tools import worker_tools
 
@@ -96,8 +97,9 @@ class WorkerRunner:
         except GitError as e:
             await self.fail_or_retry(delivery, env, job, HarnessResult(text="", is_error=True, error=str(e)))
         finally:
-            await rt.backend.leases.release(lease_key, rt.copy_id)
+            # The mailbox first: once the lease is free, another copy may already be reading it.
             await rt.backend.bus.delete_consumer(rt.names.mailbox(job), rt.names.mailbox_consumer(job))
+            await rt.backend.leases.release(lease_key, rt.copy_id)
             shutil.rmtree(workspace, ignore_errors=True)
 
     async def execute(self, env: Envelope, job: JobKey, workspace: Path) -> tuple[HarnessResult, Outcome | None, str]:
@@ -123,6 +125,7 @@ class WorkerRunner:
             timeout_s=header.timeout_minutes * 60,
             env=git_env(self.role),
             skills=rt.skills_of(self.role),
+            new_mail=lambda: new_mail(turn),
         )
         result = await rt.harness.run(request)
         push_note = ""
@@ -132,6 +135,8 @@ class WorkerRunner:
             pushed = await context.push(rt.project.repo(rt.project.context_repo).branch)
             if not pushed.ok:
                 push_note += f"\nCould not push the context repo: {pushed.output.strip()[-500:]}"
+        if not result.is_error:
+            await acknowledge_mail(turn)
         return result, turn.outcome, push_note.strip()
 
     async def push_leftovers(self, repos: dict[str, Git], env: Envelope, job: JobKey) -> str:

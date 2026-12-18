@@ -16,6 +16,7 @@ from ..harness.base import ToolError, ToolSpec, schema
 from ..messages.envelope import Envelope, new_id
 from ..messages.naming import JobKey, token
 from .criteria import check_criteria
+from .mail import next_message
 from .plan import branch_name, plan_file
 from .pull_request_tools import close_finding, merge_reviewed, open_pull_request
 from .shared import Outcome, Turn
@@ -52,17 +53,12 @@ def _describe_agent(turn: Turn) -> ToolSpec:
 
 async def _wait_for_reply(turn: Turn, minutes: float) -> str:
     """A worker waits on its own mailbox for the answer (managers get answers as new turns)."""
-    rt = turn.rt
-    subject, durable = rt.names.mailbox(turn.job), rt.names.mailbox_consumer(turn.job)
     deadline = time.monotonic() + minutes * 60
-    while time.monotonic() < deadline:
-        delivery = await rt.backend.bus.pull(subject, durable, timeout=min(5.0, max(deadline - time.monotonic(), 0.1)))
-        if delivery is None:
-            continue
-        await delivery.ack()
-        reply = Envelope.from_bytes(delivery.data)
-        text = reply.payload.get("summary") or reply.payload.get("text") or ""
-        return f"Reply from {reply.from_} ({reply.type}):\n{text}"
+    async with turn.reading_mail:
+        while (left := deadline - time.monotonic()) > 0:
+            message = await next_message(turn, timeout=min(5.0, max(left, 0.1)))
+            if message is not None:
+                return message
     return f"No reply within {minutes:g} minutes. Carry on, or finish as blocked."
 
 
@@ -104,7 +100,10 @@ def _send_message(turn: Turn) -> ToolSpec:
             await rt.send(rt.names.tasks(to), env)
         if wait > 0:
             return await _wait_for_reply(turn, wait)
-        return f"Sent to {to}. The reply comes back to {turn.address}."
+        sent = f"Sent to {to}. The reply comes back to {turn.address}."
+        if "/" in to and not rt.registry.is_manager(target.role) and await rt.backend.leases.holder(str(target)) is None:
+            sent += " No copy is working on that job now: the message waits for the job's next task."
+        return sent
 
     return ToolSpec(
         "send_message",
@@ -138,7 +137,14 @@ async def _ask_human(turn: Turn, text: str, expects_reply: bool, wait: float = 0
     await rt.send(rt.names.humans_outbox, env)
     if wait > 0:
         return await _wait_for_reply(turn, wait)
-    return "Sent to the person." + (" Their answer arrives as a new message." if expects_reply else "")
+    if not expects_reply:
+        return "Sent to the person."
+    if turn.agent.is_manager:
+        return "Sent to the person. Their answer arrives as a new message."
+    return (
+        "Sent to the person. Their answer is shown to you if it comes while you work. If you cannot go on without it, wait for it "
+        "with send_message to 'human' and wait_minutes, or finish as blocked."
+    )
 
 
 def _message_human(turn: Turn) -> ToolSpec:
@@ -224,7 +230,11 @@ def _assign_task(turn: Turn) -> ToolSpec:
             },
         )
         await rt.send(rt.names.tasks(role), env)
-        return f"Assigned {task_id} to {agent} on branch {record.branch}. The result comes back as a new message."
+        job = JobKey(turn.job.request_id, turn.job.scope, agent)
+        return (
+            f"Assigned {task_id} to {agent} on branch {record.branch}. The result comes back as a new message. "
+            f"To correct or add to the task while it runs, use send_message to its job address, {job}."
+        )
 
     return ToolSpec(
         "assign_task",

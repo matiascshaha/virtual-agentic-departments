@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import socket
@@ -12,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from ..backends.base import LEASE_RENEW_SECONDS, Backend
+from ..backends.base import LEASE_RENEW_SECONDS, Backend, Delivery
 from ..backends.sessions import BlobSessionStore
 from ..department.config import AgentSpec, Project
 from ..department.registry import Registry
@@ -131,6 +132,8 @@ class Turn:
     record: JobRecord | None = None
     outcome: Outcome | None = None
     closed: bool = False
+    mail: dict[str, Delivery] = field(default_factory=dict)  # what a worker has read during this run, by message id
+    reading_mail: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
     def address(self) -> str:
@@ -179,6 +182,10 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
         rules.append(
             "When the task is complete, call finish_task with status 'done' and a short summary of what you did and where. "
             "If you cannot continue without a decision, call finish_task with status 'blocked' and the question."
+        )
+        rules.append(
+            "Messages for your job can arrive while you work, and are shown to you after a tool call. When your manager corrects "
+            "or narrows your task, follow the correction. To reach another agent that is working, use send_message with its job address."
         )
     parts += [
         "# Your department",

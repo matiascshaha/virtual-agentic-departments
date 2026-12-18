@@ -9,9 +9,10 @@ In short:
   happened each time, and who said what to whom. A sixth holds the sessions: each agent's memory.
 - **NATS is the doorbell, Postgres is the notebook.** A NATS message says that something happened.
   The database says how things stand now. If a message is out of date, the database is right.
-- **An agent is not a machine.** `worker.api` is a name that a machine takes on while it works. If
-  the machine dies, another one takes the same name and goes on with the same memory.
-- **VD's code writes every row, not the AI,** so records cannot be forgotten or made up.
+- **An agent is not a machine.** `worker-1a2b3c4d5e` is an identity that a machine takes on while it works. If
+  the machine dies, another one takes the same identity and goes on with the same memory.
+- **VD's code writes every row and makes every id, not the AI,** so records cannot be forgotten or
+  made up.
 
 ## 1. What lives where
 
@@ -55,24 +56,29 @@ session is its memory across runs.
 
 | Column | Example | Meaning |
 | --- | --- | --- |
-| `id` | `req-42/main/worker.api-1a2b` | The job address that VD already makes (R46) |
+| `id` | `worker-1a2b3c4d5e` | The role and a random ending, made by VD |
 | `request_id` | `req-42` | |
-| `manager_id` | `req-42/main/manager` | Empty for the request's first manager |
+| `manager_id` | `manager-9f8e7d6c5b` | Empty for the request's first manager |
 | `role`, `version` | `worker`, `a1b36bc` | The role file, and the version of it that the agent used |
-| `name` | `api` | The name its manager gave it |
+| `name` | `api` | A label from its manager, for people to read. It may be empty, and nothing looks an agent up by it |
 | `status` | `working` | `waiting`, `working`, `blocked` or `done` |
-| `branch`, `base_branch` | `req-42/main` | Where its code goes |
+| `branch`, `base_branch` | `req-42/main` | Where its code goes. A manager's plan is in a folder of the same name |
 | `machine`, `locked_until`, `lock_number` | | The lock (section 4) |
 | `created_at` | | |
 
 Managers and workers share this table: they need the same columns, and a manager can have a manager.
+
+The id says nothing about the work, because everything else is a column. It replaces the job address
+of R46, such as `req-42/main/worker.api-1a2b3c4d5e`, which carries a name that the manager agent
+chose. Branches and plan folders keep a readable name, such as `req-42/payments-1a2b3c4d5e`, since
+people see those on GitHub.
 
 ### `tasks`: what was each one told to do?
 
 | Column | Example | Meaning |
 | --- | --- | --- |
 | `id` | `task-1` | |
-| `agent_id` | `req-42/main/worker.api-1a2b` | One agent can get several tasks |
+| `agent_id` | `worker-1a2b3c4d5e` | One agent can get several tasks |
 | `instructions` | Build an API with two endpoints | The manager's own words |
 | `details` | `{"criteria": ["Both return 200"], "repos": ["backend"]}` | The rest of the form |
 | `status` | `done` | `waiting`, `working`, `blocked` or `done` |
@@ -117,7 +123,7 @@ session, stored as many entries.
 
 | Column | Example | Meaning |
 | --- | --- | --- |
-| `agent_id` | `req-42/main/worker.api-1a2b` | Whose memory it is |
+| `agent_id` | `worker-1a2b3c4d5e` | Whose memory it is |
 | `part` | `main` | `main`, or one of the helper agents that Claude started itself |
 | `position` | `17` | The order of the entries |
 | `entry_id` | | Claude's own id for the entry, so that a repeated save adds nothing twice |
@@ -137,7 +143,7 @@ table, and it will be by far the largest.
    message:
 
    ```json
-   {"type": "task.assigned", "request_id": "req-42", "agent_id": "req-42/main/worker.api-1a2b", "task_id": "task-1"}
+   {"type": "task.assigned", "request_id": "req-42", "agent_id": "worker-1a2b3c4d5e", "task_id": "task-1"}
    ```
 
 4. A free machine takes the message, takes the agent's lock and reads the task. VD puts the prompt

@@ -23,6 +23,7 @@ from nats.js.api import (
 )
 from nats.js.errors import (
     BadRequestError,
+    DigestMismatchError,
     KeyNotFoundError,
     KeyWrongLastSequenceError,
     NotFoundError,
@@ -33,6 +34,7 @@ from ..messages.naming import Names
 from .base import LEASE_TTL_SECONDS, Backend
 
 ACK_WAIT_SECONDS = 60.0
+OVERWRITE_CHECK_SECONDS = 1.0
 log = logging.getLogger("vdept")
 DAY = 24 * 3600
 
@@ -239,11 +241,24 @@ class NatsBlobs:
         await self.obs.put(name, data)
 
     async def get(self, name: str) -> bytes | None:
+        """Overwriting a value deletes its old data, and a read of that data would wait forever. So read again when that happens."""
         try:
-            result = await self.obs.get(name)
+            while True:
+                version = (await self.obs.get_info(name)).nuid
+                reading = asyncio.create_task(self.obs.get(name))
+                try:
+                    while not (await asyncio.wait({reading}, timeout=OVERWRITE_CHECK_SECONDS))[0]:
+                        if (await self.obs.get_info(name)).nuid != version:
+                            break
+                    else:
+                        return reading.result().data
+                except DigestMismatchError:
+                    if (await self.obs.get_info(name)).nuid == version:
+                        raise
+                finally:
+                    reading.cancel()
         except (ObjectNotFoundError, NotFoundError):
             return None
-        return result.data
 
 
 class BackendUnavailable(Exception):

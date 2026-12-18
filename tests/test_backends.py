@@ -131,3 +131,20 @@ async def test_session_store_appends_dedupes_and_loads(backend):
     sub = {**key, "subpath": "subagents/agent-1"}
     await store.append(sub, [{"uuid": "s"}])
     assert await store.load(sub) == [{"uuid": "s"}]
+
+
+async def test_reading_while_another_task_overwrites_gets_a_whole_value(backend):
+    values = {bytes([i]) * 200_000 for i in range(30)}
+    await backend.blobs.put("state", bytes([0]) * 200_000)
+
+    async def overwrite() -> None:
+        for value in sorted(values):
+            await backend.blobs.put("state", value)
+
+    async def read() -> None:
+        while not writing.done():
+            assert await backend.blobs.get("state") in values
+
+    writing = asyncio.create_task(overwrite())
+    async with asyncio.timeout(20):
+        await asyncio.gather(writing, *(read() for _ in range(5)))

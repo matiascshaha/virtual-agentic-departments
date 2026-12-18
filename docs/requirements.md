@@ -29,7 +29,7 @@ Tags: **\[placeholder\]** = proposed wording to replace; **\[restated\]** = take
 | G2 | Users define their own agents and orchestration; the core knows the agent and the manager | R5, R9, R10, R21, R22, R24, R41, R42 |
 | G3 | Agents work together as a department | R2, R3, R11–R15, R23, R37, R38, R39, R40 |
 | G4 | Runs at scale and persists | R1, R8, R20, R36 |
-| G5 | Safe and affordable to run | R4, R7 |
+| G5 | Safe and affordable to run | R4, R7, R43 |
 | G6 | Works with the channels people already use | R6, R31 |
 
 ## 4. Non-goals
@@ -112,6 +112,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | --- | --- | --- | --- |
 | R4 | Affordable for personal use | One person can build, test and run a small department for personal projects or for fun, locally or on a minimal cloud setup, at hobby-level cost, not thousands per month. Idle agents scale to zero, each agent's model is configurable (so cheaper models are an option), and spend caps stop runaway costs. Larger deployments cost more as usage grows. | Decided |
 | R7 | Secure deployment and communication | Each agent has its own identity and least-privilege access by role. Secrets stay out of packages. Traffic is encrypted and every action is audit-logged. | Proposed |
+| R43 | Agents use keys without seeing them | An agent can use the services its keys give access to, but never sees the keys themselves. If someone tricks an agent, it has no real key to leak. This follows [vaults in Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/vaults). | Open |
 
 ### G6 Works with the channels people already use
 
@@ -177,6 +178,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R38 | The design is in [Design](design.md), under Not built yet. Still open: what the standard says (to be drafted with the person, then fixed); the exact shape of the record; how the system refuses record changes from other agents, since all agents share one GitHub token today; how the automatic checks, which live in the code repos, are protected the same way. |
 | R39 | How often does the job run, and what starts it? The rest of the design is in [Design](design.md), under Not built yet. |
 | R42 | How is network access limited? |
+| R43 | When is this worth adding, and which keys does it cover? Until then, an agent can see the keys it is given. |
 
 ### Cross-cutting
 

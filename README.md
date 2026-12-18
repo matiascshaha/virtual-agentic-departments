@@ -297,8 +297,8 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    - [ ] review: a worker who did not write it approves the API
    ```
 3. It assigns tasks to workers (`assign_task`) or hands a sub-scope to another manager
-   copy (`delegate_scope`). Workers clone the repos fresh onto the team branch
-   `<request>/<scope>`, do the work, push and report back. Each job has its own mailbox.
+   copy (`delegate_scope`), under a name no other scope in the request has used. Workers clone
+   the repos fresh onto the team branch `<request>/<scope>`, do the work, push and report back. Each job has its own mailbox.
 4. When `check_criteria` passes, the manager opens a pull request, merges it and reports done: to its parent manager, or to you. A repo that is not on
    GitHub has no pull request, so there it merges the team branch directly.
 

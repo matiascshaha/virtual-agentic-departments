@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 import yaml
-from conftest import make_runtime, read_remote_file
+from conftest import add_agent, edit_header, make_runtime, read_remote_file
 
 from vdept.backends.memory import memory_backend
 from vdept.channels.terminal import is_final, outbox, send_request
@@ -314,7 +314,21 @@ async def test_scope_delegation_respects_max_depth(department):
     assert replies[1].startswith("ERROR: that would be 3 levels")
 
 
+async def wait_open(rt, job: str) -> None:
+    for _ in range(100):
+        if await rt.get_record(job):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"{job} never opened")
+
+
+def add_second_manager(root: Path, name: str) -> None:
+    add_agent(root, name, "A second kind of manager, for tests.")
+    edit_header(root, name, "kind: manager")
+
+
 async def test_a_finished_scope_takes_no_more_work(department):
+    add_second_manager(department, "lead")
     replies = []
 
     async def manager(request, call):
@@ -326,6 +340,7 @@ async def test_a_finished_scope_takes_no_more_work(department):
             address = p.split("job ")[1].split(")")[0]
             await wait_closed(rt, address)
             replies.append(await call("delegate_scope", scope="Payments", task="add refunds"))
+            replies.append(await call("delegate_scope", scope="payments", task="add refunds", manager="lead"))
             replies.append(await call("send_message", to=address, text="add refunds"))
             replies.append(await call("delegate_scope", scope="payments-2", task="add refunds"))
             return "delegated again"
@@ -340,33 +355,39 @@ async def test_a_finished_scope_takes_no_more_work(department):
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert is_final(seen[-1]) and seen[-1].payload["summary"] == "all done"
     assert replies[0].startswith("ERROR: the scope 'payments' is already finished")
-    assert replies[1].startswith(f"ERROR: {req}/payments/manager is already finished")
-    assert replies[2].startswith("Delegated scope 'payments-2'")
+    assert replies[1].startswith("ERROR: the scope 'payments' is already finished")
+    assert replies[2].startswith(f"ERROR: {req}/payments/manager is already finished")
+    assert replies[3].startswith("Delegated scope 'payments-2'")
 
 
 async def test_a_scope_name_belongs_to_the_manager_that_used_it_first(department):
+    add_second_manager(department, "lead")
     replies = []
 
     async def manager(request, call):
         p = request.prompt
         if "A person sent a new request" in p:
             await call("delegate_scope", scope="payments", task="build payments")
+            await wait_open(rt, f"{p.split('entry manager for request ')[1].split('.')[0]}/payments/manager")
             replies.append(await call("delegate_scope", scope="payments", task="and refunds"))
+            replies.append(await call("delegate_scope", scope="payments", task="and refunds", manager="lead"))
             return "delegated"
         if "gave you the scope `payments`" in p and "build payments" in p:
-            replies.append(await call("delegate_scope", scope="main", task="take this back"))
+            replies_from_child.append(await call("delegate_scope", scope="main", task="take this back"))
             return "waiting"
         await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
         await call("finish", status="done", summary="payments done" if "and refunds" in p else "all done")
         return "done"
 
+    replies_from_child = []
     rt, _ = make_runtime(department, {"manager": manager})
     async with running(rt):
         req = await send_request(rt.backend.bus, rt.names, "manager", "payments")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert is_final(seen[-1]) and seen[-1].payload["summary"] == "all done"
     assert replies[0].startswith("Delegated scope 'payments'")
-    assert replies[1].startswith("ERROR: another manager already uses the scope name 'main'")
+    assert replies[1].startswith("ERROR: another manager already uses the scope name 'payments'")
+    assert replies_from_child[0].startswith("ERROR: another manager already uses the scope name 'main'")
 
 
 def test_registry_written_read_only(department: Path):

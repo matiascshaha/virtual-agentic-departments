@@ -261,11 +261,12 @@ def _delegate_scope(turn: Turn) -> ToolSpec:
         child = JobKey(turn.job.request_id, scope, role)
         if child == turn.job:
             raise ToolError("a sub-scope needs a different name from your own scope")
-        taken = await rt.get_record(str(child))
-        if taken and taken.status == "closed":
-            raise ToolError(f"the scope {scope!r} is already finished; delegate further work under a new scope name")
-        if taken and taken.reply_to != turn.address:
-            raise ToolError(f"another manager already uses the scope name {scope!r}; choose a different one")
+        for manager in managers:
+            taken = await rt.get_record(str(JobKey(turn.job.request_id, scope, manager)))
+            if taken and taken.status == "closed":
+                raise ToolError(f"the scope {scope!r} is already finished; delegate further work under a new scope name")
+            if taken and (manager != role or taken.reply_to != turn.address):
+                raise ToolError(f"another manager already uses the scope name {scope!r}; choose a different one")
         await _add_report(turn, f"{role}:{scope}")
         env = Envelope(
             type="task.assigned",

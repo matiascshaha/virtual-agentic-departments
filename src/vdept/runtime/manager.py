@@ -286,6 +286,8 @@ class JobWorker:
         if record is None or record.status != "open":
             await delivery.ack()
             return True
+        if self.note_report(record, env):
+            await rt.put_record(record)
         await self.refresh_context()
         await self.sync_repos(record, "before")
         turn = Turn(
@@ -294,7 +296,7 @@ class JobWorker:
         request = HarnessRequest(
             agent=self.agent,
             system_prompt=system_prompt(rt, self.agent),
-            prompt=self.prompt(env, record),
+            prompt=self.prompt(env, record, is_retry=delivery.num_delivered > 1),
             cwd=self.workspace,
             session_id=self.job.session_id,
             resume=await rt.sessions.exists(self.job.session_id),
@@ -389,7 +391,24 @@ class JobWorker:
             )
             await rt.send(rt.names.humans_outbox, env)
 
-    def prompt(self, env: Envelope, record: JobRecord) -> str:
+    def note_report(self, record: JobRecord, env: Envelope) -> bool:
+        """Mark the reported task as no longer open. Returns whether the record changed; a repeated report changes nothing."""
+        job = env.payload.get("job")
+        if env.type not in ("task.done", "task.blocked") or job not in record.open_jobs:
+            return False
+        if self.rt.registry.is_manager(JobKey.parse(job).role):  # a scope's report names only its job
+            if env.type == "task.blocked":
+                return False  # it stays open for the answer
+            record.open_tasks = {task: open_job for task, open_job in record.open_tasks.items() if open_job != job}
+            return True
+        if env.task_id is None or record.open_tasks.get(env.task_id) != job:
+            return False
+        del record.open_tasks[env.task_id]
+        if routed_job := env.payload.get("routed_job"):
+            record.add_task(env.task_id, routed_job)
+        return True
+
+    def prompt(self, env: Envelope, record: JobRecord, is_retry: bool = False) -> str:
         p = env.payload
         if env.type == "request.new":
             head = (
@@ -407,7 +426,9 @@ class JobWorker:
             status = env.type.split(".")[1]
             head = f"{env.from_} reports {status} (task {env.task_id}, job {p.get('job')}):\n\n{p.get('summary', '')}"
             if p.get("routed_to"):
-                head += f"\n\nBy route, the result also went on to {p['routed_to']}, which will report back here."
+                head += (
+                    f"\n\nBy route, the result also went on to {p['routed_to']} (job {p.get('routed_job')}), which will report back here."
+                )
             if p.get("failure"):
                 f = p["failure"]
                 head += f"\n\nFailure details: tried {f.get('tried')}; failed: {f.get('failed')}; suggested next step: {f.get('next_step')}. Retry with feedback, reassign, re-split or escalate."
@@ -415,11 +436,17 @@ class JobWorker:
             head = f"The person answered:\n\n{p.get('text', '')}"
         else:
             head = f"{env.type} from {env.from_}:\n\n{p}"
+        if is_retry:
+            head += (
+                "\n\nYou were given this message before, but that turn did not finish. Some of its work may be done already: "
+                "check the jobs below and the plan before you assign anything again."
+            )
+        jobs = [f"- {job} ({'open' if job in record.open_jobs else 'reported back'})" for job in record.reports]
         where = [
             f"Your job address: {self.job}. Parent: {record.reply_to or 'the person (channel)'}.",
             f"Team branch: {record.branch}"
             + (f" (base {record.base_branch})." if record.base_branch else " (base: each repo's default branch)."),
-            f"Direct reports so far: {', '.join(record.reports) or 'none'}.",
+            "Jobs you started:\n" + "\n".join(jobs) if jobs else "Jobs you started: none.",
         ]
         if self.context is not None:
             where.append(

@@ -59,7 +59,7 @@ def test_version_is_the_git_commit_and_marks_local_changes(department):
     (department / "deploy" / "chart").mkdir(parents=True)
     (department / "deploy" / "chart" / "values.yaml").write_text("project: demo\n")
     assert images.image_version(department) == f"{sha}-{lib}"  # the generated chart is not in the images
-    (department / "agents" / "worker" / "agents.md").write_text("changed\n")
+    (department / "agents" / "worker.md").write_text("changed\n")
     assert images.image_version(department) == f"{sha}-dirty-{lib}"
     assert images.image_version(department, "1.2.3") == "1.2.3"
     with pytest.raises(images.ImageError, match="not a valid image tag"):
@@ -123,7 +123,7 @@ def test_build_makes_the_base_then_one_image_per_agent(department):
     ]
     manager_ctx = docker.contexts[1]
     assert '"--role", "manager"' in manager_ctx["Dockerfile"]
-    assert {"dept/project.yaml", "dept/agents/manager/soul.md", "dept/agents/worker/soul.md", f"dept/{REGISTRY_PATH}"} <= set(manager_ctx)
+    assert {"dept/project.yaml", "dept/agents/manager.md", "dept/agents/worker.md", f"dept/{REGISTRY_PATH}"} <= set(manager_ctx)
 
 
 def test_the_base_tag_is_stable_for_the_same_library(department):
@@ -135,7 +135,7 @@ def test_the_base_tag_is_stable_for_the_same_library(department):
 
 
 def test_an_agent_dockerfile_builds_on_top_of_its_image(department):
-    (department / "agents" / "worker" / "Dockerfile").write_text("ARG BASE\nFROM ${BASE}\nUSER root\nRUN true\nUSER agent\n")
+    (department / "agents" / "worker.Dockerfile").write_text("ARG BASE\nFROM ${BASE}\nUSER root\nRUN true\nUSER agent\n")
     dept = load(department)
     docker = Recorder()
     images.build(dept, "v1", agents=["worker"], docker=docker, log=lambda _: None)
@@ -143,7 +143,7 @@ def test_an_agent_dockerfile_builds_on_top_of_its_image(department):
     assert core[-3:] == ["--tag", "demo-worker:v1-core", "."]
     assert custom[:3] == ["build", "--build-arg", "BASE=demo-worker:v1-core"]
     assert custom[3:5] == ["--tag", "demo-worker:v1"] and custom[-3] == "--file"
-    assert "dept/agents/worker/Dockerfile" not in docker.contexts[1]  # only the extra layer uses it
+    assert "dept/agents/worker.Dockerfile" not in docker.contexts[1]  # only the extra layer uses it
 
 
 def test_git_in_the_images_pushes_with_gh_token():
@@ -173,7 +173,7 @@ def test_push_without_a_registry_fails(department, monkeypatch):
 
 
 def test_build_stops_on_validation_errors(department):
-    (department / "agents" / "worker" / "soul.md").unlink()
+    (department / "agents" / "worker.md").unlink()
     result = CliRunner().invoke(app, ["build", "-p", str(department), "--version", "v1"])
     assert result.exit_code == 1
     assert "error" in result.output
@@ -267,7 +267,7 @@ def test_build_without_a_commons_bakes_nothing(department):
 def test_a_missing_plugin_stops_the_build(department, made, remote):
     publish(made, remote)
     configure_commons(department, remote, ["hello"], {"worker": ["tools"]})
-    with pytest.raises(images.ImageError, match="agents/worker: the commons has no built plugin named tools"):
+    with pytest.raises(images.ImageError, match="agents/worker.md: the commons has no built plugin named tools"):
         images.build(load(department), "v1", docker=Recorder(), log=lambda _: None)
 
 
@@ -310,8 +310,8 @@ def test_web_tools_are_opt_in(department):
         return allowed_tools(req, [])
 
     assert not set(WEB_TOOLS) & set(tools("worker"))
-    soul = department / "agents" / "worker" / "soul.md"
-    soul.write_text(soul.read_text().replace("\n---\n", "\nweb: true\n---\n", 1))
+    agent_file = department / "agents" / "worker.md"
+    agent_file.write_text(agent_file.read_text().replace("\n---\n", "\nweb: true\n---\n", 1))
     dept = load(department)
     assert set(WEB_TOOLS) <= set(tools("worker"))
     assert not set(WEB_TOOLS) & set(tools("manager"))

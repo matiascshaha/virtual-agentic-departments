@@ -76,7 +76,7 @@ def test_build_and_push_read_the_registry_from_values(department, monkeypatch):
 
 
 def test_generate_stops_on_validation_errors(department):
-    (department / "agents" / "worker" / "soul.md").unlink()
+    (department / "agents" / "worker.md").unlink()
     result = CliRunner().invoke(app, ["generate", "-p", str(department), "--version", "v1"])
     assert result.exit_code == 1
     assert not (department / "deploy").exists()

@@ -206,8 +206,8 @@ def configure_commons(department: Path, remote: Path, plugins: list[str], agent_
     project["commons"] = {"url": str(remote), "ref": "stable", "plugins": plugins}
     (department / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
     for agent, names in (agent_plugins or {}).items():
-        soul = department / "agents" / agent / "soul.md"
-        soul.write_text(soul.read_text().replace("\n---\n", f"\nplugins: [{', '.join(names)}]\n---\n", 1))
+        agent_file = department / "agents" / f"{agent}.md"
+        agent_file.write_text(agent_file.read_text().replace("\n---\n", f"\nplugins: [{', '.join(names)}]\n---\n", 1))
 
 
 async def test_agents_get_the_commons_plugins(department: Path, made: Path, remote: Path):
@@ -288,12 +288,12 @@ def test_validate_checks_the_commons(department: Path, made: Path, remote: Path)
     assert ok.exit_code == 0 and "commons stable at" in ok.output, ok.output
     configure_commons(department, remote, ["hello"], {"worker": ["browser"]})
     bad = runner.invoke(app, ["validate", "-p", str(department)])
-    assert bad.exit_code == 1 and "agents/worker/soul.md plugins: the commons has no built plugin named browser" in bad.output
+    assert bad.exit_code == 1 and "agents/worker.md plugins: the commons has no built plugin named browser" in bad.output
 
 
 def test_plugins_without_a_commons_are_an_error(department: Path):
-    soul = department / "agents/worker/soul.md"
-    soul.write_text(soul.read_text().replace("\n---\n", "\nplugins: [browser]\n---\n", 1))
+    agent_file = department / "agents/worker.md"
+    agent_file.write_text(agent_file.read_text().replace("\n---\n", "\nplugins: [browser]\n---\n", 1))
     result = CliRunner().invoke(app, ["validate", "-p", str(department)])
     assert result.exit_code == 1 and "lists plugins, but project.yaml has no commons" in result.output
 

@@ -149,7 +149,7 @@ class Turn:
 
 def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
     header = agent.header
-    parts = [agent.soul.strip(), "# Your workflow (agents.md)", agent.workflow.strip()]
+    parts = [agent.prompt.strip()]
     for skill in header.skills:
         parts += [f"# Skill: {skill}", load_skill(rt.root, skill).strip()]
 

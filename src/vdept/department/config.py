@@ -1,8 +1,8 @@
-"""Project and agent configuration: project.yaml and each agent folder's soul.md header.
+"""Project and agent configuration: project.yaml and each agent's file.
 
-project.yaml defines the team (R13). Each agent is a folder under agents/ whose name is
-the agent name (R25); its soul.md starts with a YAML header (between --- lines) holding
-name, purpose and what it accepts, plus optional runtime settings.
+project.yaml defines the team (R13). Each agent is one file, agents/<name>.md (R25): a YAML
+header (between --- lines) holding name, purpose and what it accepts, plus optional runtime
+settings, then the agent's system prompt.
 """
 
 from __future__ import annotations
@@ -105,8 +105,8 @@ class Project(_Strict):
         return next((r for r in self.repos if r.name == name), None)
 
 
-class SoulHeader(_Strict):
-    """The fixed soul.md header (R25) plus optional per-agent settings (R4, R5, R15, R35)."""
+class AgentHeader(_Strict):
+    """The fixed header of an agent's file (R25) plus optional per-agent settings (R4, R5, R15, R35)."""
 
     name: str
     purpose: str
@@ -124,12 +124,10 @@ class SoulHeader(_Strict):
 
 
 class AgentSpec(BaseModel):
-    """One agent folder, loaded."""
+    """One agent's file, loaded."""
 
-    header: SoulHeader
-    soul: str  # soul.md body, without the header
-    workflow: str  # agents.md
-    folder: Path
+    header: AgentHeader
+    prompt: str  # the file's body, without the header
 
     @property
     def name(self) -> str:
@@ -195,30 +193,13 @@ def split_header(text: str, path: Path) -> tuple[dict, str]:
     return header, body
 
 
-def load_agent(folder: Path) -> AgentSpec:
-    soul_path = folder / "soul.md"
-    workflow_path = folder / "agents.md"
-    if not soul_path.is_file():
-        raise ConfigError(f"{soul_path}: file not found")
-    if not workflow_path.is_file():
-        raise ConfigError(f"{workflow_path}: file not found")
-    header, body = split_header(soul_path.read_text(), soul_path)
+def load_agent(path: Path) -> AgentSpec:
+    header, body = split_header(path.read_text(), path)
     try:
-        parsed = SoulHeader.model_validate(header)
+        parsed = AgentHeader.model_validate(header)
     except ValidationError as e:
-        raise ConfigError(_format_validation(soul_path, e)) from e
-    return AgentSpec(header=parsed, soul=body, workflow=workflow_path.read_text(), folder=folder)
-
-
-def load_agents(root: Path) -> dict[str, AgentSpec]:
-    """Load every folder under agents/. Raises ConfigError on the first bad folder."""
-    agents_dir = root / "agents"
-    out: dict[str, AgentSpec] = {}
-    if not agents_dir.is_dir():
-        return out
-    for folder in sorted(p for p in agents_dir.iterdir() if p.is_dir()):
-        out[folder.name] = load_agent(folder)
-    return out
+        raise ConfigError(_format_validation(path, e)) from e
+    return AgentSpec(header=parsed, prompt=body)
 
 
 def load_skill(root: Path, name: str) -> str:

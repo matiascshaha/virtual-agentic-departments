@@ -1,6 +1,6 @@
 """The central generated agent registry (R28).
 
-Compiled once from the agent folders and project.yaml; every agent reads the same
+Compiled once from the agent files and project.yaml; every agent reads the same
 read-only copy. Agent data is never written anywhere else.
 """
 

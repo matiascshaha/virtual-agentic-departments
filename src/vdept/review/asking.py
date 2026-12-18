@@ -49,7 +49,7 @@ class Asker:
         answer = await self.harness.ask(
             Question(
                 prompt=prompt,
-                system_prompt=f"{self.agent.soul.strip()}\n\n{self.agent.workflow.strip()}",
+                system_prompt=self.agent.prompt.strip(),
                 cwd=self.folder,
                 answer_schema=shape.model_json_schema(),
                 model=self.agent.header.model,

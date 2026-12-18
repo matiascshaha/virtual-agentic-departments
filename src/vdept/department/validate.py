@@ -1,6 +1,6 @@
 """Validation before shipping (R26).
 
-Checks every agent folder, unique names, that every reference exists (routes,
+Checks every agent file, unique names, that every reference exists (routes,
 relationships, channel targets, repos, skills) and that the department has a manager role.
 Any error stops build, deploy and run.
 """
@@ -42,34 +42,30 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
         issues.append(Issue("project.yaml", f"project name {project.project!r} must be lowercase letters, digits and dashes"))
 
     agents_dir = root / "agents"
-    folders = sorted(p for p in agents_dir.iterdir() if p.is_dir()) if agents_dir.is_dir() else []
+    files = sorted(agents_dir.glob("*.md")) if agents_dir.is_dir() else []
     agents: dict[str, AgentSpec] = {}
-    seen_lower: dict[str, str] = {}
-    for folder in folders:
-        where = f"agents/{folder.name}"
-        if not NAME_RE.match(folder.name):
-            issues.append(Issue(where, "folder name must be lowercase letters, digits and dashes (it is the agent name)"))
-        if folder.name.lower() in seen_lower:
-            issues.append(Issue(where, f"name clashes with agents/{seen_lower[folder.name.lower()]}"))
-        seen_lower[folder.name.lower()] = folder.name
+    for file in files:
+        where = f"agents/{file.name}"
+        if not NAME_RE.match(file.stem):
+            issues.append(Issue(where, "file name must be lowercase letters, digits and dashes (it is the agent name)"))
         try:
-            spec = load_agent(folder)
+            spec = load_agent(file)
         except ConfigError as e:
             issues.append(Issue(where, str(e)))
             continue
-        if spec.header.name != folder.name:
-            issues.append(Issue(f"{where}/soul.md", f"name {spec.header.name!r} must match the folder name {folder.name!r}"))
-        agents[folder.name] = spec
+        if spec.header.name != file.stem:
+            issues.append(Issue(where, f"name {spec.header.name!r} must match the file name {file.stem!r}"))
+        agents[file.stem] = spec
 
     listed = set(project.agents)
     for name in project.agents:
-        if name not in agents and not (agents_dir / name).is_dir():
-            issues.append(Issue("project.yaml", f"agent {name!r} is listed but agents/{name}/ does not exist"))
+        if name not in agents and not (agents_dir / f"{name}.md").is_file():
+            issues.append(Issue("project.yaml", f"agent {name!r} is listed but agents/{name}.md does not exist"))
     if len(listed) != len(project.agents):
         issues.append(Issue("project.yaml", "agents list has duplicates"))
     for name in agents:
         if name not in listed:
-            issues.append(Issue(f"agents/{name}", "folder exists but the agent is not listed in project.yaml"))
+            issues.append(Issue(f"agents/{name}.md", "file exists but the agent is not listed in project.yaml"))
 
     active = {n: a for n, a in agents.items() if n in listed}
     managers = [n for n, a in active.items() if a.is_manager]
@@ -82,7 +78,7 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
     for name, agent in active.items():
         ignored = [setting for setting in ("skills", "plugins", "web", "effort", "repos") if getattr(agent.header, setting)]
         if agent.is_reviewer and ignored:
-            issues.append(Issue(f"agents/{name}/soul.md", f"the reviewer does not use {', '.join(ignored)}; remove it"))
+            issues.append(Issue(f"agents/{name}.md", f"the reviewer does not use {', '.join(ignored)}; remove it"))
     for repo in project.repos:
         if "github.com" in repo.url.lower() and github_name(repo.url) is None:
             issues.append(Issue("project.yaml", f"{repo.url!r} is not a GitHub repo address such as github.com/owner/name"))
@@ -116,12 +112,12 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
     for name, spec in active.items():
         for repo in spec.header.repos:
             if repo not in repo_names:
-                issues.append(Issue(f"agents/{name}/soul.md", f"repo {repo!r} is not in project.yaml repos"))
+                issues.append(Issue(f"agents/{name}.md", f"repo {repo!r} is not in project.yaml repos"))
         if spec.header.plugins and project.commons is None:
-            issues.append(Issue(f"agents/{name}/soul.md", "lists plugins, but project.yaml has no commons"))
+            issues.append(Issue(f"agents/{name}.md", "lists plugins, but project.yaml has no commons"))
         for skill in spec.header.skills:
             if not (root / "skills" / skill / "SKILL.md").is_file():
-                issues.append(Issue(f"agents/{name}/soul.md", f"skill {skill!r} not found at skills/{skill}/SKILL.md"))
+                issues.append(Issue(f"agents/{name}.md", f"skill {skill!r} not found at skills/{skill}/SKILL.md"))
 
     if issues:
         return None, issues

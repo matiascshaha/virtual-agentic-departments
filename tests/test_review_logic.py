@@ -236,8 +236,8 @@ def test_github_names():
 
 def test_validate_catches_settings_that_would_do_nothing(department):
     add_agent(department, "second")
-    soul = department / "agents" / "second" / "soul.md"
-    soul.write_text(soul.read_text().replace("name: second\n", "name: second\nkind: reviewer\nweb: true\n"))
+    agent_file = department / "agents" / "second.md"
+    agent_file.write_text(agent_file.read_text().replace("name: second\n", "name: second\nkind: reviewer\nweb: true\n"))
     project = yaml.safe_load((department / "project.yaml").read_text())
     project["repos"][0]["url"] = "https://github.com/acme"
     (department / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))

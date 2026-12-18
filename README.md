@@ -49,12 +49,11 @@ a NATS server somewhere else.
 ```
 my-dept/
   project.yaml            the team: repos, agents, routes, relationships, limits, channels
-  agents/<name>/soul.md   who the agent is (a YAML header, then the persona)
-  agents/<name>/agents.md how it works (its workflow)
+  agents/<name>.md        one agent: a YAML header, then its system prompt
   skills/<name>/SKILL.md  skills agents can include
 ```
 
-The header in `soul.md`:
+The header of an agent's file:
 
 ```yaml
 ---
@@ -93,7 +92,7 @@ uv run vd commons check -p my-commons          # for CI: the standard, exact pin
 
 The commons has one small plugin per job (`requirements-doc`, `code-review`, `testing`,
 `system-design`, `first-principles`), like Anthropic's official plugin marketplace. A
-department lists the ones every agent needs in `project.yaml`, and an agent's `soul.md` adds
+department lists the ones every agent needs in `project.yaml`, and an agent's file adds
 its own with `plugins: [first-principles]`:
 
 ```yaml
@@ -112,7 +111,7 @@ the agent gets the plugins' skills and MCP servers. `vd validate` checks that th
 every named plugin exist.
 
 Web access is not a plugin: the Agent SDK has WebFetch and WebSearch built in. An agent that
-needs them opts in with `web: true` in its `soul.md`; agents without it get no web tools.
+needs them opts in with `web: true` in its file; agents without it get no web tools.
 
 ## Images (build and push)
 
@@ -134,8 +133,8 @@ pulls the new code even when the department has not changed. Commit before you s
 keeps build and deploy at one commons commit; with separate `vd build` and `vd deploy`, a
 tag that moves in between names images that were never built, so pass the same `--version`
 to both. `--agent worker` builds or
-pushes only some agents. An agent that needs extra tools, such as a browser, adds a
-`Dockerfile` to its folder, built on top of its image:
+pushes only some agents. An agent that needs extra tools, such as a browser, gets an
+`agents/<name>.Dockerfile`, built on top of its image:
 
 ```dockerfile
 ARG BASE

@@ -24,9 +24,9 @@ In short:
 
 ## 1. A department is a folder of agents on a shared bus
 
-**Each agent is a folder, and the department is a folder of folders.** An agent's folder holds
-`soul.md`, a short header (name, purpose, what it accepts, kind, model, limits) followed by its
-persona, and `agents.md`, how it works. One `project.yaml` lists the repos, the agents, and
+**Each agent is one Markdown file, and the department is a folder of them.** The file,
+`agents/<name>.md`, starts with a short header (name, purpose, what it accepts, kind, model,
+limits), and the rest is the agent's system prompt. One `project.yaml` lists the repos, the agents, and
 optional routes, relationships, limits and channels. `vd validate` checks it all
 and compiles a read-only registry that every agent reads to learn who else is in the department
 (R25 to R28).

@@ -173,7 +173,7 @@ async def test_failing_worker_is_retried_then_reported_blocked(department):
         req = await send_request(rt.backend.bus, rt.names, "manager", "x")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert seen[-1].type == "task.blocked" and seen[-1].payload["summary"] == "the worker keeps failing"
-    assert len(attempts) == 4  # the first try and 3 retries (soul.md default)
+    assert len(attempts) == 4  # the first try and 3 retries (the header's default)
     assert any(e.type == "failed" and e.agent == "worker" for e in await events(rt))
 
 

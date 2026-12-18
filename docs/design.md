@@ -251,7 +251,8 @@ the default branch, which changes only through a manager's merge.
 and any free manager copy takes it as a new job one level down. By default a request goes at most 3
 levels deep, and each manager has at most 10 direct reports (R3). A sub-scope merges into its
 parent's branch, or, with `own_pull_request`, straight into the default branch, for a piece that
-can ship alone.
+can ship alone. Delegating under the name of a finished scope, or of another manager's scope, returns
+an error, and the manager picks a new name.
 
 ```mermaid
 flowchart TD

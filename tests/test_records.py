@@ -7,7 +7,7 @@ import asyncio
 import asyncpg
 import pytest
 
-from vdept.records.base import Agent, LockLost, Task, TooManyOpen
+from vdept.records.base import Agent, LockLost, Run, Task, TooManyOpen
 from vdept.records.memory import MemoryRecords
 from vdept.records.postgres import RecordsUnavailable, open_records
 
@@ -166,6 +166,115 @@ async def test_unfinished_lists_what_a_machine_could_take_over(records):
     await records.close(lock)
     await records.release(lock)
     assert await records.unfinished("manager") == []
+
+
+def a_run(agent_id: str | None = BOSS.id, **more) -> Run:
+    return Run("manager", "abc123", "a", agent_id, **more)
+
+
+async def test_a_run_keeps_how_it_went_and_what_it_cost(records):
+    lock, run = await records.take(BOSS.id, "a"), a_run(task_id="task-boss")
+    await records.start_run(run, lock)
+    [member] = (await records.overview()).members
+    [going] = member.runs
+    assert (going.result, going.cost_usd) == (None, None) and 0 <= going.seconds < 5 and going.started_at
+    await records.end_run(run.id, "failed", 0.25, "overloaded", lock)
+    second = a_run()
+    await records.start_run(second, lock)
+    await records.end_run(second.id, "done", None, lock=lock)
+    [member] = (await records.overview("req-1")).members
+    assert [(r.id, r.task_id, r.version, r.machine) for r in member.runs] == [
+        (run.id, "task-boss", "abc123", "a"),
+        (second.id, None, "abc123", "a"),
+    ]
+    assert [(r.result, r.error, r.cost_usd) for r in member.runs] == [("failed", "overloaded", 0.25), ("done", "", None)]
+    assert all(r.seconds is not None for r in member.runs)
+
+
+@pytest.mark.parametrize("stops_cleanly", [True, False])
+async def test_a_run_that_did_not_end_has_crashed_once_the_lock_changes_hands(records, stops_cleanly):
+    lock, ended, cut_off = await records.take(BOSS.id, "a"), a_run(), a_run()
+    await records.start_run(ended, lock)
+    await records.end_run(ended.id, "done", 0.5, lock=lock)
+    await records.start_run(cut_off, lock)
+    if stops_cleanly:
+        await records.release(lock)
+    else:
+        await asyncio.sleep(1.2)
+        new = await records.take(BOSS.id, "b")
+        with pytest.raises(LockLost):
+            await records.end_run(cut_off.id, "done", 9.0, lock=lock)
+        with pytest.raises(LockLost):
+            await records.start_run(a_run(), lock)
+        running = a_run()
+        await records.start_run(running, new)
+        await records.release(lock)  # the old machine's, so it must not touch the new machine's run
+    [member] = (await records.overview()).members
+    assert [(r.result, r.cost_usd) for r in member.runs[:2]] == [("done", 0.5), ("crashed", None)]
+    assert member.runs[1].seconds is None
+    assert [r.result for r in member.runs[2:]] == ([] if stops_cleanly else [None])
+
+
+async def test_the_overview_has_every_agent_of_a_request_and_the_reviews(records):
+    other = Agent(id="manager-2", request_id="req-2", role="manager", branch="req-2/main")
+    await records.create_request("Build more", other, Task(other.id, "Build more"))
+    lock = await records.take(BOSS.id, "a")
+    await records.start(lock, worker(), Task("worker-1", "one"))
+    first, second, elsewhere = (a_run(None, about=about) for about in ("acme/api#1", "acme/api#1", "acme/api#2"))
+    for run in (first, elsewhere, second):  # the first review of #1 was cut off
+        await records.start_run(run)
+    await records.end_run(second.id, "done", 0.1)
+    everything, one = await records.overview(), await records.overview("req-1")
+    assert [(r.id, r.text, r.status) for r in everything.requests] == [("req-2", "Build more", "working"), ("req-1", "Build it", "working")]
+    assert {m.agent.id for m in everything.members} == {"manager-1", "manager-2", "worker-1"}
+    assert {r.id: r.result for r in everything.reviews} == {first.id: "crashed", elsewhere.id: None, second.id: "done"}
+    assert [r.id for r in one.requests] == ["req-1"] and [m.agent.id for m in one.members] == ["manager-1", "worker-1"]
+    assert one.reviews == [] and (await records.overview("nothing")).requests == []
+
+
+async def test_the_state_says_who_is_stuck(records):
+    async def state(agent_id: str) -> str:
+        return next(m.state for m in (await records.overview()).members if m.agent.id == agent_id)
+
+    lock, task = await records.take(BOSS.id, "a"), Task("worker-1", "one")
+    await records.start(lock, worker(), task)
+    assert await state("worker-1") == "waiting"
+    at_work = await records.take("worker-1", "b")
+    await records.begin(at_work, task.id)
+    assert await state("worker-1") == "working"
+    await asyncio.sleep(1.2)
+    assert await state("worker-1") == "no machine"
+    await records.renew(at_work)
+    await finish(records, at_work, task)
+    assert await state("worker-1") == "done"
+    await records.renew(lock)
+    await records.start(lock, worker(), Task("worker-1", "two"))
+    assert await state("worker-1") == "waiting", "it has new work"
+    await records.set_failed_starts(lock, 2)
+    assert await state(BOSS.id) == "cannot start"
+
+
+async def test_the_overview_leaves_out_what_finished_long_ago(database):
+    records = await open_records(database, "vd_demo")
+    await records.create_request("old", BOSS, Task(BOSS.id, "x"))
+    await records.start_run(a_run(None, about="acme/api#1"))
+    await records.pool.execute("update requests set status = 'done', finished_at = now() - interval '8 days'")
+    await records.pool.execute("update runs set started_at = now() - interval '8 days'")
+    lately = await records.overview()
+    assert (lately.requests, lately.members, lately.reviews) == ([], [], [])
+    assert [r.text for r in (await records.overview("req-1")).requests] == ["old"]
+    await records.aclose()
+
+
+async def test_a_database_from_before_the_runs_gets_the_new_table(database):
+    records = await open_records(database, "vd_demo")
+    await records.create_request("x", BOSS, Task(BOSS.id, "x"))
+    await records.pool.execute("drop table runs")
+    await records.aclose()
+    records = await open_records(database, "vd_demo")
+    await records.start_run(a_run(), await records.take(BOSS.id, "a"))
+    assert len((await records.overview()).members[0].runs) == 1
+    await records.aclose()
 
 
 async def test_machines_that_connect_at_once_create_the_tables_once_and_projects_stay_apart(database):

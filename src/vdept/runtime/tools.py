@@ -2,7 +2,7 @@
 
 Every agent: list_agents, describe_agent, send_message, message_human.
 Workers: finish_task.
-Managers: assign_task, delegate_scope, update_plan, check_criteria, merge, finish, and with a reviewer
+Managers: check_agents, assign_task, delegate_scope, update_plan, check_criteria, merge, finish, and with a reviewer
 in the department (R40) open_pull_request and close_finding.
 """
 
@@ -22,6 +22,7 @@ from .mail import next_message
 from .plan import plan_file
 from .pull_request_tools import close_finding, merge_reviewed, open_pull_request
 from .shared import Outcome, Turn, log
+from .team import describe
 
 
 async def _start(turn: Turn, agent: Agent, task: Task, limit: int | None = None) -> None:
@@ -207,6 +208,20 @@ async def _levels_above(turn: Turn) -> int:
     while manager_id:
         levels, manager_id = levels + 1, (await turn.rt.records.get_agent(manager_id)).manager_id
     return levels
+
+
+def _check_agents(turn: Turn) -> ToolSpec:
+    async def handler(args: dict) -> str:
+        team = await turn.rt.records.team(turn.me.id)
+        return "\n".join(describe(member, with_result=True) for member in team) or "You have not started any agents."
+
+    return ToolSpec(
+        "check_agents",
+        "See how the agents you started are doing right now: who is working and for how long, who is waiting or has no machine, "
+        "what each one last reported and what it has cost. You do not need it to wait: every report comes as a message of its own.",
+        schema({}),
+        handler,
+    )
 
 
 def _assign_task(turn: Turn) -> ToolSpec:
@@ -407,6 +422,7 @@ def manager_tools(turn: Turn) -> list[ToolSpec]:
         _describe_agent(turn),
         _send_message(turn),
         _message_human(turn),
+        _check_agents(turn),
         _assign_task(turn),
         _delegate_scope(turn),
         _update_plan(turn),

@@ -453,14 +453,22 @@ def reply(
 
 
 @app.command()
-def status(path: Path = PathArg, nats_url: str = NatsOpt, database: str = DatabaseOpt) -> None:
-    """Show what is running: started, done, blocked, failed and cost (R36)."""
-    from .channels.status import render, snapshot
+def status(
+    request: str = typer.Argument(None, help="Show every run of this request, however old. Default: what is open or finished lately."),
+    path: Path = PathArg,
+    nats_url: str = NatsOpt,
+    database: str = DatabaseOpt,
+) -> None:
+    """Show who is working on what, how it went and what it cost (R36)."""
+    from .channels.status import render, render_request
 
     async def main() -> None:
-        _, names, backend = await _bus(path.resolve(), nats_url, database)
-        typer.echo(render(await snapshot(backend.bus, names)))
+        _, _, backend = await _bus(path.resolve(), nats_url, database)
+        overview = await backend.records.overview(request)
         await backend.close()
+        if request and not overview.requests:
+            _fail(f"There is no request {request!r}. `vd status` lists the recent ones.")
+        typer.echo(render_request(overview) if request else render(overview))
 
     asyncio.run(main())
 

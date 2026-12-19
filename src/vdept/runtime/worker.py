@@ -24,7 +24,7 @@ from ..messages.naming import session_id, token
 from ..records.base import Agent, Lock, LockLost, Task
 from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
-from .shared import Outcome, Runtime, Turn, log, system_prompt
+from .shared import Outcome, Runtime, Turn, log, run_agent, system_prompt
 from .tools import worker_tools
 
 FINAL_ERRORS = ("budget",)  # errors a retry would only repeat
@@ -148,7 +148,7 @@ class WorkerRunner:
             skills=rt.skills_of(self.role),
             new_mail=lambda: new_mail(turn),
         )
-        result = await rt.harness.run(request)
+        result = await run_agent(turn, request, task.id)
         push_note = ""
         if not result.is_error:
             push_note = await self.push_leftovers(repos, work)
@@ -193,7 +193,7 @@ class WorkerRunner:
         summary = outcome.summary + (f"\n\nNote: {push_note}" if push_note else "")
         await self.deliver(work, outcome.status, summary)
         await delivery.ack()
-        await self.rt.agent_event(outcome.status, work.me, work.task.id, outcome.summary, result.cost_usd)
+        await self.rt.agent_event(outcome.status, work.me, work.task.id, outcome.summary, result.cost_usd or 0.0)
 
     async def deliver(self, work: Work, status: str, summary: str, details: dict | None = None) -> None:
         """Save the result, then send it where its route says; by default back to the agent that assigned the task."""
@@ -231,4 +231,4 @@ class WorkerRunner:
         }
         await self.deliver(work, "blocked", f"Task failed: {error}", {"failure": failure})
         await delivery.ack()
-        await self.rt.agent_event("failed", work.me, work.task.id, error, result.cost_usd)
+        await self.rt.agent_event("failed", work.me, work.task.id, error, result.cost_usd or 0.0)

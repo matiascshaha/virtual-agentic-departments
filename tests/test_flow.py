@@ -171,6 +171,12 @@ async def test_request_planned_built_reviewed_merged(department, remotes):
     assert [(m.agent.role, m.agent.name, m.is_open) for m in team] == [("worker", "hello", False), ("worker", "review", False)]
     assert [(m.task.status, m.task.result) for m in team] == [("done", "added hello.txt"), ("done", "approved")]
 
+    members = (await rt.records.overview(req)).members
+    assert [(m.agent.role, m.state, len(m.runs)) for m in members] == [("manager", "done", 3), ("worker", "done", 1), ("worker", "done", 1)]
+    runs = [run for m in members for run in m.runs]
+    assert all((run.result, run.cost_usd, run.version) == ("done", 0.01, rt.agents[run.role].version) for run in runs)
+    assert [run.task_id for run in members[0].runs] == [members[0].task.id, None, None], "only the first run is about its own task"
+
     evs = await events(rt)
     done = [(e.agent, e.type) for e in evs if e.type in ("done", "failed", "blocked")]
     assert done == [("worker", "done"), ("worker", "done"), ("manager", "done")]

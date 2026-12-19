@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 
 import pytest
+from claude_agent_sdk import ResultMessage
 from conftest import make_runtime, read_remote_file
 
+from vdept.backends.memory import memory_backend
+from vdept.backends.sessions import BlobSessionStore
 from vdept.channels.terminal import is_final, outbox, send_request
-from vdept.harness.base import ToolError, ToolSpec, schema
+from vdept.department.config import load_agent
+from vdept.harness import claude
+from vdept.harness.base import HarnessRequest, ToolError, ToolSpec, schema
 from vdept.harness.claude import ClaudeHarness, _sdk_tool
 from vdept.messages.naming import session_id
 from vdept.runtime.department import start
@@ -24,6 +30,59 @@ async def test_tool_errors_reach_the_model_as_error_results():
     wrapped = _sdk_tool(ToolSpec("count", "Count.", schema({"n": {"type": "integer"}}), handler))
     assert await wrapped.handler({"n": 2}) == {"content": [{"type": "text", "text": "got 2"}]}
     assert await wrapped.handler({"n": -1}) == {"content": [{"type": "text", "text": "n must be positive"}], "is_error": True}
+
+
+def a_request(department, resume: bool) -> HarnessRequest:
+    agent = load_agent(department / "agents" / "worker.md")
+    return HarnessRequest(agent, "Be brief.", "Say hi", department, session_id("worker-1"), resume, [], max_budget_usd=5.0, timeout_s=60.0)
+
+
+async def answer_like_claude(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """The same short answer, at the same price, to each call of the Messages API."""
+    head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
+    if length := next((int(line.split(":")[1]) for line in head.splitlines() if line.startswith("content-length:")), 0):
+        await reader.readexactly(length)
+    usage = {"input_tokens": 20000, "output_tokens": 500}
+    message = {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [], "usage": usage}
+    events = [
+        {"type": "message_start", "message": message | {"stop_reason": None, "stop_sequence": None}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi."}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 500}},
+        {"type": "message_stop"},
+    ]
+    body = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
+    writer.write(f"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{body}".encode())
+    await writer.drain()
+    writer.close()
+
+
+async def test_a_resumed_run_costs_only_its_own_part_of_the_session(department, tmp_path, monkeypatch):
+    """With the real Claude Code, because the session's total is in a format of its own."""
+    for name in [name for name in os.environ if name.startswith(("CLAUDE", "ANTHROPIC"))]:
+        monkeypatch.delenv(name)
+    server = await asyncio.start_server(answer_like_claude, "127.0.0.1", 0)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake")
+    harness = ClaudeHarness(BlobSessionStore(memory_backend().blobs))
+    costs = []
+    for machine in ("a", "b", "c"):  # each has only what the session store has
+        monkeypatch.setenv("HOME", str(tmp_path / machine))
+        result = await harness.run(a_request(department, resume=bool(costs)))
+        assert (result.text, result.error) == ("Hi.", None)
+        costs.append(result.cost_usd)
+    server.close()
+    assert costs[0] > 0 and costs == pytest.approx([costs[0]] * 3)
+
+
+async def test_a_cost_that_claude_code_does_not_tell_is_unknown(department, monkeypatch):
+    async def no_cost(prompt, options):
+        yield ResultMessage("success", 1, 1, False, 1, "s", result="Hi.")
+
+    monkeypatch.setattr(claude, "query", no_cost)
+    result = await ClaudeHarness(BlobSessionStore(memory_backend().blobs)).run(a_request(department, resume=False))
+    assert (result.text, result.cost_usd) == ("Hi.", None)
 
 
 @pytest.mark.skipif(os.environ.get("VD_LIVE") != "1", reason="live model test: set VD_LIVE=1 (spends real money)")

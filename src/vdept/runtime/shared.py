@@ -19,9 +19,9 @@ from ..git import Git
 from ..harness.base import Harness, HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, Event, EventType
 from ..messages.naming import Names
-from ..records.base import RENEW_SECONDS, Agent, Lock, LockLost, Records, Run, RunResult, Task
+from ..records.base import RENEW_SECONDS, Agent, Lock, LockLost, Message, Records, Run, RunResult, Task
 from ..review.reviewed_repos import reviewed_repos
-from .sending import send_task, send_to_agent
+from .sending import send_message, send_task, send_to_agent
 
 REVIEW_RULE = (
     "Changes reach the main branch of a GitHub repo only through a pull request: open_pull_request, then the reviewer's result, "
@@ -86,6 +86,9 @@ class Runtime:
 
     async def send_task(self, task: Task) -> None:
         await send_task(self.backend, self.names, task)
+
+    async def send_message(self, message: Message) -> None:
+        await send_message(self.backend, self.names, self.registry.managers(), message)
 
     async def send_to_agent(self, agent_id: str, env: Envelope) -> None:
         await send_to_agent(self.backend, self.names, self.registry.managers(), agent_id, env)
@@ -153,7 +156,7 @@ class Turn:
     context: Git | None
     outcome: Outcome | None = None
     closed: bool = False
-    mail: dict[str, Delivery] = field(default_factory=dict)  # what a worker has read during this run, by message id
+    mail: dict[str, Delivery] = field(default_factory=dict)  # what a worker has read during this run, by message id, or else the envelope's
     reading_mail: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 

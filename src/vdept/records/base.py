@@ -1,4 +1,4 @@
-"""The central record of requests, agents, tasks and runs, and the lock on each agent (R48).
+"""The central record of requests, agents, tasks, runs and messages, and the lock on each agent (R48).
 
 Postgres keeps it; the in-memory version is for tests. A machine that works as an agent holds
 the agent's lock. Every change to that agent's records checks the lock in the same step, so a
@@ -16,6 +16,7 @@ from ..messages.envelope import new_id
 LOCK_SECONDS = 30.0
 RENEW_SECONDS = 10.0
 RESEND_AFTER_SECONDS = 5.0  # a task without sent_at is younger than this while its sender is still at it
+PERSON = "person"  # who sends or gets a message, when it is not an agent
 RECENT_DAYS = 7  # how long the overview shows what is finished
 
 Status = Literal["waiting", "working", "blocked", "done"]
@@ -73,6 +74,20 @@ class Run:
 
 
 @dataclass
+class Message:
+    """What one agent says to another, or an agent and the person to each other."""
+
+    request_id: str
+    sender: str  # an agent's id, or PERSON
+    recipient: str  # the same
+    text: str
+    expects_reply: bool = False
+    id: str = field(default_factory=lambda: new_id("msg"))
+    is_sent: bool = False
+    is_read: bool = False  # never set for the person: VD cannot know
+
+
+@dataclass
 class Member:
     agent: Agent
     task: Task  # its latest
@@ -115,13 +130,22 @@ class LockLost(Exception):
         super().__init__(f"this machine no longer holds the lock on {lock.agent_id}")
 
 
+class NobodyReads(Exception):
+    """The agent has no work left, so it would never see the message."""
+
+
 class TooManyOpen(Exception):
     """The manager already has as many agents at work as it may have."""
 
 
 class Records(Protocol):
-    async def create_request(self, text: str, manager: Agent, task: Task) -> None:
+    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> None:
         """Save a request together with its first manager and that manager's task."""
+
+    async def latest_request(self, conversation: str) -> str | None:
+        """The id of the newest request that was sent in this conversation (R47)."""
+
+    async def first_manager(self, request_id: str) -> Agent | None: ...
 
     async def get_agent(self, agent_id: str) -> Agent | None: ...
 
@@ -145,6 +169,17 @@ class Records(Protocol):
 
     async def mark_sent(self, task_id: str) -> None: ...
 
+    async def unsent_messages(self, older_than: float = RESEND_AFTER_SECONDS) -> list[Message]: ...
+
+    async def mark_message_sent(self, message_id: str) -> None: ...
+
+    # Messages.
+    async def get_message(self, message_id: str) -> Message | None: ...
+
+    async def follow_up(self, message: Message) -> bool:
+        """Save what the person writes to an agent. A request that was finished is open again: then the answer is True.
+        Raises NobodyReads for any other agent that has finished its work."""
+
     # The lock: it runs out unless it is renewed. A run that has not ended when the lock changes hands has crashed.
     async def take(self, agent_id: str, machine: str) -> Lock | None: ...
 
@@ -155,6 +190,10 @@ class Records(Protocol):
     # Changes. Each raises LockLost, and changes nothing, when the lock has been taken over.
     async def start(self, lock: Lock, agent: Agent, task: Task, limit: int | None = None) -> None:
         """Give a task to an agent, new or known. Raises TooManyOpen when ``limit`` others have not reported back."""
+
+    async def add_message(self, lock: Lock, message: Message) -> None: ...
+
+    async def mark_read(self, lock: Lock, message_ids: list[str]) -> None: ...
 
     async def begin(self, lock: Lock, task_id: str) -> None:
         """Mark the agent, its task and, for a first manager, the request as being worked on."""
@@ -170,11 +209,13 @@ class Records(Protocol):
         agent_status: Status,
         details: dict[str, Any] | None = None,
         following: tuple[Agent, Task] | None = None,
+        read: str | None = None,
     ) -> None:
-        """Save how a task went, and in the same step the agent and task that the result goes on to."""
+        """Save how a task went. In the same step: the agent and task that the result goes on to, and the message that led to it as read."""
 
-    async def close(self, lock: Lock) -> None:
-        """Mark a manager as done and, for a first manager, the request."""
+    async def close(self, lock: Lock) -> bool:
+        """Mark a manager as done and, for a first manager, the request. If the person wrote something that it has not
+        read, its task is open again instead, and the answer is False."""
 
     async def set_failed_starts(self, lock: Lock, count: int) -> None: ...
 

@@ -6,6 +6,7 @@ Only the database's clock counts: the clocks of the machines can differ.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 from collections.abc import AsyncIterator
 from importlib import resources
@@ -15,12 +16,15 @@ import asyncpg
 
 from .base import (
     LOCK_SECONDS,
+    PERSON,
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
     Lock,
     LockLost,
     Member,
+    Message,
+    NobodyReads,
     Overview,
     Request,
     Run,
@@ -36,6 +40,7 @@ CONNECT_SECONDS = 5
 AGENT = """id, request_id, role, branch, base_branch, manager_id, name, status, failed_starts,
     case when locked_until > now() then machine end as machine"""
 TASK = "id, agent_id, instructions, details, status, result, sent_at is not null as is_sent, finished_at is not null as is_finished"
+MESSAGE = "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read"
 RUN = """id, agent_id, task_id, role, version, about, machine, started_at, result, error, cost_usd::float8 as cost_usd,
     case when result is null or ended_at is not null then extract(epoch from coalesce(ended_at, now()) - started_at)::float8 end as seconds"""
 
@@ -56,10 +61,17 @@ class PostgresRecords:
     def __init__(self, pool: asyncpg.Pool, lock_seconds: float = LOCK_SECONDS):
         self.pool, self.lock_seconds = pool, lock_seconds
 
-    async def create_request(self, text: str, manager: Agent, task: Task) -> None:
-        async with self.pool.acquire() as db, db.transaction():
-            await db.execute("insert into requests (id, text) values ($1, $2)", manager.request_id, text)
+    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> None:
+        async with self._changing() as db:
+            await db.execute("insert into requests (id, text, conversation) values ($1, $2, $3)", manager.request_id, text, conversation)
             await _add(db, manager, task)
+
+    async def latest_request(self, conversation: str) -> str | None:
+        return await self.pool.fetchval("select id from requests where conversation = $1 order by created_at desc limit 1", conversation)
+
+    async def first_manager(self, request_id: str) -> Agent | None:
+        row = await self.pool.fetchrow(f"select {AGENT} from agents where request_id = $1 and manager_id is null", request_id)
+        return row and _agent(row)
 
     async def get_agent(self, agent_id: str) -> Agent | None:
         row = await self.pool.fetchrow(f"select {AGENT} from agents where id = $1", agent_id)
@@ -121,6 +133,35 @@ class PostgresRecords:
     async def mark_sent(self, task_id: str) -> None:
         await self.pool.execute("update tasks set sent_at = now() where id = $1", task_id)
 
+    async def unsent_messages(self, older_than: float = RESEND_AFTER_SECONDS) -> list[Message]:
+        rows = await self.pool.fetch(
+            f"select {MESSAGE} from messages where sent_at is null and created_at <= now() - make_interval(secs => $1) order by created_at",
+            older_than,
+        )
+        return [Message(**dict(row)) for row in rows]
+
+    async def mark_message_sent(self, message_id: str) -> None:
+        await self.pool.execute("update messages set sent_at = now() where id = $1", message_id)
+
+    async def get_message(self, message_id: str) -> Message | None:
+        row = await self.pool.fetchrow(f"select {MESSAGE} from messages where id = $1", message_id)
+        return row and Message(**dict(row))
+
+    async def follow_up(self, message: Message) -> bool:
+        async with self._changing() as db:
+            agent = await db.fetchrow("select request_id, manager_id, status from agents where id = $1 for update", message.recipient)
+            is_first = agent["manager_id"] is None
+            if not is_first and not await db.fetchval(
+                "select exists (select from tasks where agent_id = $1 and finished_at is null)", message.recipient
+            ):
+                raise NobodyReads(message.recipient)
+            await _add_message(db, message)
+            if not is_first or agent["status"] != "done":  # one that is finishing right now finds the message in close()
+                return False
+            await _reopen(db, message.recipient)
+            await db.execute("update requests set status = 'working', finished_at = null where id = $1", agent["request_id"])
+            return True
+
     async def take(self, agent_id: str, machine: str) -> Lock | None:
         async with self.pool.acquire() as db, db.transaction():
             number = await db.fetchval(
@@ -180,6 +221,14 @@ class PostgresRecords:
                     raise TooManyOpen
             await _add(db, agent, task)
 
+    async def add_message(self, lock: Lock, message: Message) -> None:
+        async with self._holding(lock) as db:
+            await _add_message(db, message)
+
+    async def mark_read(self, lock: Lock, message_ids: list[str]) -> None:
+        async with self._holding(lock) as db:
+            await _mark_read(db, message_ids)
+
     async def begin(self, lock: Lock, task_id: str) -> None:
         async with self._holding(lock) as db:
             await db.execute("update tasks set status = 'working' where id = $1", task_id)
@@ -196,6 +245,7 @@ class PostgresRecords:
         agent_status: Status,
         details: dict[str, Any] | None = None,
         following: tuple[Agent, Task] | None = None,
+        read: str | None = None,
     ) -> None:
         async with self._holding(lock) as db:
             await db.execute(
@@ -210,10 +260,18 @@ class PostgresRecords:
             await _set_status(db, lock, agent_status)
             if following:
                 await _add(db, *following)
+            if read:
+                await _mark_read(db, [read])
 
-    async def close(self, lock: Lock) -> None:
+    async def close(self, lock: Lock) -> bool:
         async with self._holding(lock) as db:
+            if await db.fetchval(
+                "select exists (select from messages where recipient = $1 and sender = $2 and read_at is null)", lock.agent_id, PERSON
+            ):
+                await _reopen(db, lock.agent_id)
+                return False
             await _set_status(db, lock, "done")
+            return True
 
     async def set_failed_starts(self, lock: Lock, count: int) -> None:
         async with self._holding(lock) as db:
@@ -278,6 +336,31 @@ async def _add(db: asyncpg.Connection, agent: Agent, task: Task) -> None:
     )
 
 
+async def _add_message(db: asyncpg.Connection, message: Message) -> None:
+    await db.execute(
+        "insert into messages (id, request_id, sender, recipient, text, expects_reply) values ($1, $2, $3, $4, $5, $6)",
+        message.id,
+        message.request_id,
+        message.sender,
+        message.recipient,
+        message.text,
+        message.expects_reply,
+    )
+
+
+async def _mark_read(db: asyncpg.Connection, message_ids: list[str]) -> None:
+    await db.execute("update messages set read_at = now() where id = any($1::text[]) and read_at is null", message_ids)
+
+
+async def _reopen(db: asyncpg.Connection, agent_id: str) -> None:
+    await db.execute("update agents set status = 'waiting' where id = $1", agent_id)
+    await db.execute(
+        """update tasks set status = 'working', finished_at = null
+           where id = (select id from tasks where agent_id = $1 order by created_at desc limit 1)""",
+        agent_id,
+    )
+
+
 async def _members(db: asyncpg.Connection, which: str, value: Any) -> list[Member]:
     agents = await db.fetch(f"select {AGENT} from agents where {which} order by created_at, id", value)
     ids = [row["id"] for row in agents]
@@ -310,7 +393,11 @@ async def _set_status(db: asyncpg.Connection, lock: Lock, status: Status) -> Non
 
 
 async def open_records(url: str, schema: str, lock_seconds: float = LOCK_SECONDS) -> PostgresRecords:
-    """Connect, and create the project's tables where they are missing. Each project has a schema of its own."""
+    """Connect, and bring the project's tables up to date. Each project has a schema of its own.
+
+    The schema's comment says which schema.sql it has. Without a change the tables are left alone, because changing
+    one waits for everybody who uses it, and makes them wait.
+    """
     try:
         pool = await asyncpg.create_pool(
             url, min_size=1, max_size=MOST_CONNECTIONS, timeout=CONNECT_SECONDS, server_settings={"search_path": f'"{schema}"'}
@@ -321,11 +408,14 @@ async def open_records(url: str, schema: str, lock_seconds: float = LOCK_SECONDS
             f"({type(e).__name__}: {str(e) or 'no answer'})"
         ) from e
     tables = (resources.files("vdept") / "records" / "schema.sql").read_text()
+    version = hashlib.sha256(tables.encode()).hexdigest()[:12]
     try:
         async with pool.acquire() as db, db.transaction():
             await db.execute("select pg_advisory_xact_lock(hashtext($1))", f"vd tables of {schema}")  # one machine at a time
             await db.execute(f'create schema if not exists "{schema}"')
-            await db.execute(tables)
+            if await db.fetchval("select obj_description(to_regnamespace($1), 'pg_namespace')", f'"{schema}"') != version:
+                await db.execute(tables)
+                await db.execute(f"comment on schema \"{schema}\" is '{version}'")
     except (OSError, TimeoutError, asyncpg.PostgresError) as e:
         await pool.close()
         raise RecordsUnavailable(f"Cannot create VD's tables in Postgres. ({type(e).__name__}: {e})") from e

@@ -14,9 +14,9 @@ from dataclasses import replace
 from ..department.routing import HUMAN, can_message
 from ..git import run
 from ..harness.base import ToolError, ToolSpec, schema
-from ..messages.envelope import Envelope, new_id
+from ..messages.envelope import new_id
 from ..messages.naming import token
-from ..records.base import Agent, LockLost, Task, TooManyOpen
+from ..records.base import PERSON, Agent, LockLost, Message, Task, TooManyOpen
 from .criteria import check_criteria
 from .mail import next_message
 from .plan import plan_file
@@ -39,6 +39,19 @@ async def _start(turn: Turn, agent: Agent, task: Task, limit: int | None = None)
         await turn.rt.send_task(task)
     except Exception:
         log.exception("could not send %s; trying again later", task.id)
+
+
+async def _send(turn: Turn, to: str, text: str, expects_reply: bool = False) -> None:
+    """Save the message, then send it. If sending fails, the message goes out later."""
+    message = Message(turn.me.request_id, turn.me.id, to, text, expects_reply)
+    try:
+        await turn.rt.records.add_message(turn.lock, message)
+    except LockLost as e:
+        raise ToolError("another copy has taken over your work, so nothing was sent. End your turn now.") from e
+    try:
+        await turn.rt.send_message(message)
+    except Exception:
+        log.exception("could not send %s; trying again later", message.id)
 
 
 # --- every agent -------------------------------------------------------------------------
@@ -107,17 +120,7 @@ def _send_message(turn: Turn) -> ToolSpec:
         else:
             if rt.registry.is_manager(role) and target.status == "done":
                 raise ToolError(f"{to} is already finished and reads no more messages")
-            payload = {"input": text, "kind": "message"}
-            env = Envelope(
-                type="task.assigned",
-                request_id=me.request_id,
-                task_id=new_id("msg"),
-                from_=turn.agent.name,
-                to=role,
-                reply_to=me.id,
-                payload=payload,
-            )
-            await rt.send_to_agent(target.id, env)
+            await _send(turn, target.id, text)
             if not rt.registry.is_manager(role) and target.machine is None:
                 sent += " It is not working now: the message waits for its next task."
         return await _wait_for_reply(turn, wait) if wait > 0 else sent
@@ -142,15 +145,7 @@ async def _ask_human(turn: Turn, text: str, expects_reply: bool, wait: float = 0
     rt = turn.rt
     if not can_message(rt.registry, turn.agent.name, HUMAN):
         raise ToolError("you may not message people (relationships in project.yaml)")
-    env = Envelope(
-        type="human.question",
-        request_id=turn.me.request_id,
-        from_=turn.agent.name,
-        to=HUMAN,
-        reply_to=turn.me.id,
-        payload={"text": text, "expects_reply": expects_reply},
-    )
-    await rt.send(rt.names.humans_outbox, env)
+    await _send(turn, PERSON, text, expects_reply)
     if wait > 0:
         return await _wait_for_reply(turn, wait)
     if not expects_reply:

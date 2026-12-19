@@ -4,9 +4,12 @@ create table if not exists requests (
     id text primary key,
     text text not null,
     status text not null default 'working' check (status in ('working', 'blocked', 'done')),
+    conversation text,
     created_at timestamptz not null default now(),
     finished_at timestamptz
 );
+alter table requests add column if not exists conversation text;  -- for a database from before this column
+create index if not exists requests_conversation on requests (conversation, created_at);
 
 create table if not exists agents (
     id text primary key,
@@ -58,3 +61,18 @@ create table if not exists runs (
 create index if not exists runs_agent_id on runs (agent_id, started_at);
 create index if not exists runs_task_id on runs (task_id);
 create index if not exists runs_reviews on runs (started_at) where agent_id is null;
+
+create table if not exists messages (
+    id text primary key,
+    request_id text not null references requests,
+    sender text not null,
+    recipient text not null,
+    text text not null,
+    expects_reply boolean not null default false,
+    created_at timestamptz not null default now(),
+    sent_at timestamptz,
+    read_at timestamptz
+);
+create index if not exists messages_request_id on messages (request_id, created_at);
+create index if not exists messages_unread on messages (recipient) where read_at is null;
+create index if not exists messages_unsent on messages (created_at) where sent_at is null;

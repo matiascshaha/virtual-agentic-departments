@@ -10,12 +10,15 @@ from typing import Any
 
 from .base import (
     LOCK_SECONDS,
+    PERSON,
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
     Lock,
     LockLost,
     Member,
+    Message,
+    NobodyReads,
     Overview,
     Request,
     Run,
@@ -31,10 +34,12 @@ class MemoryRecords:
         self.lock_seconds = lock_seconds
         self._requests: dict[str, Request] = {}
         self._finished: dict[str, datetime] = {}  # request id to time
+        self._conversations: dict[str, str] = {}  # conversation to its newest request id
         self._runs: dict[str, Run] = {}
+        self._messages: dict[str, Message] = {}
         self._agents: dict[str, Agent] = {}
         self._tasks: dict[str, Task] = {}
-        self._created: dict[str, float] = {}  # task id to time
+        self._created: dict[str, float] = {}  # task or message id to time
         self._locks: dict[str, tuple[int, float]] = {}  # agent id to lock number and when it runs out
 
     def _is_locked(self, agent_id: str) -> bool:
@@ -61,9 +66,18 @@ class MemoryRecords:
         self._tasks[task.id] = deepcopy(task)
         self._created[task.id] = time.monotonic()
 
-    async def create_request(self, text: str, manager: Agent, task: Task) -> None:
+    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> None:
         self._requests[manager.request_id] = Request(manager.request_id, text, "working")
+        if conversation:
+            self._conversations[conversation] = manager.request_id
         self._add(manager, task)
+
+    async def latest_request(self, conversation: str) -> str | None:
+        return self._conversations.get(conversation)
+
+    async def first_manager(self, request_id: str) -> Agent | None:
+        first = [agent.id for agent in self._agents.values() if agent.request_id == request_id and agent.manager_id is None]
+        return await self.get_agent(first[0]) if first else None
 
     async def get_agent(self, agent_id: str) -> Agent | None:
         agent = self._agents.get(agent_id)
@@ -113,6 +127,38 @@ class MemoryRecords:
     async def mark_sent(self, task_id: str) -> None:
         self._tasks[task_id].is_sent = True
 
+    async def unsent_messages(self, older_than: float = RESEND_AFTER_SECONDS) -> list[Message]:
+        before = time.monotonic() - older_than
+        return [replace(m) for m in self._messages.values() if not m.is_sent and self._created[m.id] <= before]
+
+    async def mark_message_sent(self, message_id: str) -> None:
+        self._messages[message_id].is_sent = True
+
+    async def get_message(self, message_id: str) -> Message | None:
+        message = self._messages.get(message_id)
+        return message and replace(message)
+
+    def _save_message(self, message: Message) -> None:
+        self._messages[message.id] = replace(message)
+        self._created[message.id] = time.monotonic()
+
+    def _reopen(self, agent_id: str) -> None:
+        self._agents[agent_id].status = "waiting"
+        task = self._tasks_of(agent_id)[-1]
+        task.status, task.is_finished = "working", False
+
+    async def follow_up(self, message: Message) -> bool:
+        agent = self._agents[message.recipient]
+        is_first = agent.manager_id is None
+        if not is_first and all(task.is_finished for task in self._tasks_of(agent.id)):
+            raise NobodyReads(agent.id)
+        self._save_message(message)
+        if not is_first or agent.status != "done":
+            return False
+        self._reopen(agent.id)
+        self._set_request(agent, "working")
+        return True
+
     async def take(self, agent_id: str, machine: str) -> Lock | None:
         if agent_id not in self._agents or self._is_locked(agent_id):
             return None
@@ -148,6 +194,16 @@ class MemoryRecords:
                 raise TooManyOpen
         self._add(agent, task)
 
+    async def add_message(self, lock: Lock, message: Message) -> None:
+        self._check(lock)
+        self._save_message(message)
+
+    async def mark_read(self, lock: Lock, message_ids: list[str]) -> None:
+        self._check(lock)
+        for message_id in message_ids:
+            if message_id in self._messages:
+                self._messages[message_id].is_read = True
+
     async def begin(self, lock: Lock, task_id: str) -> None:
         agent = self._check(lock)
         agent.status = self._tasks[task_id].status = "working"
@@ -164,6 +220,7 @@ class MemoryRecords:
         agent_status: Status,
         details: dict[str, Any] | None = None,
         following: tuple[Agent, Task] | None = None,
+        read: str | None = None,
     ) -> None:
         agent, task = self._check(lock), self._tasks[task_id]
         task.status, task.result, task.is_finished = status, result, finished
@@ -172,11 +229,17 @@ class MemoryRecords:
         self._set_request(agent, agent_status)
         if following:
             self._add(*following)
+        if read:
+            await self.mark_read(lock, [read])
 
-    async def close(self, lock: Lock) -> None:
+    async def close(self, lock: Lock) -> bool:
         agent = self._check(lock)
+        if any(m.recipient == agent.id and m.sender == PERSON and not m.is_read for m in self._messages.values()):
+            self._reopen(agent.id)
+            return False
         agent.status = "done"
         self._set_request(agent, "done")
+        return True
 
     async def set_failed_starts(self, lock: Lock, count: int) -> None:
         self._check(lock).failed_starts = count

@@ -169,6 +169,19 @@ async def sync_team_branch(git: Git, branch: str, base: str, message: str) -> st
     return None
 
 
+async def bring_up_to_date(git: Git, branch: str, base: str) -> str | None:
+    """Merge the latest base into a team branch that goes on after it was merged. Returns a note when that failed."""
+    await git("fetch", "-q", "origin", check=False)
+    if not (await git.remote_branch_exists(branch) and await git.remote_branch_exists(base)):
+        return None  # a new branch starts from the latest base anyway
+    merged = await git("merge", "-q", "--no-edit", f"origin/{base}", check=False)
+    if not merged.ok:
+        await git("merge", "--abort", check=False)
+        return f"could not merge the latest {base} into {branch}: {merged.tail}"
+    pushed = await git.push(branch)
+    return None if pushed.ok else f"could not push to {branch}: {pushed.output.strip()[-500:]}"
+
+
 async def install_commit_checks(git: Git) -> None:
     if not (git.path / ".pre-commit-config.yaml").exists():
         return

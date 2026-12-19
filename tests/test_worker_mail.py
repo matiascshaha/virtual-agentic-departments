@@ -8,7 +8,7 @@ import pytest
 from conftest import make_backend, make_runtime
 from test_flow import TIMEOUT, collect_until_final, running
 
-from vdept.channels.terminal import send_answer, send_request
+from vdept.channels.terminal import send_reply, send_request
 from vdept.harness.base import HarnessRequest
 from vdept.harness.claude import MAIL_EVENTS, _mail_hooks
 
@@ -34,6 +34,10 @@ def manager_of(task: str, **assign):
     return manager
 
 
+def address_of(request) -> str:
+    return request.prompt.split("Your agent id: ")[1].split(". ")[0]
+
+
 def agent_id(reply: str) -> str:
     return reply.split("agent id is ")[1].split(":")[0]
 
@@ -47,7 +51,7 @@ async def run_request(rt) -> str:
 
 async def answer(rt, to: str, text: str) -> None:
     """What `vd reply` does."""
-    await send_answer(rt.backend, rt.names, rt.registry.managers(), to, text)
+    await send_reply(rt.backend, rt.names, rt.registry.managers(), to, text)
 
 
 async def until_mail(request, text: str) -> str:
@@ -86,9 +90,9 @@ async def test_manager_corrects_a_running_worker(department, backend):
 async def test_a_persons_answer_reaches_the_worker_that_asked(department, backend):
     async def worker(request, call):
         await call("message_human", text="Which colour?", expects_reply=True)
-        address = request.prompt.split("Your agent id: ")[1].split(". ")[0]
+        address = address_of(request)
         await answer(rt, address, "Blue")
-        mail = await until_mail(request, "The person answered:\nBlue")
+        mail = await until_mail(request, "The person wrote:\nBlue")
         return await call("finish_task", status="done", summary=mail)
 
     rt, _ = make_runtime(department, {"manager": manager_of("Pick a colour"), "worker": worker}, backend=backend)
@@ -121,7 +125,7 @@ async def test_a_retry_gets_the_mail_of_the_failed_run_again(department, backend
     async def worker(request, call):
         attempts.append(1)
         if len(attempts) == 1:
-            address = request.prompt.split("Your agent id: ")[1].split(". ")[0]
+            address = address_of(request)
             await answer(rt, address, "Blue")
             await until_mail(request, "Blue")
             raise RuntimeError("the model API is down")
@@ -160,6 +164,39 @@ async def test_mail_for_an_idle_worker_waits_for_its_next_task_and_is_read_once(
     await run_request(rt)
     assert "It is not working now" in notes[0]
     assert shown[0] == "" and "Mind the tests" in shown[1] and shown[2] == ""
+
+
+async def test_mail_that_is_sent_twice_is_read_once(department, backend):
+    shown, address = [], []
+
+    async def manager(request, call):
+        if "A person sent a new request" in request.prompt:
+            address.append(agent_id(await call("assign_task", role="worker", task="first")))
+        elif len(shown) == 1:
+            await rt.send_message(message)
+            await call("assign_task", role="worker", task="second", agent=address[0])
+        else:
+            await call("finish", status="blocked", summary="all done")
+        return "ok"
+
+    async def worker(request, call):
+        if not shown:
+            await answer(rt, address_of(request), "Blue")
+        shown.append(await until_mail(request, "Blue") if not shown else await request.new_mail())
+        return await call("finish_task", status="done", summary="ok")
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend)
+    message = None
+    follow_up = rt.records.follow_up
+
+    async def keep(sent):
+        nonlocal message
+        message = sent
+        return await follow_up(sent)
+
+    rt.records.follow_up = keep
+    await run_request(rt)
+    assert "Blue" in shown[0] and shown[1] == ""
 
 
 async def test_a_mailbox_that_cannot_be_read_does_not_stop_the_work(department, monkeypatch):

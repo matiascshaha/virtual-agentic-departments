@@ -8,6 +8,7 @@ the run has succeeded, so a retry, or the copy that takes over after a crash, ge
 from __future__ import annotations
 
 from ..messages.envelope import Envelope
+from ..records.base import PERSON, Message
 from .shared import Turn, log
 
 CHECK_SECONDS = 0.1  # added to every tool call, so keep it short
@@ -31,10 +32,17 @@ async def next_message(turn: Turn, timeout: float) -> str | None:
             log.error("%s: dropping mail that is not a valid envelope", turn.me.id)
             await delivery.ack()
             continue
-        seen = env.id in turn.mail  # unacknowledged mail comes back during a long run
-        turn.mail[env.id] = delivery
+        message = None
+        if env.message_id:
+            message = await turn.rt.records.get_message(env.message_id)
+            if message is None or message.is_read:  # read by an earlier run, or sent twice
+                await delivery.ack()
+                continue
+        key = env.message_id or env.id
+        seen = key in turn.mail  # unacknowledged mail comes back during a long run
+        turn.mail[key] = delivery
         if not seen:
-            return render(env)
+            return render(env, message)
 
 
 async def new_mail(turn: Turn) -> str:
@@ -52,18 +60,20 @@ async def new_mail(turn: Turn) -> str:
 
 
 async def acknowledge_mail(turn: Turn) -> None:
+    if not turn.mail:
+        return
     try:
+        await turn.rt.records.mark_read(turn.lock, list(turn.mail))
         for delivery in turn.mail.values():
             await delivery.ack()
     except Exception:  # the work is done: seeing a message twice is better than doing the task twice
         log.exception("%s: could not acknowledge mail", turn.me.id)
 
 
-def render(env: Envelope) -> str:
-    p = env.payload
-    text = p.get("summary") or p.get("text") or p.get("input") or ""
-    if env.type == "human.answer":
-        return f"The person answered:\n{text}"
+def render(env: Envelope, message: Message | None) -> str:
+    text = message.text if message else env.payload.get("summary", "")
+    if message and message.sender == PERSON:
+        return f"The person wrote:\n{text}"
     sender = f"{env.from_} (agent {env.reply_to})" if env.reply_to else env.from_
     if env.type in ("task.done", "task.blocked"):
         return f"{sender} reports {env.type.removeprefix('task.')}:\n{text}"

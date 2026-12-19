@@ -1,7 +1,7 @@
 # Database design
 
-**Status: designed on Dec 18. Steps 1 and 2 of section 7 are built: `requests`, `agents`, `tasks`,
-`runs` and the locks. The other tables are not.** This is how VD keeps its records in Postgres (R48). How VD works today is in [Design](design.md). R-numbers point to [Requirements](requirements.md).
+**Status: designed on Dec 18. Steps 1 to 3 of section 7 are built: every table but
+`session_entries`, and the locks.** This is how VD keeps its records in Postgres (R48). How VD works today is in [Design](design.md). R-numbers point to [Requirements](requirements.md).
 
 In short:
 
@@ -27,7 +27,8 @@ differ from the file. There is no table for teams either: a team is every agent 
 manager.
 
 Each project has its own Postgres schema, such as `vd_my_dept`, so several projects can share one
-database. VD creates the tables when it connects.
+database. VD creates the tables when it connects, and adds what a new version needs. The schema's comment
+says which version the tables have, so that a machine leaves them alone when nothing changed.
 
 ## 2. The tables
 
@@ -52,7 +53,7 @@ session is its memory across runs.
 | `id` | `req-42` | |
 | `text` | Build the payments page | What the person wrote |
 | `status` | `working` | `working`, `blocked` or `done` |
-| `conversation` | `slack:payments/thread-981` | Where the person wrote it (section 5) |
+| `conversation` | `terminal:my-mac:/Users/me/shop` | Where the person wrote it (section 5) |
 | `created_at`, `finished_at` | | |
 
 ### `agents`: who is on it?
@@ -71,8 +72,6 @@ session is its memory across runs.
 | `created_at` | | |
 
 Managers and workers share this table: they need the same columns, and a manager can have a manager.
-
-`requests.conversation` is not there yet: it comes with step 3.
 
 The id says nothing about the work, because everything else is a column. Branches and plan folders keep a readable name, such as `req-42/payments-1a2b3c4d5e`, since
 people see those on GitHub.
@@ -126,10 +125,18 @@ so those rows have no agent. A review asks Claude several questions, and the row
 | `id`, `request_id` | `msg-1`, `req-42` | |
 | `sender`, `recipient` | | An agent's id, or `person` |
 | `text` | Use Postgres instead | |
-| `created_at`, `sent_at`, `read_at` | | `read_at` stops the same message from being shown twice |
+| `expects_reply` | `true` | Whether an agent asked the person something, and did not only tell them |
+| `created_at`, `sent_at`, `read_at` | | `sent_at` works as in `tasks`. `read_at` stops the same message from being shown twice. It stays empty for a message to the person, since VD cannot know |
 
 This covers messages between agents, questions to the person, and the person's answers and
-follow-ups. A finished task's report is not repeated here: it is in `tasks.result`.
+follow-ups. A finished task's report is not repeated here: it is in `tasks.result`. What the reviewer
+tells a manager about a pull request is not here yet. It moves with the reviewer's notes (section 6).
+
+A NATS message to an agent holds only the message's id. One to the person also holds the text, because the
+program that shows it may not have the database.
+
+**A message counts as read once the turn that saw it has succeeded.** When that turn ends the request, both are
+saved in one step. So a crash never leaves a message marked as read with its work lost.
 
 ### `session_entries`: what does each agent remember?
 
@@ -171,7 +178,7 @@ table, and it will be by far the largest.
 
 | What goes wrong | What happens |
 | --- | --- |
-| VD saves the task, then crashes before it sends the message | `sent_at` is still empty. Running managers look for such rows every 10 seconds and send the message |
+| VD saves a task or a message, then crashes before it sends it | `sent_at` is still empty. Running managers look for such rows every 10 seconds and send them |
 | The message is sent twice | The second machine finds the task done, or the agent locked, and does not do it again |
 | The worker's machine crashes | NATS hears nothing for 60 seconds and gives the message to another machine, which becomes the same agent |
 | The worker saves its result, then crashes before it tells the manager | The message comes back. The next machine sees that the task is done, tells the manager again, and stops there |
@@ -214,12 +221,19 @@ agent.
 The `conversation` column tells VD which request a message belongs to: the newest one with that
 conversation.
 
-- **Slack:** a new message starts a request, and a reply in its thread goes to that request.
+- **Slack,** once it exists (R31): a new message starts a request, and a reply in its thread goes to that request.
 - **Terminal:** `vd ask` starts a request. `vd reply "Also add refunds"` goes to the latest request
-  sent from that folder.
+  sent from that folder on that computer. `--to` names another request, or one agent.
 
-If the request is finished, VD sets it back to `working` and gives the message to the same manager,
-which still has its memory.
+**If the request is finished, VD opens it again.** It goes back to `working`, and the same manager gets the message
+and still has its memory. Its team branch was merged, so VD first merges the latest base into it. There is no time limit.
+
+**A follow-up can come just as the manager finishes.** Both change the manager's row, so one goes first. If the
+follow-up does, the manager finds it when it wants to close, and goes on. If the manager does, the
+follow-up opens the request again.
+
+**VD does not send a message that nobody would read.** A worker that has finished gets no more turns, so
+`vd reply` says so, and how to reach the request's manager instead.
 
 ## 6. What stays in NATS at first
 

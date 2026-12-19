@@ -15,7 +15,7 @@ from pathlib import Path
 import yaml
 
 from vdept.backends.nats import nats_backend
-from vdept.channels.terminal import is_final, outbox, send_answer, send_request
+from vdept.channels.terminal import NobodyToTell, is_final, outbox, send_reply, send_request
 from vdept.messages.naming import Names
 from vdept.records.postgres import open_records
 
@@ -31,7 +31,10 @@ async def main(command: str, *args: str) -> None:
         if command == "send":
             print(await send_request(backend, names, "manager", args[0]))
         elif command == "reply":
-            await send_answer(backend, names, ["manager"], args[0], args[1])
+            try:
+                await send_reply(backend, names, ["manager"], args[0], args[1])
+            except NobodyToTell as e:  # it did not wait for the answer
+                print(e)
         elif command == "watch":
             async for env in outbox(backend.bus, names, args[0], from_start=True):
                 print(env.model_dump_json(by_alias=True), flush=True)

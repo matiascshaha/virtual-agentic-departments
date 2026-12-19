@@ -124,8 +124,12 @@ the original manager, and the manager gets a note. Managers do not use routes. W
 is open by default; an optional `relationships` list narrows it (R24).
 
 **Any agent can ask the person a question.** `message_human` puts the question in the human outbox
-with the asker's id, and `vd reply <agent> "text"` drops the answer into that agent's mailbox.
+with the asker's id, and `vd reply --to <agent> "text"` drops the answer into that agent's mailbox.
 For a manager the answer starts a new turn. A worker sees it while it works.
+
+**A person can go on with a request, even a finished one.** `vd reply "Also add refunds"` goes to the manager of
+the latest request sent from that folder (R47). A finished request is opened again, and the same manager goes on
+with its memory ([Database design](database.md#5-following-up-r47)).
 
 **A worker hears new messages while it works.** The runner checks its mailbox after each tool
 call, and once more when the worker is about to stop, and shows it what came in (R45). So a manager can
@@ -441,8 +445,8 @@ the person's corrections. How often it runs, and what starts it, is not decided.
 department names a Slack channel (R31), but no adapter exists yet. People use `vd ask`, `vd reply`
 and `vd status`.
 
-**The central database (R48) is partly built.** Postgres keeps the requests, agents, tasks, runs and locks.
-Messages and sessions are to follow; [Database design](database.md) has the
+**The central database (R48) is partly built.** Postgres keeps the requests, agents, tasks, runs, messages and locks.
+Sessions are to follow; [Database design](database.md) has the
 tables and the order. How to keep the database password from the agents is not decided, so do not use
 a cloud deployment with real data yet.
 
@@ -463,7 +467,7 @@ holds up.
 | `department/` | Loads and validates a department, its environments, routes and relationships; compiles the registry; gathers the agents' skills |
 | `messages/` | The message format and every derived name: subjects, mailboxes, branches, images |
 | `runtime/` | The manager and worker runners, their tools, plans and success criteria |
-| `records/` | Requests, agents, tasks, runs and locks: Postgres, or in memory for tests; the local Postgres |
+| `records/` | Requests, agents, tasks, runs, messages and locks: Postgres, or in memory for tests; the local Postgres |
 | `backends/` | The bus, the merge and review leases, and the session store: NATS, or in memory for tests |
 | `harness/` | The model loop: the Claude Agent SDK, or scripted agents for tests |
 | `git.py` | Clones, team branches, commits and pushes |

@@ -7,7 +7,7 @@ import asyncio
 import asyncpg
 import pytest
 
-from vdept.records.base import Agent, LockLost, Run, Task, TooManyOpen
+from vdept.records.base import PERSON, Agent, LockLost, Message, NobodyReads, Run, Task, TooManyOpen
 from vdept.records.memory import MemoryRecords
 from vdept.records.postgres import RecordsUnavailable, open_records
 
@@ -24,6 +24,10 @@ async def records(request):
     await r.create_request("Build it", BOSS, Task(BOSS.id, "Build it", {"channel": "cli"}, id="task-boss"))
     yield r
     await r.aclose()
+
+
+def from_person(to: str = BOSS.id, text: str = "Also add refunds") -> Message:
+    return Message("req-1", PERSON, to, text)
 
 
 async def finish(records, lock, task: Task, status="done", **more) -> None:
@@ -73,6 +77,8 @@ async def test_a_machine_that_lost_its_lock_can_change_nothing(records):
         records.report(old, "task-boss", "done", "x", finished=True, agent_status="done"),
         records.close(old),
         records.set_failed_starts(old, 3),
+        records.add_message(old, from_person()),
+        records.mark_read(old, ["msg-1"]),
     ):
         with pytest.raises(LockLost):
             await change
@@ -266,14 +272,112 @@ async def test_the_overview_leaves_out_what_finished_long_ago(database):
     await records.aclose()
 
 
-async def test_a_database_from_before_the_runs_gets_the_new_table(database):
+async def test_a_message_is_kept_until_it_is_sent_and_read(records):
+    lock, message = await records.take(BOSS.id, "a"), Message("req-1", BOSS.id, PERSON, "Which colour?", expects_reply=True)
+    await records.add_message(lock, message)
+    assert await records.unsent_messages() == [], "its sender is still at it"
+    assert await records.unsent_messages(older_than=0) == [message]
+    await records.mark_message_sent(message.id)
+    await records.mark_read(lock, [message.id, "nothing"])
+    assert await records.unsent_messages(older_than=0) == []
+    saved = await records.get_message(message.id)
+    assert (saved.text, saved.expects_reply, saved.is_sent, saved.is_read) == ("Which colour?", True, True, True)
+    assert await records.get_message("nothing") is None
+
+
+async def test_a_conversation_is_about_its_latest_request(records):
+    assert await records.latest_request("terminal:mac:/a") is None
+    for number in (2, 3):
+        boss = Agent(id=f"manager-{number}", request_id=f"req-{number}", role="manager", branch=f"req-{number}/main")
+        await records.create_request("x", boss, Task(boss.id, "x"), "terminal:mac:/a")
+    assert await records.latest_request("terminal:mac:/a") == "req-3" and await records.latest_request("terminal:mac:/b") is None
+    assert (await records.first_manager("req-3")).id == "manager-3" and await records.first_manager("req-9") is None
+
+
+async def test_a_follow_up_opens_a_finished_request_again(records):
+    lock = await records.take(BOSS.id, "a")
+    assert await records.follow_up(from_person(text="first")) is False, "it is still at work"
+    [first] = await records.unsent_messages(older_than=0)
+    await records.begin(lock, "task-boss")
+    await finish(records, lock, await records.get_task("task-boss"), agent_status="working", read=first.id)
+    assert await records.close(lock) is True
+    await records.release(lock)
+    assert await records.request_status("req-1") == "done"
+    assert await records.follow_up(from_person()) is True
+    boss, task = await records.get_agent(BOSS.id), await records.latest_task(BOSS.id)
+    assert (await records.request_status("req-1"), boss.status, task.status, task.is_finished) == ("working", "waiting", "working", False)
+    assert await records.unfinished("manager") == [BOSS.id]
+    assert [r.id for r in (await records.overview()).requests] == ["req-1"]
+
+
+async def test_a_follow_up_that_comes_while_the_manager_finishes_keeps_it_going(records):
+    lock = await records.take(BOSS.id, "a")
+    await records.begin(lock, "task-boss")
+    await finish(records, lock, await records.get_task("task-boss"), agent_status="working")
+    message = from_person()
+    assert await records.follow_up(message) is False
+    assert await records.close(lock) is False
+    boss, task = await records.get_agent(BOSS.id), await records.latest_task(BOSS.id)
+    assert (await records.request_status("req-1"), boss.status, task.is_finished) == ("working", "waiting", False)
+    await finish(records, lock, task, agent_status="working", read=message.id)
+    assert await records.close(lock) is True
+
+
+async def test_many_follow_ups_and_an_ending_at_once_lose_nothing(records):
+    """Whichever comes first, either the manager goes on or the request is opened again."""
+    lock = await records.take(BOSS.id, "a")
+    await finish(records, lock, await records.get_task("task-boss"), agent_status="working")
+    await asyncio.gather(records.close(lock), *(records.follow_up(from_person(text=str(n))) for n in range(8)))
+    assert await records.request_status("req-1") == "working" and not (await records.latest_task(BOSS.id)).is_finished
+
+
+async def test_nothing_is_sent_to_an_agent_that_would_not_read_it(records):
+    lock, task = await records.take(BOSS.id, "a"), Task("worker-1", "one")
+    await records.start(lock, worker(), task)
+    assert await records.follow_up(from_person("worker-1")) is False
+    at_work = await records.take("worker-1", "b")
+    await finish(records, at_work, task)
+    sent = len(await records.unsent_messages(older_than=0))
+    with pytest.raises(NobodyReads):
+        await records.follow_up(from_person("worker-1"))
+    assert len(await records.unsent_messages(older_than=0)) == sent
+
+
+async def test_a_database_from_an_earlier_version_is_brought_up_to_date(database):
     records = await open_records(database, "vd_demo")
     await records.create_request("x", BOSS, Task(BOSS.id, "x"))
-    await records.pool.execute("drop table runs")
+    await records.pool.execute("drop table runs; drop table messages; alter table requests drop column conversation")
+    await records.pool.execute("comment on schema vd_demo is null")
     await records.aclose()
     records = await open_records(database, "vd_demo")
-    await records.start_run(a_run(), await records.take(BOSS.id, "a"))
-    assert len((await records.overview()).members[0].runs) == 1
+    lock = await records.take(BOSS.id, "a")
+    await records.start_run(a_run(), lock)
+    await records.add_message(lock, from_person())
+    assert len((await records.overview()).members[0].runs) == 1 and await records.latest_request("x") is None
+    await records.aclose()
+
+
+async def test_a_follow_up_waits_for_a_manager_that_is_closing(database):
+    records = await open_records(database, "vd_demo")
+    await records.create_request("x", BOSS, Task(BOSS.id, "x"))
+    lock = await records.take(BOSS.id, "a")
+    await finish(records, lock, await records.latest_task(BOSS.id), agent_status="working")
+    async with records._holding(lock) as db:  # the middle of close(), after it found no message
+        following = asyncio.create_task(records.follow_up(from_person()))
+        await asyncio.sleep(0.3)
+        assert not following.done()
+        await db.execute("update agents set status = 'done'")
+        await db.execute("update requests set status = 'done', finished_at = now()")
+    assert await following is True and await records.request_status("req-1") == "working"
+    await records.aclose()
+
+
+async def test_connecting_does_not_wait_for_the_tables_when_nothing_changed(database):
+    records = await open_records(database, "vd_demo")
+    async with records.pool.acquire() as db, db.transaction():
+        await db.execute("lock table requests, agents, tasks, runs, messages in access exclusive mode")
+        other = await asyncio.wait_for(open_records(database, "vd_demo"), 5)
+    await other.aclose()
     await records.aclose()
 
 

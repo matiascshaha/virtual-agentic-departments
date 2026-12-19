@@ -1,7 +1,7 @@
 """The message envelope: the fixed core shape every bus message takes.
 
-Types come from a short fixed list. A task's message holds only ids, because the task itself is
-in the records (R48): ``agent_id`` is the agent that gets it. ``reply_to`` is the id of the agent
+Types come from a short fixed list. A message about a task, or to an agent, holds only ids, because the
+task and the text are in the records (R48): ``agent_id`` is the agent that gets it. ``reply_to`` is the id of the agent
 that sent the message, so answers find their way back along any chain.
 """
 
@@ -18,8 +18,8 @@ MessageType = Literal[
     "task.assigned",
     "task.done",
     "task.blocked",
+    "message.new",
     "human.question",
-    "human.answer",
     "mail.waiting",
 ]
 
@@ -40,6 +40,7 @@ class Envelope(BaseModel):
     request_id: str
     agent_id: str | None = None
     task_id: str | None = None
+    message_id: str | None = None
     from_: str = Field(alias="from")
     to: str
     sent_at: str = Field(default_factory=now)

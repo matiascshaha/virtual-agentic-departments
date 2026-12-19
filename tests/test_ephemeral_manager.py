@@ -9,7 +9,7 @@ import pytest
 from conftest import make_backend, make_runtime
 from test_flow import TIMEOUT, collect_until_final, events, running
 
-from vdept.channels.terminal import is_final, outbox, send_answer, send_request
+from vdept.channels.terminal import is_final, outbox, send_reply, send_request
 from vdept.deploy.chart import queues
 from vdept.messages.envelope import Envelope
 from vdept.messages.naming import Names
@@ -104,7 +104,7 @@ async def test_manager_stopped_between_messages_wakes_for_each_one(department, b
         async for env in outbox(backend.bus, NAMES, request_id, from_start=True):
             if env.type == "human.question":
                 await scaler.at_zero.wait()
-                await send_answer(backend, NAMES, MANAGERS, env.reply_to, "Yes")
+                await send_reply(backend, NAMES, MANAGERS, env.reply_to, "Yes")
                 return
 
     request_id = await send_request(backend, NAMES, "manager", "Build it")
@@ -125,7 +125,7 @@ async def test_manager_stopped_between_messages_wakes_for_each_one(department, b
 
 
 def message() -> Envelope:
-    return Envelope(type="human.answer", request_id="r1", from_="human", to="manager", payload={"text": "yes"})
+    return Envelope(type="task.done", request_id="r1", from_="worker", to="manager", payload={"summary": "yes"})
 
 
 async def add_manager(backend, agent_id: str = BOSS, request_id: str = "r1") -> None:

@@ -81,8 +81,8 @@ async def test_an_agent_goes_on_only_by_the_id_the_manager_was_given(department)
     assert "Agents you started: none." in prompts[0] and f"- {known}: worker, api (finished)" in prompts[1]
 
 
-async def test_two_scopes_with_one_name_are_separate_and_a_finished_one_takes_no_mail(department):
-    replies = []
+async def test_two_scopes_with_one_name_are_separate_and_a_finished_one_goes_on(department):
+    replies, owner = [], []
 
     async def manager(request, call):
         p = request.prompt
@@ -92,15 +92,22 @@ async def test_two_scopes_with_one_name_are_separate_and_a_finished_one_takes_no
         if "reports done" in p and len(replies) == 1:
             await wait_closed(rt, agent_id(replies[0]))
             replies.append(await call("send_message", to=agent_id(replies[0]), text="add refunds"))
+            return "asked for more"
+        if "part done again" in p:
             replies.append(await call("delegate_scope", name="payments", task="part two"))
             return "delegated again"
         await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
-        await call("finish", status="done", summary="part done" if "gave you the scope" in p else "all done")
+        again = f"Agent {owner[0]} wrote:\n\nadd refunds" in p if owner else False
+        if "gave you the scope" in p:
+            owner.append(p.split("(agent ")[1].split(")")[0])
+        await call(
+            "finish", status="done", summary="part done again" if again else "part done" if "gave you the scope" in p else "all done"
+        )
         return "done"
 
     rt, _ = make_runtime(department, {"manager": manager})
     assert await run_request(rt) == "all done"
-    assert "is already finished" in replies[1]
+    assert "It had finished, and now goes on with this" in replies[1]
     assert agent_id(replies[0]) != agent_id(replies[2])
 
 

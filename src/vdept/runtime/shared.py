@@ -15,13 +15,13 @@ from ..backends.base import Backend, Delivery
 from ..backends.sessions import BlobSessionStore
 from ..department.config import AgentSpec, Project
 from ..department.registry import Registry
-from ..git import Git
+from ..git import Git, has_unmerged_work
 from ..harness.base import Harness, HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, Event, EventType
 from ..messages.naming import Names
-from ..records.base import RENEW_SECONDS, Agent, Lock, LockLost, Records, Run, RunResult, Task
+from ..records.base import PERSON, RENEW_SECONDS, Agent, Lock, LockLost, Message, Records, Run, RunResult, Task
 from ..review.reviewed_repos import reviewed_repos
-from .sending import send_task, send_to_agent
+from .sending import send_message, send_saved, send_task, send_to_agent
 
 REVIEW_RULE = (
     "Changes reach the main branch of a GitHub repo only through a pull request: open_pull_request, then the reviewer's result, "
@@ -87,6 +87,12 @@ class Runtime:
     async def send_task(self, task: Task) -> None:
         await send_task(self.backend, self.names, task)
 
+    async def send_message(self, message: Message) -> None:
+        await send_message(self.backend, self.names, self.registry.managers(), message)
+
+    async def send_saved(self, item: Task | Message) -> None:
+        await send_saved(self.backend, self.names, self.registry.managers(), item)
+
     async def send_to_agent(self, agent_id: str, env: Envelope) -> None:
         await send_to_agent(self.backend, self.names, self.registry.managers(), agent_id, env)
 
@@ -106,6 +112,27 @@ class Runtime:
             return
         manager = await self.records.get_agent(agent.manager_id)
         await self.send_to_agent(manager.id, env.model_copy(update={"to": manager.role}))
+
+    async def results(self, me: Agent, task: Task, status: str, summary: str, repos: dict[str, Git]) -> list[Message]:
+        """Who hears the result of a task that came as a message: whoever waits for the answer, and the agent's manager
+        if that leaves work that is not merged yet, or if nobody else would hear that it failed."""
+        waiting, manager = task.details.get("answer_to"), await self.records.get_agent(me.manager_id or "")
+        if waiting == PERSON and manager is None:
+            return []  # report_back tells the person
+        asked_by = "the person" if task.details["from"] == PERSON else task.details["from"]
+        result = f'{status.capitalize()} with what {asked_by} wrote ("{task.instructions[:200]}"):\n\n{summary}'
+        told = [Message(me.request_id, me.id, waiting, summary if waiting == PERSON else result)] if waiting else []
+        if manager and manager.id != waiting:
+            unmerged = [
+                name
+                for name, git in repos.items()
+                if await has_unmerged_work(git, manager.branch, manager.base_branch or self.project.repo(name).branch)
+            ]
+            if unmerged:
+                result += f"\n\nThere is work on {manager.branch} that is not merged yet, in: {', '.join(unmerged)}."
+            if unmerged or (status == "blocked" and not waiting):
+                told.append(Message(me.request_id, me.id, manager.id, result))
+        return told
 
     async def end_run(self, run: Run, result: RunResult, cost_usd: float | None, error: str = "", lock: Lock | None = None) -> None:
         """If the database cannot be reached, the work that the run did still goes on."""
@@ -153,7 +180,7 @@ class Turn:
     context: Git | None
     outcome: Outcome | None = None
     closed: bool = False
-    mail: dict[str, Delivery] = field(default_factory=dict)  # what a worker has read during this run, by message id
+    mail: dict[str, Delivery] = field(default_factory=dict)  # what a worker has read during this run, by message id, or else the envelope's
     reading_mail: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -217,7 +244,8 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
         )
         rules.append(
             "Messages for you can arrive while you work, and are shown to you after a tool call. When your manager corrects "
-            "or narrows your task, follow the correction. To reach another agent that is working, use send_message with its agent id."
+            "or narrows your task, follow the correction. To reach another agent, use send_message with its agent id, also when it has finished: "
+            "it then goes on with its memory."
         )
     parts += [
         "# Your department",

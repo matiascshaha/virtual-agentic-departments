@@ -10,13 +10,16 @@ import shutil
 import signal
 import subprocess
 import tempfile
+from collections.abc import AsyncGenerator
 from importlib import resources
 from pathlib import Path
 
 import typer
 
+from .backends.base import Backend
 from .channels import terminal
 from .department.config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, load_project
+from .messages.envelope import Envelope
 from .messages.naming import Names
 from .records.local import PORT as DATABASE_PORT
 from .records.local import NoPostgres, local_url, start_postgres, stop_postgres, wait_until_ready
@@ -407,31 +410,37 @@ def ask(
         project, names, backend = await _bus(path.resolve(), nats_url, database)
         manager = target or (project.channels[0].target if project.channels else "manager")
         stream = terminal.outbox(backend.bus, names)
-        request_id = await terminal.send_request(backend, names, manager, text)
-        typer.echo(f"Sent {request_id} to {manager}.")
+        request_id = await terminal.send_request(backend, names, manager, text, conversation=terminal.conversation())
+        typer.echo(f'Sent {request_id} to {manager}. To add something later, from this folder: vd reply "..."')
         if wait:
-            with contextlib.suppress(KeyboardInterrupt, asyncio.CancelledError):
-                async with contextlib.aclosing(stream):  # before the connection it reads from closes
-                    async for env in stream:
-                        if env.request_id != request_id:
-                            continue
-                        typer.echo("\n" + terminal.render(env))
-                        if terminal.is_final(env):
-                            break
+            await _watch(stream, backend, request_id)
         await backend.close()
 
     asyncio.run(main())
 
 
+async def _watch(stream: AsyncGenerator[Envelope], backend: Backend, request_id: str) -> None:
+    """Print what the agents tell the person, until the request is done."""
+    with contextlib.suppress(KeyboardInterrupt, asyncio.CancelledError):
+        async with contextlib.aclosing(stream):  # before the connection it reads from closes
+            async for env in stream:
+                if env.request_id != request_id:
+                    continue
+                typer.echo("\n" + terminal.render(env))
+                if terminal.is_final(env) or await backend.records.request_status(request_id) == "done":
+                    break
+
+
 @app.command()
 def reply(
-    agent: str = typer.Argument(..., help="The agent id shown with the question."),
-    text: str = typer.Argument(...),
+    text: str = typer.Argument(..., help="Your answer, or what you want added or changed."),
+    to: str = typer.Option(None, help="An agent id or a request id. Default: the latest request sent from this folder."),
     path: Path = PathArg,
     nats_url: str = NatsOpt,
     database: str = DatabaseOpt,
+    wait: bool = typer.Option(None, help="Stay and print updates until the request is done. Default: only if it had finished."),
 ) -> None:
-    """Answer a question an agent asked you."""
+    """Write to an agent or a request, also when it has finished: it goes on with its memory (R47)."""
     from .department.validate import validate
 
     dept, issues = validate(path.resolve())
@@ -442,12 +451,19 @@ def reply(
     async def main() -> None:
         _, names, backend = await _bus(path.resolve(), nats_url, database)
         try:
-            await terminal.send_answer(backend, names, managers, agent, text)
+            recipient = to or await backend.records.latest_request(terminal.conversation())
+            if recipient is None:
+                _fail("No request was sent from this folder. Give a request or an agent with --to; `vd status` lists them.")
+            stream = terminal.outbox(backend.bus, names)
+            agent, had_finished = await terminal.send_reply(backend, names, managers, recipient, text)
+            again = " It had finished, and now goes on." if had_finished else ""
+            typer.echo(f"Sent to {agent.id} for {agent.request_id}.{again}")
+            if had_finished if wait is None else wait:
+                await _watch(stream, backend, agent.request_id)
         except terminal.NoSuchAgent as e:
             _fail(str(e))
         finally:
             await backend.close()
-        typer.echo(f"Answer sent to {agent}.")
 
     asyncio.run(main())
 

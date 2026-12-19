@@ -438,10 +438,10 @@ code. It works without asking, its changes are reviewed like any other, and it n
 the person's corrections. How often it runs, and what starts it, is not decided.
 
 **One pull request per worker, after a code review (R50, R51), is specified, not built.** Today a team
-shares one branch, and its manager opens the pull request and merges it. Instead, VD is to start a
-fresh reviewer when a worker says its change is done, on the same machine. Once it passes, the worker
-opens its own pull request, and the PR bot (R40), a separate project, reviews and merges it. Changes
-reach main one by one. Still open: how VD hears back from the PR bot, and what merges in a repo that
+shares one branch, and its manager opens the pull request and merges it. Instead, the worker
+runner is to start a fresh reviewer on the same machine when a worker says its change is done. Once it
+passes, the worker opens its own pull request, and the PR bot (R40), a separate project, reviews and
+merges it. Changes reach main one by one. Still open: how VD hears back from the PR bot, and what merges in a repo that
 is not on GitHub.
 
 **The Slack channel comes next.** `project.yaml` already accepts channels, and the starter

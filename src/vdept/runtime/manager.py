@@ -16,11 +16,11 @@ from dataclasses import replace
 
 from ..backends.base import Delivery
 from ..department.config import AgentSpec
-from ..git import Git, GitError, clone, git_env, push_work, sync_team_branch
+from ..git import Git, GitError, bring_up_to_date, clone, git_env, push_work, sync_team_branch
 from ..harness.base import HarnessRequest
 from ..messages.envelope import Envelope
 from ..messages.naming import session_id
-from ..records.base import Agent, Lock, LockLost, Task
+from ..records.base import PERSON, Agent, Lock, LockLost, Message, Task
 from .heartbeat import heartbeat, while_locked
 from .plan import plan_path, skeleton
 from .sending import send_unsent
@@ -96,7 +96,7 @@ class ManagerRunner:
         while not stop.is_set():
             await asyncio.sleep(self.rt.renew_every)
             try:
-                await send_unsent(self.rt.backend, self.rt.names)
+                await send_unsent(self.rt.backend, self.rt.names, self.rt.registry.managers())
                 for agent_id in await self.rt.records.unfinished(self.role):
                     if agent_id not in self.active and await self.rt.backend.bus.has_messages(self.rt.names.mailbox(agent_id)):
                         self.try_take(agent_id)
@@ -138,9 +138,9 @@ class ManagerAtWork:
             async with while_locked(rt, self.lock):
                 task = await records.latest_task(self.id)
                 if task.is_finished:  # a copy saved the result, then crashed before everyone knew
-                    await self.close(me, task)
-                    closed = True
-                    return
+                    closed = await self.close(me, task)
+                    if closed:
+                        return
                 if not await self.try_prepare(me, task):
                     return
                 await rt.agent_event("started", me, summary="took the scope")
@@ -156,15 +156,25 @@ class ManagerAtWork:
             log.exception("%s: %s stopped on an error; another copy can take it over", self.agent.name, self.id)
         finally:
             shutil.rmtree(self.workspace, ignore_errors=True)
-            if self.lock:
-                await records.release(self.lock)
-            if closed:
-                await rt.backend.bus.delete_consumer(mailbox, consumer)
+            try:
+                if closed:  # first, because a follow-up can start this manager again once the lock is free
+                    await rt.backend.bus.delete_consumer(mailbox, consumer)
+            finally:
+                if self.lock:
+                    await records.release(self.lock)
 
-    async def close(self, me: Agent, task: Task) -> None:
-        """Last of all the manager is marked done: until then, another copy takes it over and tells again."""
-        await self.rt.report_back(me, task)
-        await self.rt.records.close(self.lock)
+    async def close(self, me: Agent, task: Task) -> bool:
+        """Last of all the manager is marked done: until then, another copy takes it over and tells again.
+        Returns False when a message came too late for this task, so the manager goes on with that one."""
+        await self.report_back(me, task)
+        next_task = await self.rt.records.close(self.lock)
+        if next_task:
+            await self.rt.send_saved(next_task)
+        return next_task is None
+
+    async def report_back(self, me: Agent, task: Task) -> None:
+        if me.manager_id is None or "from" not in task.details:  # otherwise the result was saved as messages
+            await self.rt.report_back(me, task)
 
     async def try_prepare(self, me: Agent, task: Task) -> bool:
         """Prepare the workspace. The mail stays and the manager is taken again later, but whoever waits for it hears of it once."""
@@ -228,6 +238,12 @@ class ManagerAtWork:
             if note:
                 log.warning("%s: before a turn: %s: %s", self.id, name, note)
 
+    async def bring_up_to_date(self, me: Agent) -> None:
+        """The team branch was merged when the request finished, and the base has moved on since."""
+        for name, git in self.repos.items():
+            if note := await bring_up_to_date(git, me.branch, self._base(me, name)):
+                log.warning("%s: %s: %s", self.id, name, note)
+
     async def push_repos(self, me: Agent) -> None:
         """After a turn: push any change the manager made itself."""
         for name, git in self.repos.items():
@@ -253,19 +269,30 @@ class ManagerAtWork:
         except ValueError:
             await delivery.ack()
             return False
+        message = None
+        if env.message_id:
+            message = await records.get_message(env.message_id)
+            if message is None or message.is_read:  # sent twice, or the copy that handled it crashed right after
+                await delivery.ack()
+                return False
         me, task = await records.get_agent(self.id), await records.latest_task(self.id)
+        if env.type in ("request.new", "task.assigned") and env.task_id != task.id:
+            await delivery.ack()  # an earlier task of this manager, which it has finished
+            return False
         if env.task_id == task.id and delivery.num_delivered == 1 and task.status != "waiting":
             await delivery.ack()  # the manager's own task, sent twice
             return False
-        await records.begin(lock, task.id)
         await self.refresh_context()
         await self.sync_repos(me)
+        if "from" in task.details and task.status == "waiting":  # it had finished, and goes on with a message
+            await self.bring_up_to_date(me)
+        await records.begin(lock, task.id)
         turn = Turn(rt=rt, agent=self.agent, me=me, lock=lock, workspace=self.workspace, repos=self.repos, context=self.context)
         session = session_id(me.id)
         request = HarnessRequest(
             agent=self.agent,
             system_prompt=system_prompt(rt, self.agent),
-            prompt=await self.prompt(env, me, task, is_retry=delivery.num_delivered > 1),
+            prompt=await self.prompt(env, message, me, task, is_retry=delivery.num_delivered > 1),
             cwd=self.workspace,
             session_id=session,
             resume=await rt.sessions.exists(session),
@@ -290,37 +317,70 @@ class ManagerAtWork:
                 await delivery.nak(delay=backoff(attempts, rt.retry_base))
                 return False
             failure = {"tried": f"{attempts} attempt(s)", "failed": result.error}
-            await self.report_blocked(me, task, f"Manager turn failed after {attempts} attempt(s): {result.error}", {"failure": failure})
+            error = f"Manager turn failed after {attempts} attempt(s): {result.error}"
+            await self.report(me, task, "blocked", error, {"failure": failure}, env.message_id)
             await delivery.ack()
             await rt.agent_event("failed", me, env.task_id, result.error or "", result.cost_usd or 0.0)
             return False
 
         outcome = turn.outcome
         if turn.closed:
-            await records.report(lock, task.id, "done", outcome.summary, finished=True, agent_status="working")
-            await self.close(me, await records.get_task(task.id))
+            turn.closed = await self.report(me, task, "done", outcome.summary, read=env.message_id)
         elif outcome is not None:
-            await self.report_blocked(me, task, outcome.summary)
+            await self.report(me, task, "blocked", outcome.summary, read=env.message_id)
+        elif message:
+            await records.mark_read(lock, [message.id])
         await delivery.ack()
         summary = outcome.summary if outcome else f"handled {env.type} from {env.from_}"
         await rt.agent_event(outcome.status if outcome else "turn", me, env.task_id, summary, result.cost_usd or 0.0)
         return turn.closed
 
-    async def report_blocked(self, me: Agent, task: Task, summary: str, details: dict | None = None) -> None:
-        """The scope stays open: it goes on once it has its answer."""
-        await self.rt.records.report(self.lock, task.id, "blocked", summary, finished=False, agent_status="blocked", details=details)
-        await self.rt.report_back(me, await self.rt.records.get_task(task.id))
+    async def report(self, me: Agent, task: Task, status: str, summary: str, details: dict | None = None, read: str | None = None) -> bool:
+        """Save and send how it went. Returns True when the scope closed. A blocked one stays open: it goes on once it has its answer."""
+        is_done = status == "done"
+        tell = await self.rt.results(me, task, status, summary, self.repos) if "from" in task.details else []
+        to_send = await self.rt.records.report(
+            self.lock,
+            task.id,
+            status,
+            summary,
+            finished=is_done,
+            agent_status="working" if is_done else status,
+            details=details,
+            read=read,
+            tell=tell,
+        )
+        task, is_closed = await self.rt.records.get_task(task.id), False
+        if is_done:
+            is_closed = await self.close(me, task)
+        else:
+            await self.report_back(me, task)
+        for item in to_send:  # after closing, so whoever gets the answer sees that the request is done
+            await self.rt.send_saved(item)
+        return is_closed
 
-    async def prompt(self, env: Envelope, me: Agent, task: Task, is_retry: bool = False) -> str:
+    async def prompt(self, env: Envelope, message: Message | None, me: Agent, task: Task, is_retry: bool = False) -> str:
         p, team = env.payload, await self.rt.records.team(me.id)
-        if env.type == "request.new":
+        if env.task_id == task.id and (sender := task.details.get("from")):
+            head = (
+                f"{'The person' if sender == PERSON else f'Agent {sender}'} wrote:\n\n{task.instructions}\n\n"
+                f"You had finished this {'scope' if me.manager_id else 'request'}, and it is open again. If they ask for something new, put "
+                "it in your plan with success criteria of its own, and untick the reviews that must happen again. If a question is all "
+                "there is, the summary you give finish is the answer. Call finish when you are done."
+            )
+        elif env.type == "request.new":
             head = (
                 f"A person sent a new request through {task.details.get('channel', 'a channel')}:\n\n{task.instructions}\n\n"
                 f"You are the entry manager for request {me.request_id}. Plan it, split it, and see it through. "
                 "If it spans several services, delegate each service as a scope to the manager role."
             )
-        elif env.type == "task.assigned" and p.get("kind") == "message":
-            head = f"Message from {env.from_} (agent {env.reply_to}):\n\n{p.get('input', '')}\n\nReply with send_message to {env.reply_to} if it needs an answer."
+        elif message and message.sender == PERSON:
+            head = (
+                f"The person wrote:\n\n{message.text}\n\nIf they ask for something new, put it in your plan with success criteria of its "
+                "own. Answer a question with message_human."
+            )
+        elif message:
+            head = f"Message from {env.from_} (agent {env.reply_to}):\n\n{message.text}\n\nReply with send_message to {env.reply_to} if it needs an answer."
         elif env.type == "task.assigned":
             head = f"{env.from_} (agent {env.reply_to}) gave you the scope `{me.name}` of request {me.request_id}:\n\n{task.instructions}"
             if task.details.get("criteria"):
@@ -336,8 +396,6 @@ class ManagerAtWork:
             if p.get("failure"):
                 f = p["failure"]
                 head += f"\n\nFailure details: tried {f.get('tried')}; failed: {f.get('failed')}; suggested next step: {f.get('next_step')}. Retry with feedback, reassign, re-split or escalate."
-        elif env.type == "human.answer":
-            head = f"The person answered:\n\n{p.get('text', '')}"
         else:
             head = f"{env.type} from {env.from_}:\n\n{p}"
         if is_retry:

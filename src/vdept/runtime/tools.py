@@ -14,14 +14,14 @@ from dataclasses import replace
 from ..department.routing import HUMAN, can_message
 from ..git import run
 from ..harness.base import ToolError, ToolSpec, schema
-from ..messages.envelope import Envelope, new_id
+from ..messages.envelope import new_id
 from ..messages.naming import token
-from ..records.base import Agent, LockLost, Task, TooManyOpen
+from ..records.base import PERSON, Agent, LockLost, Message, Task, TooManyOpen
 from .criteria import check_criteria
 from .mail import next_message
 from .plan import plan_file
 from .pull_request_tools import close_finding, merge_reviewed, open_pull_request
-from .shared import Outcome, Turn, log
+from .shared import Outcome, Turn
 from .team import describe
 
 
@@ -35,10 +35,18 @@ async def _start(turn: Turn, agent: Agent, task: Task, limit: int | None = None)
         ) from e
     except LockLost as e:
         raise ToolError("another copy has taken over your work, so nothing was started. End your turn now.") from e
+    await turn.rt.send_saved(task)
+
+
+async def _send(turn: Turn, to: str, text: str, expects_reply: bool = False) -> Task | Message:
+    """Save the message, then send it. If sending fails, the message goes out later. An agent that had finished gets it as a task."""
+    message = Message(turn.me.request_id, turn.me.id, to, text, expects_reply)
     try:
-        await turn.rt.send_task(task)
-    except Exception:
-        log.exception("could not send %s; trying again later", task.id)
+        saved = await turn.rt.records.add_message(message, turn.lock)
+    except LockLost as e:
+        raise ToolError("another copy has taken over your work, so nothing was sent. End your turn now.") from e
+    await turn.rt.send_saved(saved)
+    return saved
 
 
 # --- every agent -------------------------------------------------------------------------
@@ -105,26 +113,17 @@ def _send_message(turn: Turn) -> ToolSpec:
             agent = replace(me, id=new_id(role), role=role, manager_id=me.id, name="question")
             await _start(turn, agent, Task(agent.id, text, {"kind": "question"}))  # a new agent, so it never waits for another task
         else:
-            if rt.registry.is_manager(role) and target.status == "done":
-                raise ToolError(f"{to} is already finished and reads no more messages")
-            payload = {"input": text, "kind": "message"}
-            env = Envelope(
-                type="task.assigned",
-                request_id=me.request_id,
-                task_id=new_id("msg"),
-                from_=turn.agent.name,
-                to=role,
-                reply_to=me.id,
-                payload=payload,
-            )
-            await rt.send_to_agent(target.id, env)
-            if not rt.registry.is_manager(role) and target.machine is None:
-                sent += " It is not working now: the message waits for its next task."
+            saved = await _send(turn, target.id, text, expects_reply=True)
+            if isinstance(saved, Task):
+                sent = f"Sent to {to}. It had finished, and now goes on with this, with its memory. Its result comes back to you."
+            elif not rt.registry.is_manager(role) and target.machine is None:
+                sent += " It has not started yet, and reads this when it does."
         return await _wait_for_reply(turn, wait) if wait > 0 else sent
 
     return ToolSpec(
         "send_message",
-        "Send a message to an agent at work (by its agent id), to a role (a new agent answers), or to 'human'. "
+        "Send a message to an agent by its agent id, to a role (a new agent answers), or to 'human'. An agent that has finished "
+        "goes on with its memory, for a question or a change that needs what it knows. "
         "Workers may wait up to wait_minutes for the reply.",
         schema(
             {
@@ -142,15 +141,7 @@ async def _ask_human(turn: Turn, text: str, expects_reply: bool, wait: float = 0
     rt = turn.rt
     if not can_message(rt.registry, turn.agent.name, HUMAN):
         raise ToolError("you may not message people (relationships in project.yaml)")
-    env = Envelope(
-        type="human.question",
-        request_id=turn.me.request_id,
-        from_=turn.agent.name,
-        to=HUMAN,
-        reply_to=turn.me.id,
-        payload={"text": text, "expects_reply": expects_reply},
-    )
-    await rt.send(rt.names.humans_outbox, env)
+    await _send(turn, PERSON, text, expects_reply)
     if wait > 0:
         return await _wait_for_reply(turn, wait)
     if not expects_reply:

@@ -16,10 +16,10 @@ from ..backends.sessions import BlobSessionStore
 from ..department.config import AgentSpec, Project
 from ..department.registry import Registry
 from ..git import Git
-from ..harness.base import Harness
+from ..harness.base import Harness, HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, Event, EventType
 from ..messages.naming import Names
-from ..records.base import RENEW_SECONDS, Agent, Lock, Records, Task
+from ..records.base import RENEW_SECONDS, Agent, Lock, LockLost, Records, Run, RunResult, Task
 from ..review.reviewed_repos import reviewed_repos
 from .sending import send_task, send_to_agent
 
@@ -107,6 +107,15 @@ class Runtime:
         manager = await self.records.get_agent(agent.manager_id)
         await self.send_to_agent(manager.id, env.model_copy(update={"to": manager.role}))
 
+    async def end_run(self, run: Run, result: RunResult, cost_usd: float | None, error: str = "", lock: Lock | None = None) -> None:
+        """If the database cannot be reached, the work that the run did still goes on."""
+        try:
+            await self.records.end_run(run.id, result, cost_usd, error, lock)
+        except LockLost:
+            raise
+        except Exception:
+            log.exception("could not save how %s of %s ended: %s, cost %s", run.id, run.agent_id or run.about, result, cost_usd)
+
     async def event(self, event: Event) -> None:
         try:
             await self.backend.bus.publish(self.names.events, event.to_bytes())
@@ -146,6 +155,19 @@ class Turn:
     closed: bool = False
     mail: dict[str, Delivery] = field(default_factory=dict)  # what a worker has read during this run, by message id
     reading_mail: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+async def run_agent(turn: Turn, request: HarnessRequest, task_id: str | None) -> HarnessResult:
+    """Start Claude once, and keep in the records how it went and what it cost."""
+    rt = turn.rt
+    run = Run(turn.agent.name, turn.agent.version, rt.copy_id, turn.me.id, task_id)
+    await rt.records.start_run(run, turn.lock)
+    result = await rt.harness.run(request)
+    if result.is_error:
+        await rt.end_run(run, "failed", result.cost_usd, result.error or "unknown error", turn.lock)
+    else:
+        await rt.end_run(run, turn.outcome.status if turn.outcome else "done", result.cost_usd, lock=turn.lock)
+    return result
 
 
 def system_prompt(rt: Runtime, agent: AgentSpec) -> str:

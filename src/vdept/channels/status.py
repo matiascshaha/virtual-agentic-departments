@@ -1,83 +1,83 @@
-"""The status command (R36): what the department is doing, read from the events topic."""
+"""The status command (R36): who is on what, how it stands and what it cost, from the records (R48)."""
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
-from dataclasses import dataclass, field
+from collections.abc import Iterable
 
-from ..backends.base import Bus
-from ..messages.envelope import Event
-from ..messages.naming import Names
+from ..records.base import RECENT_DAYS, Member, Overview, Run
+from ..records.describe import cost, duration, first_line, without_cost
 
 
-@dataclass
-class JobStatus:
-    job: str
-    agent: str
-    request: str
-    name: str = ""
-    state: str = "started"
-    cost_usd: float = 0.0
-    tasks: int = 0
-    last: str = ""
-    at: str = ""
-
-
-@dataclass
-class Snapshot:
-    jobs: dict[str, JobStatus] = field(default_factory=dict)
-
-    def add(self, e: Event) -> None:
-        s = self.jobs.setdefault(e.job, JobStatus(job=e.job, agent=e.agent, request=e.request_id, name=e.name))
-        s.cost_usd += e.cost_usd
-        s.at = e.at
-        if e.summary:
-            s.last = e.summary
-        if e.type != "turn":
-            s.state = e.type
-        if e.type in ("done", "blocked", "failed"):
-            s.tasks += 1
-
-    @property
-    def total_cost(self) -> float:
-        return sum(s.cost_usd for s in self.jobs.values())
-
-    def cost_by(self, key: str) -> dict[str, float]:
-        out: dict[str, float] = {}
-        for s in self.jobs.values():
-            k = s.agent if key == "agent" else s.request
-            out[k] = out.get(k, 0.0) + s.cost_usd
-        return dict(sorted(out.items()))
-
-
-async def snapshot(bus: Bus, names: Names, quiet_for: float = 1.0) -> Snapshot:
-    """Read every event so far; stop once none has arrived for ``quiet_for`` seconds."""
-    snap = Snapshot()
-    stream = bus.subscribe(names.events, from_start=True)
-    with contextlib.suppress(TimeoutError, StopAsyncIteration):
-        while True:
-            data = await asyncio.wait_for(anext(stream), quiet_for)
-            snap.add(Event.from_bytes(data))
-    with contextlib.suppress(Exception):
-        await stream.aclose()
-    return snap
-
-
-def render(snap: Snapshot) -> str:
-    if not snap.jobs:
-        return "No activity yet."
-    rows = sorted(snap.jobs.values(), key=lambda s: s.at, reverse=True)
-    agents = max([24, *(len(s.job) for s in rows)])
-    names = max([10, *(len(s.name) for s in rows)])
-    requests = max([14, *(len(s.request) for s in rows)])
-    lines = [f"{'AGENT':<{agents}} {'NAME':<{names}} {'REQUEST':<{requests}} {'STATE':<8} {'TASKS':>5} {'COST':>9}  LAST"]
-    for s in rows:
-        last = s.last.replace("\n", " ")[:60]
-        who = f"{s.job:<{agents}} {s.name:<{names}} {s.request:<{requests}}"
-        lines.append(f"{who} {s.state:<8} {s.tasks:>5} {f'${s.cost_usd:.2f}':>9}  {last}")
-    lines.append("")
-    lines.append("Cost by request: " + ", ".join(f"{k} ${v:.2f}" for k, v in snap.cost_by("request").items()))
-    lines.append("Cost by agent:   " + ", ".join(f"{k} ${v:.2f}" for k, v in snap.cost_by("agent").items()))
-    lines.append(f"Total: ${snap.total_cost:.2f} (client-side estimates)")
+def render(overview: Overview) -> str:
+    """The open requests and what finished lately."""
+    runs = [run for member in overview.members for run in member.runs] + overview.reviews
+    if not overview.members and not runs:
+        return f"Nothing is open, and nothing finished in the last {RECENT_DAYS} days."
+    by_request = {r.id: [m for m in overview.members if m.agent.request_id == r.id] for r in overview.requests}
+    rows = [_agent_row(member) for members in by_request.values() for member in members]
+    rows += [_review_row(about, [run for run in overview.reviews if run.about == about]) for about in _abouts(overview.reviews)]
+    costs = [f"{request_id} {cost(run for m in members for run in m.runs)}" for request_id, members in by_request.items()]
+    if overview.reviews:
+        costs.append(f"reviews {cost(overview.reviews)}")
+    roles = sorted({run.role for run in runs})
+    lines = [
+        _table(["AGENT", "NAME", "REQUEST", "STATE", "RUNS", "COST", "LAST"], rows),
+        "",
+        "Cost by request: " + ", ".join(costs),
+        *(["Cost by role:    " + ", ".join(f"{role} {cost(run for run in runs if run.role == role)}" for role in roles)] if runs else []),
+        _total(runs),
+        "",
+        f"Shown: what is open or finished in the last {RECENT_DAYS} days. `vd status <request id>` shows each run of one request, however old.",
+    ]
     return "\n".join(lines)
+
+
+def render_request(overview: Overview) -> str:
+    """One request, with every run."""
+    [request] = overview.requests
+    agents = [_agent_row(member) for member in overview.members]
+    history = sorted(((run, member) for member in overview.members for run in member.runs), key=lambda pair: pair[0].started_at)
+    lines = [
+        f"{request.id} ({request.status}): {first_line(request.text, 200)}",
+        "",
+        _table(["AGENT", "NAME", "STATE", "RUNS", "COST", "LAST"], [row[:2] + row[3:] for row in agents]),
+        "",
+        _table(["STARTED", "TOOK", "AGENT", "RESULT", "COST", "ERROR"], [_run_row(run, member) for run, member in history]),
+        "",
+        _total([run for run, _ in history]),
+    ]
+    return "\n".join(lines)
+
+
+def _agent_row(member: Member) -> list[str]:
+    agent, runs = member.agent, member.runs
+    last = member.task.result or (runs[-1].error if runs else "") or member.task.instructions
+    return [agent.id, agent.name, agent.request_id, member.state, str(len(runs)), cost(runs), first_line(last, 60)]
+
+
+def _review_row(about: str, runs: list[Run]) -> list[str]:
+    return [about, runs[-1].role, "", runs[-1].result or "working", str(len(runs)), cost(runs), first_line(runs[-1].error, 60)]
+
+
+def _run_row(run: Run, member: Member) -> list[str]:
+    cut_off = run.result is None and member.agent.machine is None  # no machine has taken the agent on since
+    result = run.result or ("crashed" if cut_off else "working")
+    took = "?" if run.seconds is None or cut_off else duration(run.seconds)
+    started = run.started_at.astimezone().strftime("%b %d %H:%M:%S")
+    return [started, took, member.agent.label, result, cost([run]), first_line(run.error, 60)]
+
+
+def _abouts(reviews: Iterable[Run]) -> list[str]:
+    return list(dict.fromkeys(run.about for run in reviews))
+
+
+def _total(runs: list[Run]) -> str:
+    total = f"Total: {cost(runs)} (estimates at API prices)"
+    if unknown := without_cost(runs):
+        total += f". Not in it: {unknown} run{'s' if unknown > 1 else ''} still going or cut off, which cost something too"
+    return total
+
+
+def _table(head: list[str], rows: list[list[str]]) -> str:
+    widths = [max(len(row[i]) for row in [head, *rows]) for i in range(len(head))]
+    return "\n".join("  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip() for row in [head, *rows])

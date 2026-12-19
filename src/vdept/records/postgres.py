@@ -13,7 +13,22 @@ from typing import Any
 
 import asyncpg
 
-from .base import LOCK_SECONDS, RESEND_AFTER_SECONDS, Agent, Lock, LockLost, Member, Status, Task, TooManyOpen
+from .base import (
+    LOCK_SECONDS,
+    RECENT_DAYS,
+    RESEND_AFTER_SECONDS,
+    Agent,
+    Lock,
+    LockLost,
+    Member,
+    Overview,
+    Request,
+    Run,
+    RunResult,
+    Status,
+    Task,
+    TooManyOpen,
+)
 
 MOST_CONNECTIONS = 4  # per process; they close again when idle
 CONNECT_SECONDS = 5
@@ -21,6 +36,8 @@ CONNECT_SECONDS = 5
 AGENT = """id, request_id, role, branch, base_branch, manager_id, name, status, failed_starts,
     case when locked_until > now() then machine end as machine"""
 TASK = "id, agent_id, instructions, details, status, result, sent_at is not null as is_sent, finished_at is not null as is_finished"
+RUN = """id, agent_id, task_id, role, version, about, machine, started_at, result, error, cost_usd::float8 as cost_usd,
+    case when result is null or ended_at is not null then extract(epoch from coalesce(ended_at, now()) - started_at)::float8 end as seconds"""
 
 
 class RecordsUnavailable(Exception):
@@ -60,18 +77,33 @@ class PostgresRecords:
         return row and _task(row)
 
     async def team(self, manager_id: str) -> list[Member]:
-        async with self.pool.acquire() as db, db.transaction(isolation="repeatable_read", readonly=True):
-            agents = await db.fetch(f"select {AGENT} from agents where manager_id = $1 order by created_at, id", manager_id)
-            tasks = await db.fetch(
-                f"select {TASK} from tasks where agent_id = any($1::text[]) order by created_at", [row["id"] for row in agents]
+        async with self._reading() as db:
+            return await _members(db, "manager_id = $1", manager_id)
+
+    async def overview(self, request_id: str | None = None) -> Overview:
+        async with self._reading() as db:
+            requests = await db.fetch(
+                """select id, text, status from requests
+                   where case when $1::text is null then finished_at is null or finished_at > now() - make_interval(days => $2)
+                         else id = $1 end
+                   order by created_at desc, id""",
+                request_id,
+                RECENT_DAYS,
             )
-        latest: dict[str, Task] = {}
-        still_open: set[str] = set()
-        for task in map(_task, tasks):
-            latest[task.agent_id] = task
-            if not task.is_finished:
-                still_open.add(task.agent_id)
-        return [Member(_agent(row), latest[row["id"]], row["id"] in still_open) for row in agents]
+            members = await _members(db, "request_id = any($1::text[])", [row["id"] for row in requests])
+            reviews = await db.fetch(
+                f"""select {RUN} from runs where agent_id is null and $1::text is null and started_at > now() - make_interval(days => $2)
+                    order by started_at, id""",
+                request_id,
+                RECENT_DAYS,
+            )
+        return Overview([Request(**dict(row)) for row in requests], members, [Run(**dict(row)) for row in reviews])
+
+    @contextlib.asynccontextmanager
+    async def _reading(self) -> AsyncIterator[asyncpg.Connection]:
+        """Several reads that all see the same moment."""
+        async with self.pool.acquire() as db, db.transaction(isolation="repeatable_read", readonly=True):
+            yield db
 
     async def unfinished(self, role: str) -> list[str]:
         rows = await self.pool.fetch(
@@ -90,16 +122,20 @@ class PostgresRecords:
         await self.pool.execute("update tasks set sent_at = now() where id = $1", task_id)
 
     async def take(self, agent_id: str, machine: str) -> Lock | None:
-        number = await self.pool.fetchval(
-            """update agents
-               set machine = $2, locked_until = now() + make_interval(secs => $3), lock_number = lock_number + 1
-               where id = $1 and (locked_until is null or locked_until <= now())
-               returning lock_number""",
-            agent_id,
-            machine,
-            self.lock_seconds,
-        )
-        return None if number is None else Lock(agent_id, number)
+        async with self.pool.acquire() as db, db.transaction():
+            number = await db.fetchval(
+                """update agents
+                   set machine = $2, locked_until = now() + make_interval(secs => $3), lock_number = lock_number + 1
+                   where id = $1 and (locked_until is null or locked_until <= now())
+                   returning lock_number""",
+                agent_id,
+                machine,
+                self.lock_seconds,
+            )
+            if number is None:
+                return None
+            await _mark_crashed(db, agent_id)
+        return Lock(agent_id, number)
 
     async def renew(self, lock: Lock) -> bool:
         """A lock that ran out but that nobody took is still ours."""
@@ -113,7 +149,10 @@ class PostgresRecords:
         return bool(renewed)
 
     async def release(self, lock: Lock) -> None:
-        await self.pool.execute("update agents set locked_until = null where id = $1 and lock_number = $2", lock.agent_id, lock.number)
+        with contextlib.suppress(LockLost):
+            async with self._holding(lock) as db:
+                await _mark_crashed(db, lock.agent_id)
+                await db.execute("update agents set locked_until = null where id = $1", lock.agent_id)
 
     @contextlib.asynccontextmanager
     async def _holding(self, lock: Lock) -> AsyncIterator[asyncpg.Connection]:
@@ -180,6 +219,40 @@ class PostgresRecords:
         async with self._holding(lock) as db:
             await db.execute("update agents set failed_starts = $2 where id = $1", lock.agent_id, count)
 
+    async def start_run(self, run: Run, lock: Lock | None = None) -> None:
+        async with self._holding(lock) if lock else self._changing() as db:
+            if lock is None:
+                await db.execute(
+                    "update runs set result = 'crashed' where agent_id is null and role = $1 and about = $2 and result is null",
+                    run.role,
+                    run.about,
+                )
+            await db.execute(
+                "insert into runs (id, agent_id, task_id, role, version, about, machine) values ($1, $2, $3, $4, $5, $6, $7)",
+                run.id,
+                run.agent_id,
+                run.task_id,
+                run.role,
+                run.version,
+                run.about,
+                run.machine,
+            )
+
+    async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", lock: Lock | None = None) -> None:
+        async with self._holding(lock) if lock else self._changing() as db:
+            await db.execute(
+                "update runs set ended_at = now(), result = $2, cost_usd = $3::float8, error = $4 where id = $1",
+                run_id,
+                result,
+                cost_usd,
+                error,
+            )
+
+    @contextlib.asynccontextmanager
+    async def _changing(self) -> AsyncIterator[asyncpg.Connection]:
+        async with self.pool.acquire() as db, db.transaction():
+            yield db
+
     async def aclose(self) -> None:
         await self.pool.close()
 
@@ -203,6 +276,26 @@ async def _add(db: asyncpg.Connection, agent: Agent, task: Task) -> None:
         task.instructions,
         json.dumps(task.details),
     )
+
+
+async def _members(db: asyncpg.Connection, which: str, value: Any) -> list[Member]:
+    agents = await db.fetch(f"select {AGENT} from agents where {which} order by created_at, id", value)
+    ids = [row["id"] for row in agents]
+    latest: dict[str, Task] = {}
+    still_open: set[str] = set()
+    runs: dict[str, list[Run]] = {agent_id: [] for agent_id in ids}
+    for row in await db.fetch(f"select {TASK} from tasks where agent_id = any($1::text[]) order by created_at", ids):
+        task = latest[row["agent_id"]] = _task(row)
+        if not task.is_finished:
+            still_open.add(task.agent_id)
+    for row in await db.fetch(f"select {RUN} from runs where agent_id = any($1::text[]) order by started_at, id", ids):
+        runs[row["agent_id"]].append(Run(**dict(row)))
+    return [Member(_agent(row), latest[row["id"]], row["id"] in still_open, runs[row["id"]]) for row in agents]
+
+
+async def _mark_crashed(db: asyncpg.Connection, agent_id: str) -> None:
+    """No ended_at: nobody saw when it ended."""
+    await db.execute("update runs set result = 'crashed' where agent_id = $1 and result is null", agent_id)
 
 
 async def _set_status(db: asyncpg.Connection, lock: Lock, status: Status) -> None:

@@ -5,15 +5,33 @@ from __future__ import annotations
 import time
 from copy import deepcopy
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .base import LOCK_SECONDS, RESEND_AFTER_SECONDS, Agent, Lock, LockLost, Member, Status, Task, TooManyOpen
+from .base import (
+    LOCK_SECONDS,
+    RECENT_DAYS,
+    RESEND_AFTER_SECONDS,
+    Agent,
+    Lock,
+    LockLost,
+    Member,
+    Overview,
+    Request,
+    Run,
+    RunResult,
+    Status,
+    Task,
+    TooManyOpen,
+)
 
 
 class MemoryRecords:
     def __init__(self, lock_seconds: float = LOCK_SECONDS):
         self.lock_seconds = lock_seconds
-        self._requests: dict[str, str] = {}  # id to status
+        self._requests: dict[str, Request] = {}
+        self._finished: dict[str, datetime] = {}  # request id to time
+        self._runs: dict[str, Run] = {}
         self._agents: dict[str, Agent] = {}
         self._tasks: dict[str, Task] = {}
         self._created: dict[str, float] = {}  # task id to time
@@ -33,7 +51,10 @@ class MemoryRecords:
 
     def _set_request(self, agent: Agent, status: str) -> None:
         if agent.manager_id is None:
-            self._requests[agent.request_id] = status
+            self._requests[agent.request_id].status = status
+            self._finished.pop(agent.request_id, None)
+            if status == "done":
+                self._finished[agent.request_id] = datetime.now(UTC)
 
     def _add(self, agent: Agent, task: Task) -> None:
         self._agents.setdefault(agent.id, replace(agent, status="waiting", failed_starts=0, machine=None))
@@ -41,7 +62,7 @@ class MemoryRecords:
         self._created[task.id] = time.monotonic()
 
     async def create_request(self, text: str, manager: Agent, task: Task) -> None:
-        self._requests[manager.request_id] = "working"
+        self._requests[manager.request_id] = Request(manager.request_id, text, "working")
         self._add(manager, task)
 
     async def get_agent(self, agent_id: str) -> Agent | None:
@@ -52,20 +73,35 @@ class MemoryRecords:
         return deepcopy(self._tasks.get(task_id))
 
     async def request_status(self, request_id: str) -> str | None:
-        return self._requests.get(request_id)
+        request = self._requests.get(request_id)
+        return request and request.status
 
     async def latest_task(self, agent_id: str) -> Task | None:
         tasks = self._tasks_of(agent_id)
         return deepcopy(tasks[-1]) if tasks else None
 
     async def team(self, manager_id: str) -> list[Member]:
-        members = []
-        for agent in self._agents.values():
-            if agent.manager_id == manager_id:
-                tasks = self._tasks_of(agent.id)
-                is_open = any(not task.is_finished for task in tasks)
-                members.append(Member(await self.get_agent(agent.id), deepcopy(tasks[-1]), is_open))
-        return members
+        return [await self._member(agent) for agent in self._agents.values() if agent.manager_id == manager_id]
+
+    async def _member(self, agent: Agent) -> Member:
+        tasks = self._tasks_of(agent.id)
+        is_open = any(not task.is_finished for task in tasks)
+        runs = [self._seen_now(run) for run in self._runs.values() if run.agent_id == agent.id]
+        return Member(await self.get_agent(agent.id), deepcopy(tasks[-1]), is_open, runs)
+
+    def _seen_now(self, run: Run) -> Run:
+        return replace(run, seconds=run.seconds if run.result else (datetime.now(UTC) - run.started_at).total_seconds())
+
+    async def overview(self, request_id: str | None = None) -> Overview:
+        since = datetime.now(UTC) - timedelta(days=RECENT_DAYS)
+        if request_id is None:
+            requests = [r for r in self._requests.values() if self._finished.get(r.id, datetime.now(UTC)) > since]
+            reviews = [self._seen_now(run) for run in self._runs.values() if run.agent_id is None and run.started_at > since]
+        else:
+            requests, reviews = [r for r in self._requests.values() if r.id == request_id], []
+        ids = {r.id for r in requests}
+        members = [await self._member(agent) for agent in self._agents.values() if agent.request_id in ids]
+        return Overview([replace(r) for r in reversed(requests)], members, reviews)
 
     async def unfinished(self, role: str) -> list[str]:
         return [a.id for a in self._agents.values() if a.role == role and a.status != "done" and not self._is_locked(a.id)]
@@ -83,6 +119,7 @@ class MemoryRecords:
         number = self._locks.get(agent_id, (0, 0.0))[0] + 1
         self._locks[agent_id] = (number, time.monotonic() + self.lock_seconds)
         self._agents[agent_id].machine = machine
+        self._mark_crashed(agent_id)
         return Lock(agent_id, number)
 
     async def renew(self, lock: Lock) -> bool:
@@ -96,6 +133,12 @@ class MemoryRecords:
     async def release(self, lock: Lock) -> None:
         if self._locks.get(lock.agent_id, (0, 0.0))[0] == lock.number:
             self._locks[lock.agent_id] = (lock.number, 0.0)
+            self._mark_crashed(lock.agent_id)
+
+    def _mark_crashed(self, agent_id: str) -> None:
+        for run in self._runs.values():
+            if run.agent_id == agent_id and run.result is None:
+                run.result = "crashed"
 
     async def start(self, lock: Lock, agent: Agent, task: Task, limit: int | None = None) -> None:
         self._check(lock)
@@ -137,6 +180,22 @@ class MemoryRecords:
 
     async def set_failed_starts(self, lock: Lock, count: int) -> None:
         self._check(lock).failed_starts = count
+
+    async def start_run(self, run: Run, lock: Lock | None = None) -> None:
+        if lock:
+            self._check(lock)
+        else:
+            for earlier in self._runs.values():
+                if (earlier.agent_id, earlier.role, earlier.about, earlier.result) == (None, run.role, run.about, None):
+                    earlier.result = "crashed"
+        self._runs[run.id] = replace(run, started_at=datetime.now(UTC))
+
+    async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", lock: Lock | None = None) -> None:
+        if lock:
+            self._check(lock)
+        run = self._runs[run_id]
+        run.seconds = (datetime.now(UTC) - run.started_at).total_seconds()
+        run.result, run.cost_usd, run.error = result, cost_usd, error
 
     async def aclose(self) -> None:
         return None

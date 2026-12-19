@@ -109,10 +109,12 @@ class ClaudeHarness:
             hooks=_mail_hooks(request),
             plugins=[{"type": "local", "path": str(request.skills)}] if request.skills else [],
         )
+        cost_before = await self.session_store.cost_usd(request.session_id) if request.resume else 0.0
         result = await _last_result(request.prompt, options, request.timeout_s)
         if isinstance(result, str):
             return HarnessResult(text="", is_error=True, error=result)
-        cost = result.total_cost_usd or 0.0
+        # Claude Code reports the total of the whole session, earlier runs included.
+        cost = None if result.total_cost_usd is None else result.total_cost_usd - cost_before
         if result.is_error:
             detail = "; ".join(result.errors or []) or result.subtype
             return HarnessResult(text=result.result or "", cost_usd=cost, is_error=True, error=detail)

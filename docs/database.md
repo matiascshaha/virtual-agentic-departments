@@ -1,7 +1,7 @@
 # Database design
 
-**Status: designed on Dec 18. Step 1 of section 7 is built: `requests`, `agents`, `tasks` and the
-locks. The other tables are not.** This is how VD keeps its records in Postgres (R48). How VD works today is in [Design](design.md). R-numbers point to [Requirements](requirements.md).
+**Status: designed on Dec 18. Steps 1 and 2 of section 7 are built: `requests`, `agents`, `tasks`,
+`runs` and the locks. The other tables are not.** This is how VD keeps its records in Postgres (R48). How VD works today is in [Design](design.md). R-numbers point to [Requirements](requirements.md).
 
 In short:
 
@@ -62,7 +62,7 @@ session is its memory across runs.
 | `id` | `worker-1a2b3c4d5e` | The role and a random ending, made by VD |
 | `request_id` | `req-42` | |
 | `manager_id` | `manager-9f8e7d6c5b` | The agent that started it. Empty for the request's first manager |
-| `role`, `version` | `worker`, `a1b36bc` | The role file, and the version of it that the agent used |
+| `role` | `worker` | The role file |
 | `name` | `api` | A label from its manager, for people to read. It may be empty, and nothing looks an agent up by it |
 | `status` | `working` | `waiting`, `working`, `blocked` or `done` |
 | `branch`, `base_branch` | `req-42/main` | Where its code goes. A manager's plan is in a folder of the same name |
@@ -72,8 +72,7 @@ session is its memory across runs.
 
 Managers and workers share this table: they need the same columns, and a manager can have a manager.
 
-Step 1 leaves two columns for later: `requests.conversation` comes with step 3, and `agents.version`
-with step 2.
+`requests.conversation` is not there yet: it comes with step 3.
 
 The id says nothing about the work, because everything else is a column. Branches and plan folders keep a readable name, such as `req-42/payments-1a2b3c4d5e`, since
 people see those on GitHub.
@@ -98,15 +97,27 @@ manager is also a task, and so is the person's request, for its first manager.
 
 | Column | Example | Meaning |
 | --- | --- | --- |
-| `id` | `run-2` | One row each time Claude is started |
+| `id` | `run-2` | One row each time Claude is started, so a failed try and its retry are two |
 | `agent_id`, `task_id` | | `task_id` is empty when a manager reads a message or a report |
+| `role`, `version` | `worker`, `a1b36bc4d5e6` | The role file, and which version of it. The version is git's own name for the content, so `git log --find-object=a1b36bc4d5e6` finds the commit |
+| `about` | `acme/api#7` | Only for a review: the pull request |
 | `machine` | `pod-c` | |
 | `started_at`, `ended_at` | | No `ended_at` means that it is still running, or that it crashed |
-| `result` | `done` | `done`, `blocked`, `failed` or `crashed` |
+| `result` | `done` | Empty while it runs, then `done`, `blocked`, `failed` or `crashed` |
+| `error` | `overloaded` | Why it failed |
 | `cost_usd` | `0.80` | Empty when unknown, never 0: Claude reports the cost at the end, so a crash loses it |
 
+The cost is Claude Code's own estimate: the tokens at API prices. It reports a total for the whole
+session, so VD takes off what the session had cost before the run. With a Claude plan it is not a bill.
+
 A crashed machine cannot write its own last line. The next machine that takes the lock marks the
-unfinished run as `crashed`.
+unfinished run as `crashed`. A machine that is told to stop in the middle of a run marks it itself.
+
+The version is on the run and not on the agent, because the role file can change between two runs
+of the same agent.
+
+**The reviewer has runs too, one for each review,** so that its cost is counted. It belongs to no request,
+so those rows have no agent. A review asks Claude several questions, and the row has their total cost.
 
 ### `messages`: who said what to whom?
 
@@ -226,7 +237,8 @@ in the last step.
 Each step is its own pull request, and VD works after each one.
 
 1. **Records and locks:** `requests`, `agents` and `tasks`, with Postgres running locally.
-2. **Runs:** `runs`, and `vd status` reads from the database. Managers can look up their workers.
+2. **Runs:** `runs`, and `vd status` reads from the database. Managers can look up their workers
+   with `check_agents`.
 3. **Conversations with the person:** `messages`, and following up (R47).
 4. **The rest:** sessions, then what section 6 lists.
 

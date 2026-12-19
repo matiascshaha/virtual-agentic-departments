@@ -396,9 +396,18 @@ asks the person, who is involved only for decisions or when limits are hit (R35)
 ## 8. How you know it works: events, status and an eval
 
 **Every runner reports what it does as events.** Each start, finish, block, failure and manager
-turn becomes an event with the agent's id, its role and the cost. `vd status` replays them and prints
-each agent's state, task counts, cost and last summary, with estimated totals by request and by agent.
-A web dashboard is planned for later (R36).
+turn becomes an event with the agent's id, its role and the cost. Nothing in VD reads them yet. They are
+for a web dashboard, planned for later (R36).
+
+**`vd status` reads the records.** It shows each agent on the open requests, and on those that finished in the
+last 7 days: its state, how often Claude ran for it, the cost and the last report. `vd status <request id>`
+shows every run of one request, however old: how long it took, how it ended and why it failed.
+`no machine` means that work has started but no machine has it now: it is about to be retried or taken
+over, or VD is not running. A cost that nobody knows, after a crash, shows as `-`, and the total says
+how many are missing.
+
+**A manager can look too.** `check_agents` shows it the same about the agents it started, in the middle
+of its own turn. Each new turn also starts with that list.
 
 **Tests run the whole department with scripted agents.** The suite runs the real runners, tools and
 git, against an in-memory bus and a real NATS server, with scripts in place of the model. It covers,
@@ -432,8 +441,8 @@ the person's corrections. How often it runs, and what starts it, is not decided.
 department names a Slack channel (R31), but no adapter exists yet. People use `vd ask`, `vd reply`
 and `vd status`.
 
-**The central database (R48) is partly built.** Postgres keeps the requests, agents, tasks and locks.
-Runs with their cost, messages and sessions are to follow; [Database design](database.md) has the
+**The central database (R48) is partly built.** Postgres keeps the requests, agents, tasks, runs and locks.
+Messages and sessions are to follow; [Database design](database.md) has the
 tables and the order. How to keep the database password from the agents is not decided, so do not use
 a cloud deployment with real data yet.
 
@@ -454,7 +463,7 @@ holds up.
 | `department/` | Loads and validates a department, its environments, routes and relationships; compiles the registry; gathers the agents' skills |
 | `messages/` | The message format and every derived name: subjects, mailboxes, branches, images |
 | `runtime/` | The manager and worker runners, their tools, plans and success criteria |
-| `records/` | Requests, agents, tasks and locks: Postgres, or in memory for tests; the local Postgres |
+| `records/` | Requests, agents, tasks, runs and locks: Postgres, or in memory for tests; the local Postgres |
 | `backends/` | The bus, the merge and review leases, and the session store: NATS, or in memory for tests |
 | `harness/` | The model loop: the Claude Agent SDK, or scripted agents for tests |
 | `git.py` | Clones, team branches, commits and pushes |

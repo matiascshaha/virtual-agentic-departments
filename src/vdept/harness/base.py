@@ -47,7 +47,7 @@ class HarnessRequest:
 @dataclass
 class HarnessResult:
     text: str
-    cost_usd: float = 0.0
+    cost_usd: float | None = None  # None when unknown
     is_error: bool = False
     error: str | None = None
 

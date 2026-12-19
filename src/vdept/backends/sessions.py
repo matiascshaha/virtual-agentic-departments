@@ -48,5 +48,10 @@ class BlobSessionStore:
             return None
         return [json.loads(line) for line in data.splitlines() if line.strip()]
 
+    async def cost_usd(self, session_id: str) -> float:
+        """What Claude Code counts for the session so far. It notes this in the session at the end of each run."""
+        entries = await self.load({"session_id": session_id}) or []
+        return next((entry["totalCostUSD"] for entry in reversed(entries) if entry.get("type") == "cost-state"), 0.0)
+
     async def exists(self, session_id: str) -> bool:
         return bool(await self.blobs.get(self._name({"session_id": session_id})))

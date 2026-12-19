@@ -40,7 +40,8 @@ When an agent asks you a question, `vd ask` prints the command to answer it:
 
 ```sh
 uv run vd reply manager-1a2b3c4d5e "Yes, return the build version too"
-uv run vd status                        # what started, finished, got blocked or failed, and the cost
+uv run vd status                        # who is working on what, how it went, and the cost
+uv run vd status req-1a2b3c4d5e         # every run of one request
 ```
 
 An agent sees a new message after its current step, so you, its manager or another agent can also
@@ -340,7 +341,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `department/` | Load and check a department, its environments, routes and relationships, and compile the agent registry |
 | `messages/` | The message envelope and subject names |
 | `runtime/` | Running the agents: worker and manager runners, their tools and plan files |
-| `records/` | Requests, agents, tasks and locks: Postgres, or in memory for tests; the local Postgres |
+| `records/` | Requests, agents, tasks, runs and locks: Postgres, or in memory for tests; the local Postgres |
 | `backends/` | The bus, the merge and review leases, and the session store: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
 | `channels/` | The terminal channel and the status view |

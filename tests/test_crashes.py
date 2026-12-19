@@ -165,6 +165,9 @@ async def test_a_machine_that_wakes_up_after_losing_its_lock_stops_at_once(depar
             await wait_closed(b, seen[-1].reply_to)
     assert [e.type for e in seen] == ["task.done"]
     assert role == "manager" or "from the new machine" in seen[-1].payload["summary"]
+    [gone, *others] = [run for m in (await backend.records.overview(request_id)).members if m.agent.role == role for run in m.runs]
+    assert (gone.machine, gone.result, gone.cost_usd) == ("copy-aaaaaa", "crashed", None)
+    assert others and all((run.machine, run.result) == ("copy-bbbbbb", "done") for run in others)
     assert not folders[0].exists()
     for branch in ("main", f"{request_id}/main"):
         assert read_remote_file(remotes / "backend.git", branch, "late.txt") is None

@@ -1,4 +1,4 @@
-"""The central record of requests, agents and tasks, and the lock on each agent (R48).
+"""The central record of requests, agents, tasks and runs, and the lock on each agent (R48).
 
 Postgres keeps it; the in-memory version is for tests. A machine that works as an agent holds
 the agent's lock. Every change to that agent's records checks the lock in the same step, so a
@@ -8,6 +8,7 @@ machine that lost it can change nothing.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Literal, Protocol
 
 from ..messages.envelope import new_id
@@ -15,8 +16,10 @@ from ..messages.envelope import new_id
 LOCK_SECONDS = 30.0
 RENEW_SECONDS = 10.0
 RESEND_AFTER_SECONDS = 5.0  # a task without sent_at is younger than this while its sender is still at it
+RECENT_DAYS = 7  # how long the overview shows what is finished
 
 Status = Literal["waiting", "working", "blocked", "done"]
+RunResult = Literal["done", "blocked", "failed", "crashed"]
 
 
 @dataclass
@@ -52,10 +55,51 @@ class Task:
 
 
 @dataclass
+class Run:
+    """One time that Claude was started for an agent, or one review of a pull request."""
+
+    role: str
+    version: str  # of the role's file
+    machine: str
+    agent_id: str | None = None  # None for a review: a reviewer belongs to no request
+    task_id: str | None = None  # None when a manager reads a message or a report
+    about: str = ""  # what a review looks at
+    id: str = field(default_factory=lambda: new_id("run"))
+    started_at: datetime | None = None
+    seconds: float | None = None  # so far, or until it ended; None when it crashed, since nobody saw when
+    result: RunResult | None = None  # None while it runs
+    error: str = ""
+    cost_usd: float | None = None  # None when unknown: Claude tells the cost at the end
+
+
+@dataclass
 class Member:
     agent: Agent
     task: Task  # its latest
     is_open: bool  # whether it still has a task to report on
+    runs: list[Run] = field(default_factory=list)  # oldest first
+
+    @property
+    def state(self) -> str:
+        if self.agent.failed_starts:
+            return "cannot start"
+        if self.agent.status != "working":
+            return "waiting" if self.task.status == "waiting" else self.agent.status
+        return "working" if self.agent.machine else "no machine"
+
+
+@dataclass
+class Request:
+    id: str
+    text: str
+    status: str
+
+
+@dataclass
+class Overview:
+    requests: list[Request]  # newest first
+    members: list[Member]  # every agent on these requests, oldest first
+    reviews: list[Run]  # oldest first
 
 
 @dataclass(frozen=True)
@@ -90,6 +134,9 @@ class Records(Protocol):
     async def team(self, manager_id: str) -> list[Member]:
         """The agents this one started, oldest first."""
 
+    async def overview(self, request_id: str | None = None) -> Overview:
+        """One request; or the open ones, what finished in the last RECENT_DAYS days, and the reviews of those days."""
+
     async def unfinished(self, role: str) -> list[str]:
         """Agents of a role that are not done and that no machine holds."""
 
@@ -98,7 +145,7 @@ class Records(Protocol):
 
     async def mark_sent(self, task_id: str) -> None: ...
 
-    # The lock: it runs out unless it is renewed.
+    # The lock: it runs out unless it is renewed. A run that has not ended when the lock changes hands has crashed.
     async def take(self, agent_id: str, machine: str) -> Lock | None: ...
 
     async def renew(self, lock: Lock) -> bool: ...
@@ -130,5 +177,10 @@ class Records(Protocol):
         """Mark a manager as done and, for a first manager, the request."""
 
     async def set_failed_starts(self, lock: Lock, count: int) -> None: ...
+
+    # Runs. Only a review has no lock here: the reviewer's own lease keeps others from the same pull request.
+    async def start_run(self, run: Run, lock: Lock | None = None) -> None: ...
+
+    async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", lock: Lock | None = None) -> None: ...
 
     async def aclose(self) -> None: ...

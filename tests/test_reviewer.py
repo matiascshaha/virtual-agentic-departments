@@ -294,6 +294,38 @@ async def test_a_failing_review_waits_before_the_next_try(department, remotes, o
     asked = len(model.asked)
     await look(runner)
     assert asked and len(model.asked) == asked
+    [run] = (await runner.rt.records.overview()).reviews
+    assert (run.about, run.agent_id, run.result) == ("acme/backend#1", None, "failed") and "the model API is down" in run.error
+
+
+async def test_a_review_is_in_the_records_with_its_cost(department, remotes, on_github):
+    push(remotes, "typo", {"hello.txt": "helo\n"})
+    on_github.open("backend", "typo")
+    model = Model()
+    runner, _ = reviewer(department, model)
+    await look(runner)
+    [run] = (await runner.rt.records.overview()).reviews
+    assert (run.role, run.about, run.result, run.error) == ("reviewer", "acme/backend#1", "done", "")
+    assert run.cost_usd == pytest.approx(0.01 * len(model.asked)) and run.version == runner.agent.version
+
+
+async def test_a_review_that_is_stopped_is_not_left_as_running(department, remotes, on_github, monkeypatch):
+    push(remotes, "typo", {"hello.txt": "helo\n"})
+    on_github.open("backend", "typo")
+    runner, rt = reviewer(department, Model())
+    asking = asyncio.Event()
+
+    async def hang(question):
+        asking.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(rt.harness, "ask", hang)
+    looking = asyncio.create_task(look(runner))
+    await asyncio.wait_for(asking.wait(), 30)
+    looking.cancel()
+    await asyncio.gather(looking, return_exceptions=True)
+    [run] = (await rt.records.overview()).reviews
+    assert run.result == "crashed"
 
 
 async def test_a_budget_error_is_not_paid_for_again(department, remotes, on_github):

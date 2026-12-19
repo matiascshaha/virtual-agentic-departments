@@ -20,11 +20,12 @@ from ..git import Git, GitError, clone, git_env, push_work, sync_team_branch
 from ..harness.base import HarnessRequest
 from ..messages.envelope import Envelope
 from ..messages.naming import session_id
-from ..records.base import Agent, Lock, LockLost, Member, Task
+from ..records.base import Agent, Lock, LockLost, Task
 from .heartbeat import heartbeat, while_locked
 from .plan import plan_path, skeleton
 from .sending import send_unsent
-from .shared import Runtime, Turn, log, system_prompt
+from .shared import Runtime, Turn, log, run_agent, system_prompt
+from .team import describe
 from .tools import manager_tools
 from .worker import backoff, checkout_repos
 
@@ -275,7 +276,7 @@ class ManagerAtWork:
             skills=rt.skills_of(self.agent.name),
         )
         async with heartbeat(rt, delivery, None):
-            result = await rt.harness.run(request)
+            result = await run_agent(turn, request, task.id if env.task_id == task.id else None)
         try:
             await self.save_context(f"{me.label}: plan update after {env.type} from {env.from_}")
         except GitError as e:
@@ -291,7 +292,7 @@ class ManagerAtWork:
             failure = {"tried": f"{attempts} attempt(s)", "failed": result.error}
             await self.report_blocked(me, task, f"Manager turn failed after {attempts} attempt(s): {result.error}", {"failure": failure})
             await delivery.ack()
-            await rt.agent_event("failed", me, env.task_id, result.error or "", result.cost_usd)
+            await rt.agent_event("failed", me, env.task_id, result.error or "", result.cost_usd or 0.0)
             return False
 
         outcome = turn.outcome
@@ -302,7 +303,7 @@ class ManagerAtWork:
             await self.report_blocked(me, task, outcome.summary)
         await delivery.ack()
         summary = outcome.summary if outcome else f"handled {env.type} from {env.from_}"
-        await rt.agent_event(outcome.status if outcome else "turn", me, env.task_id, summary, result.cost_usd)
+        await rt.agent_event(outcome.status if outcome else "turn", me, env.task_id, summary, result.cost_usd or 0.0)
         return turn.closed
 
     async def report_blocked(self, me: Agent, task: Task, summary: str, details: dict | None = None) -> None:
@@ -361,8 +362,3 @@ class ManagerAtWork:
                 "Changes you commit there are pushed at the end of your turn."
             )
         return head + "\n\n" + "\n".join(where)
-
-
-def describe(member: Member) -> str:
-    agent = member.agent
-    return f"- {agent.id}: {agent.role}{f', {agent.name}' if agent.name else ''} ({'open' if member.is_open else 'finished'})"

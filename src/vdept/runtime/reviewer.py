@@ -22,6 +22,7 @@ from ..github import (
     set_status,
 )
 from ..messages.envelope import Envelope, Event
+from ..records.base import Run
 from ..review.asking import Asker, RetryWontHelp, ReviewFailed
 from ..review.change_review.logic import DEPTHS
 from ..review.comments import finding_comment
@@ -217,13 +218,18 @@ class ReviewerRunner:
         asker = Asker(rt.harness, self.agent, workspace, self.agent.header.max_budget_usd * budget)
         event = Event(type="started", agent=self.role, job=job, request_id=job, copy_id=rt.copy_id, summary=title[:300])
         await rt.event(event)
+        run, result, error = Run(self.role, self.agent.version, rt.copy_id, about=job), "crashed", ""
+        await rt.records.start_run(run)
         try:
             yield await clone(repo, workspace, self.role), asker
+            result = "done"
         except EXPECTED_ERRORS as e:
-            await rt.event(event.model_copy(update={"type": "failed", "cost_usd": asker.spent_usd, "summary": str(e)[:300]}))
+            result, error = "failed", str(e)
+            await rt.event(event.model_copy(update={"type": "failed", "cost_usd": asker.spent_usd, "summary": error[:300]}))
             raise
         finally:
             shutil.rmtree(workspace, ignore_errors=True)
+            await rt.end_run(run, result, asker.spent_usd, error)
         await rt.event(event.model_copy(update={"type": "done", "cost_usd": asker.spent_usd}))
 
     async def _give_up(self, pull: PullRequest, tries: FailedTries, shown: dict[str, Status]) -> None:

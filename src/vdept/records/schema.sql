@@ -40,3 +40,21 @@ create table if not exists tasks (
 );
 create index if not exists tasks_agent_id on tasks (agent_id, created_at);
 create index if not exists tasks_unsent on tasks (created_at) where sent_at is null;
+
+create table if not exists runs (
+    id text primary key,
+    agent_id text references agents,
+    task_id text references tasks,
+    role text not null,
+    version text not null,
+    about text not null default '',
+    machine text not null,
+    started_at timestamptz not null default now(),
+    ended_at timestamptz,
+    result text check (result in ('done', 'blocked', 'failed', 'crashed')),
+    error text not null default '',
+    cost_usd numeric
+);
+create index if not exists runs_agent_id on runs (agent_id, started_at);
+create index if not exists runs_task_id on runs (task_id);
+create index if not exists runs_reviews on runs (started_at) where agent_id is null;

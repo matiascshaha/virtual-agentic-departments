@@ -7,6 +7,7 @@ settings, then the agent's system prompt. Each environment is one file in enviro
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 from typing import Literal
@@ -125,6 +126,7 @@ class AgentSpec(BaseModel):
 
     header: AgentHeader
     prompt: str  # the file's body, without the header
+    version: str  # of the file, as git names it, so `git log --find-object=<version>` finds the commit
 
     @property
     def name(self) -> str:
@@ -205,7 +207,9 @@ def load_agent(path: Path) -> AgentSpec:
         parsed = AgentHeader.model_validate(header)
     except ValidationError as e:
         raise ConfigError(_format_validation(path, e)) from e
-    return AgentSpec(header=parsed, prompt=body)
+    content = path.read_bytes()
+    version = hashlib.sha1(b"blob %d\0" % len(content) + content, usedforsecurity=False).hexdigest()[:12]
+    return AgentSpec(header=parsed, prompt=body, version=version)
 
 
 def load_environment(path: Path) -> Environment:

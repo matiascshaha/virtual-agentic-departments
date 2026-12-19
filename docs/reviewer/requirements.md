@@ -5,7 +5,7 @@
 ## 1. Summary
 
 The reviewer is the department's agent that reviews every pull request in the project's GitHub repos,
-decides how many people must approve each one, and blocks the merge until it passes. It follows only
+decides how many people must approve each one, and merges it once it passes. It follows only
 Anthropic's [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/)
 (October 2026). These requirements detail R40 of the [department's requirements](../requirements.md);
 their IDs start with RV so they don't clash with it. How it works is in [design.md](design.md).
@@ -20,9 +20,9 @@ person, the department is only as fast as that person; if none does, bugs reach 
 answer: agents review every change and catch the bugs, people approve only where the risk calls for
 it, and the rate of incidents shows whether quality holds.
 
-**User story.** A worker finishes a change and the manager opens a pull request. Within a minute the
-reviewer posts its findings on the lines they concern and says the change is Low risk. The manager
-fixes what was found, the reviewer closes those threads, and the manager merges, without me. A change
+**User story.** A worker finishes a change and opens a pull request. Within a minute the
+reviewer posts its findings on the lines they concern and says the change is Low risk. The worker
+fixes what was found, the reviewer closes those threads and merges the change, without me. A change
 to the CI workflows is High risk, so it waits for my approval on GitHub. When a bug still gets
 through, an agent reports it, the department fixes it and closes the gap that let it through, and I
 see the incident in the report.
@@ -54,7 +54,7 @@ mechanism not chosen.
 
 | ID | Requirement | Acceptance criteria | Status |
 | --- | --- | --- | --- |
-| RV1 | Every pull request is reviewed | **[restated]** Every open pull request in the project's repos is reviewed, whoever opened it, within about a minute of each new commit. A manager's pushes are reviewed once it calls `open_pull_request`. On a public repo, a pull request by someone without write access is reviewed only after someone reviews its newest commit on GitHub, or a manager asks. | Decided |
+| RV1 | Every pull request is reviewed | **[restated]** Every open pull request in the project's repos is reviewed, whoever opened it, within about a minute of each new commit. An agent's pushes are reviewed once it calls `open_pull_request`. On a public repo, a pull request by someone without write access is reviewed only after someone reviews its newest commit on GitHub, or a manager asks. | Decided |
 | RV2 | Findings are real bugs, not noise | **[restated]** Agents look at the same time, each with one question: does it solve its problem, fit the system, break something else, open a security hole. Other agents vote on each finding, and it needs most of the votes. Findings only about style, diagnostics or cleanup are dropped, then anything REVIEW.md rules out. The rest are posted on their lines as Important, Nit or Pre-existing. | Decided |
 | RV3 | A pull request can't change the rules it is judged by | **[restated]** CLAUDE.md, REVIEW.md and `.github/RISK.md` are read from the base branch. | Decided |
 | RV4 | Each repo chooses how hard it looks | **[restated]** `review: quick`, `standard` or `deep` per repo in `project.yaml`; `deep` asks each question twice, with five voters. | Decided |
@@ -73,9 +73,9 @@ mechanism not chosen.
 | ID | Requirement | Acceptance criteria | Status |
 | --- | --- | --- | --- |
 | RV9 | Nothing merges while something blocks | **[restated]** Blocked while a thread is open, a check fails, too few people approved, or a person's request for changes stands. A thread closes when a later commit fixes it, or with a reason. Two commit statuses show it: `vd/review` and `vd/approval`. | Decided |
-| RV10 | Managers merge through the reviewer | **[restated]** `merge` refuses while anything blocks, then merges one change at a time after the plan's commands pass again on the latest main. | Decided |
+| RV10 | The reviewer merges | It merges a change once nothing blocks it (RV9): by itself when no person is needed, or after the people it asked for approve. It merges one change at a time, after the repo's checks pass again on the latest main. No agent in the department merges to main (decided Dec 19). | Decided |
 | RV11 | People and other tools are held too | Branch protection requires both statuses and CI, branches up to date and conversations resolved. On VD's own repo all of it is on, with admin bypass as the switch: turning bypass off makes it binding for everyone. | Decided |
-| RV12 | Changes are checked before review | **[restated]** `open_pull_request` works only once the plan's commands pass, at least one in that repo, and an agent that did not write the change has read the diff. A repo's pre-commit checks, when it has them, run on every worker commit. | Decided |
+| RV12 | Changes are checked before review | **[restated]** `open_pull_request` works only once the plan's commands pass, at least one in that repo, and the change has passed the department's own code review, by an agent that did not write it ([R50](../requirements.md)). A repo's pre-commit checks, when it has them, run on every worker commit. | Decided |
 
 ### G4 The reviewer gets better, and we can tell
 
@@ -129,6 +129,8 @@ mechanism not chosen.
 
 ### Cross-cutting
 
+- Not built yet: managers still merge, through the reviewer (RV10), and only they can open pull requests.
+- The department's code review (R50) now checks each change against the plan and for code quality. Should the reviewer still ask whether a change solves its problem and fits the system (RV2), or leave that to R50 so nothing is checked twice?
 - No live run on a real pull request yet.
 
 ## 9. Future possibilities

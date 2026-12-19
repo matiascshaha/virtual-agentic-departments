@@ -125,7 +125,7 @@ so those rows have no agent. A review asks Claude several questions, and the row
 | `id`, `request_id` | `msg-1`, `req-42` | |
 | `sender`, `recipient` | | An agent's id, or `person` |
 | `text` | Use Postgres instead | |
-| `expects_reply` | `true` | Whether an agent asked the person something, and did not only tell them |
+| `expects_reply` | `true` | Whether the sender waits for an answer, and did not only tell something |
 | `created_at`, `sent_at`, `read_at` | | `sent_at` works as in `tasks`. `read_at` stops the same message from being shown twice. It stays empty for a message to the person, since VD cannot know |
 
 This covers messages between agents, questions to the person, and the person's answers and
@@ -225,15 +225,23 @@ conversation.
 - **Terminal:** `vd ask` starts a request. `vd reply "Also add refunds"` goes to the latest request
   sent from that folder on that computer. `--to` names another request, or one agent.
 
-**If the request is finished, VD opens it again.** It goes back to `working`, and the same manager gets the message
-and still has its memory. Its team branch was merged, so VD first merges the latest base into it. There is no time limit.
+**One rule for every agent: you can always write to it.** The same goes for agents that write to each other. A new
+request, task or scope starts a new session, and a message to an agent's id goes on with an existing one.
 
-**A follow-up can come just as the manager finishes.** Both change the manager's row, so one goes first. If the
-follow-up does, the manager finds it when it wants to close, and goes on. If the manager does, the
-follow-up opens the request again.
+| The agent | What happens to a message |
+| --- | --- |
+| Has work open | It is mail. A worker reads it while it works, a manager as its next turn |
+| Has finished | It becomes the agent's next task. The agent goes on with its memory, in the repos it worked in, and the request is open again |
 
-**VD does not send a message that nobody would read.** A worker that has finished gets no more turns, so
-`vd reply` says so, and how to reach the request's manager instead.
+There is no time limit. If the agent's manager had finished, the team branch was merged, so VD first merges the latest
+base into it.
+
+**The result goes to whoever wrote the message.** The agent's manager also hears of it if the work leaves
+something on the team branch that is not merged yet, so a question wakes nobody else. When nobody is at work any more,
+the request is finished again.
+
+**A message can come just as the agent finishes.** Both change the agent's row, so one goes first. Either way the message
+becomes the next task, and none is lost.
 
 ## 6. What stays in NATS at first
 

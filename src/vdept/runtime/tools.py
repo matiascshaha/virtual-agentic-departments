@@ -21,7 +21,7 @@ from .criteria import check_criteria
 from .mail import next_message
 from .plan import plan_file
 from .pull_request_tools import close_finding, merge_reviewed, open_pull_request
-from .shared import Outcome, Turn, log
+from .shared import Outcome, Turn
 from .team import describe
 
 
@@ -35,23 +35,18 @@ async def _start(turn: Turn, agent: Agent, task: Task, limit: int | None = None)
         ) from e
     except LockLost as e:
         raise ToolError("another copy has taken over your work, so nothing was started. End your turn now.") from e
-    try:
-        await turn.rt.send_task(task)
-    except Exception:
-        log.exception("could not send %s; trying again later", task.id)
+    await turn.rt.send_saved(task)
 
 
-async def _send(turn: Turn, to: str, text: str, expects_reply: bool = False) -> None:
-    """Save the message, then send it. If sending fails, the message goes out later."""
+async def _send(turn: Turn, to: str, text: str, expects_reply: bool = False) -> Task | Message:
+    """Save the message, then send it. If sending fails, the message goes out later. An agent that had finished gets it as a task."""
     message = Message(turn.me.request_id, turn.me.id, to, text, expects_reply)
     try:
-        await turn.rt.records.add_message(turn.lock, message)
+        saved = await turn.rt.records.add_message(message, turn.lock)
     except LockLost as e:
         raise ToolError("another copy has taken over your work, so nothing was sent. End your turn now.") from e
-    try:
-        await turn.rt.send_message(message)
-    except Exception:
-        log.exception("could not send %s; trying again later", message.id)
+    await turn.rt.send_saved(saved)
+    return saved
 
 
 # --- every agent -------------------------------------------------------------------------
@@ -118,16 +113,17 @@ def _send_message(turn: Turn) -> ToolSpec:
             agent = replace(me, id=new_id(role), role=role, manager_id=me.id, name="question")
             await _start(turn, agent, Task(agent.id, text, {"kind": "question"}))  # a new agent, so it never waits for another task
         else:
-            if rt.registry.is_manager(role) and target.status == "done":
-                raise ToolError(f"{to} is already finished and reads no more messages")
-            await _send(turn, target.id, text)
-            if not rt.registry.is_manager(role) and target.machine is None:
-                sent += " It is not working now: the message waits for its next task."
+            saved = await _send(turn, target.id, text, expects_reply=True)
+            if isinstance(saved, Task):
+                sent = f"Sent to {to}. It had finished, and now goes on with this, with its memory. Its result comes back to you."
+            elif not rt.registry.is_manager(role) and target.machine is None:
+                sent += " It has not started yet, and reads this when it does."
         return await _wait_for_reply(turn, wait) if wait > 0 else sent
 
     return ToolSpec(
         "send_message",
-        "Send a message to an agent at work (by its agent id), to a role (a new agent answers), or to 'human'. "
+        "Send a message to an agent by its agent id, to a role (a new agent answers), or to 'human'. An agent that has finished "
+        "goes on with its memory, for a question or a change that needs what it knows. "
         "Workers may wait up to wait_minutes for the reply.",
         schema(
             {

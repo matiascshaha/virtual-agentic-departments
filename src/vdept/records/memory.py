@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -10,7 +11,6 @@ from typing import Any
 
 from .base import (
     LOCK_SECONDS,
-    PERSON,
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
@@ -18,7 +18,6 @@ from .base import (
     LockLost,
     Member,
     Message,
-    NobodyReads,
     Overview,
     Request,
     Run,
@@ -138,26 +137,43 @@ class MemoryRecords:
         message = self._messages.get(message_id)
         return message and replace(message)
 
-    def _save_message(self, message: Message) -> None:
+    async def add_message(self, message: Message, lock: Lock | None = None) -> Task | Message:
+        if lock:
+            self._check(lock)
+        return self._deliver(message)
+
+    def _has_open_task(self, agent_id: str) -> bool:
+        return any(not task.is_finished for task in self._tasks_of(agent_id))
+
+    def _deliver(self, message: Message) -> Task | Message:
         self._messages[message.id] = replace(message)
         self._created[message.id] = time.monotonic()
+        agent = self._agents.get(message.recipient)
+        # A manager without an open task that is still "working" is about to close, and finds the message then.
+        if agent is None or agent.status == "working" or self._has_open_task(agent.id):
+            return message
+        return self._make_task(message)
 
-    def _reopen(self, agent_id: str) -> None:
-        self._agents[agent_id].status = "waiting"
-        task = self._tasks_of(agent_id)[-1]
-        task.status, task.is_finished = "working", False
+    def _task_from_mail(self, agent_id: str) -> Task | None:
+        unread = [m for m in self._messages.values() if m.recipient == agent_id and not m.is_read]
+        return self._make_task(unread[0]) if unread and not self._has_open_task(agent_id) else None
 
-    async def follow_up(self, message: Message) -> bool:
-        agent = self._agents[message.recipient]
-        is_first = agent.manager_id is None
-        if not is_first and all(task.is_finished for task in self._tasks_of(agent.id)):
-            raise NobodyReads(agent.id)
-        self._save_message(message)
-        if not is_first or agent.status != "done":
-            return False
-        self._reopen(agent.id)
-        self._set_request(agent, "working")
-        return True
+    def _make_task(self, message: Message) -> Task:
+        agent, task = self._agents[message.recipient], message.as_task(self._tasks_of(message.recipient))
+        self._add(agent, task)
+        self._messages[message.id].is_sent = self._messages[message.id].is_read = True
+        agent.status = "waiting"
+        if self._requests[agent.request_id].status == "done":
+            self._requests[agent.request_id].status = "working"
+            self._finished.pop(agent.request_id, None)
+        return task
+
+    def _close_request(self, request_id: str) -> None:
+        agents = [agent for agent in self._agents.values() if agent.request_id == request_id]
+        is_done = any(a.manager_id is None and a.status == "done" for a in agents)
+        if is_done and not any(self._has_open_task(a.id) for a in agents) and self._requests[request_id].status != "done":
+            self._requests[request_id].status = "done"
+            self._finished[request_id] = datetime.now(UTC)
 
     async def take(self, agent_id: str, machine: str) -> Lock | None:
         if agent_id not in self._agents or self._is_locked(agent_id):
@@ -194,10 +210,6 @@ class MemoryRecords:
                 raise TooManyOpen
         self._add(agent, task)
 
-    async def add_message(self, lock: Lock, message: Message) -> None:
-        self._check(lock)
-        self._save_message(message)
-
     async def mark_read(self, lock: Lock, message_ids: list[str]) -> None:
         self._check(lock)
         for message_id in message_ids:
@@ -221,7 +233,8 @@ class MemoryRecords:
         details: dict[str, Any] | None = None,
         following: tuple[Agent, Task] | None = None,
         read: str | None = None,
-    ) -> None:
+        tell: Sequence[Message] = (),
+    ) -> list[Task | Message]:
         agent, task = self._check(lock), self._tasks[task_id]
         task.status, task.result, task.is_finished = status, result, finished
         task.details = {key: value for key, value in task.details.items() if key != "failure"} | (details or {})
@@ -231,15 +244,20 @@ class MemoryRecords:
             self._add(*following)
         if read:
             await self.mark_read(lock, [read])
+        to_send = [self._deliver(message) for message in tell]
+        if finished and agent_status != "working":  # a manager is still working until close()
+            if next_task := self._task_from_mail(agent.id):
+                to_send.append(next_task)
+            self._close_request(agent.request_id)
+        return to_send
 
-    async def close(self, lock: Lock) -> bool:
+    async def close(self, lock: Lock) -> Task | None:
         agent = self._check(lock)
-        if any(m.recipient == agent.id and m.sender == PERSON and not m.is_read for m in self._messages.values()):
-            self._reopen(agent.id)
-            return False
         agent.status = "done"
         self._set_request(agent, "done")
-        return True
+        next_task = self._task_from_mail(agent.id)
+        self._close_request(agent.request_id)
+        return next_task
 
     async def set_failed_starts(self, lock: Lock, count: int) -> None:
         self._check(lock).failed_starts = count

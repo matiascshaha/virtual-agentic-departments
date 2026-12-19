@@ -7,6 +7,7 @@ machine that lost it can change nothing.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol
@@ -81,10 +82,15 @@ class Message:
     sender: str  # an agent's id, or PERSON
     recipient: str  # the same
     text: str
-    expects_reply: bool = False
+    expects_reply: bool = False  # whether the sender waits for an answer
     id: str = field(default_factory=lambda: new_id("msg"))
     is_sent: bool = False
     is_read: bool = False  # never set for the person: VD cannot know
+
+    def as_task(self, earlier: list[Task]) -> Task:
+        """The next task of an agent that had finished, in the repos of its earlier tasks. ``answer_to`` is who gets the result."""
+        details = {"from": self.sender, "repos": list(dict.fromkeys(repo for task in earlier for repo in task.details.get("repos") or []))}
+        return Task(self.recipient, self.text, details | ({"answer_to": self.sender} if self.expects_reply else {}))
 
 
 @dataclass
@@ -130,10 +136,6 @@ class LockLost(Exception):
         super().__init__(f"this machine no longer holds the lock on {lock.agent_id}")
 
 
-class NobodyReads(Exception):
-    """The agent has no work left, so it would never see the message."""
-
-
 class TooManyOpen(Exception):
     """The manager already has as many agents at work as it may have."""
 
@@ -173,12 +175,12 @@ class Records(Protocol):
 
     async def mark_message_sent(self, message_id: str) -> None: ...
 
-    # Messages.
+    # Messages. One for an agent with open work is mail. For an agent that has finished, it becomes the next task: the
+    # agent goes on with its memory, and its request is open again. Either way the answer is what to send now.
     async def get_message(self, message_id: str) -> Message | None: ...
 
-    async def follow_up(self, message: Message) -> bool:
-        """Save what the person writes to an agent. A request that was finished is open again: then the answer is True.
-        Raises NobodyReads for any other agent that has finished its work."""
+    async def add_message(self, message: Message, lock: Lock | None = None) -> Task | Message:
+        """An agent needs its lock to write. The person has none."""
 
     # The lock: it runs out unless it is renewed. A run that has not ended when the lock changes hands has crashed.
     async def take(self, agent_id: str, machine: str) -> Lock | None: ...
@@ -190,8 +192,6 @@ class Records(Protocol):
     # Changes. Each raises LockLost, and changes nothing, when the lock has been taken over.
     async def start(self, lock: Lock, agent: Agent, task: Task, limit: int | None = None) -> None:
         """Give a task to an agent, new or known. Raises TooManyOpen when ``limit`` others have not reported back."""
-
-    async def add_message(self, lock: Lock, message: Message) -> None: ...
 
     async def mark_read(self, lock: Lock, message_ids: list[str]) -> None: ...
 
@@ -210,12 +210,15 @@ class Records(Protocol):
         details: dict[str, Any] | None = None,
         following: tuple[Agent, Task] | None = None,
         read: str | None = None,
-    ) -> None:
-        """Save how a task went. In the same step: the agent and task that the result goes on to, and the message that led to it as read."""
+        tell: Sequence[Message] = (),
+    ) -> list[Task | Message]:
+        """Save how a task went. In the same step: the agent and task that the result goes on to, the message that led to
+        it as read, and messages about it. Returns what to send now: those messages, and the next task of a worker
+        that got a message too late to read it. A manager gets that from ``close``."""
 
-    async def close(self, lock: Lock) -> bool:
-        """Mark a manager as done and, for a first manager, the request. If the person wrote something that it has not
-        read, its task is open again instead, and the answer is False."""
+    async def close(self, lock: Lock) -> Task | None:
+        """Mark a manager as done and, for a first manager, the request. If a message came too late for it to read, that
+        is its next task instead, and the task is returned."""
 
     async def set_failed_starts(self, lock: Lock, count: int) -> None: ...
 

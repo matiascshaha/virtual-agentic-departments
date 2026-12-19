@@ -11,17 +11,17 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..backends.base import Delivery
 from ..department.config import AgentSpec
 from ..department.routing import resolve_route
-from ..git import Git, GitError, clone, git_env, install_commit_checks, push_work
+from ..git import Git, GitError, bring_up_to_date, clone, git_env, install_commit_checks, push_work
 from ..harness.base import HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, new_id
 from ..messages.naming import session_id, token
-from ..records.base import Agent, Lock, LockLost, Task
+from ..records.base import PERSON, Agent, Lock, LockLost, Task
 from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
 from .shared import Outcome, Runtime, Turn, log, run_agent, system_prompt
@@ -56,6 +56,7 @@ class Work:
     lock: Lock
     task: Task
     manager: Agent
+    repos: dict[str, Git] = field(default_factory=dict)
 
 
 class WorkerRunner:
@@ -129,6 +130,11 @@ class WorkerRunner:
         library = [rt.project.shared_library] if rt.project.shared_library else []
         wanted = list(dict.fromkeys(header.repos + list(task.details.get("repos") or []) + library))
         repos = await checkout_repos(rt, wanted, workspace / "repos", self.role, me.branch, me.base_branch)
+        work.repos = repos
+        if "from" in task.details and work.manager.status == "done":  # the team branch was merged, and its base has moved on since
+            for name, git in repos.items():
+                if note := await bring_up_to_date(git, me.branch, me.base_branch or rt.project.repo(name).branch):
+                    log.warning("%s: %s: %s", me.id, name, note)
         context = None
         if rt.project.context_repo and rt.project.repo(rt.project.context_repo):
             context = await clone(rt.project.repo(rt.project.context_repo), workspace / "context", self.role)
@@ -172,7 +178,14 @@ class WorkerRunner:
     def prompt(self, work: Work, repos: dict[str, Git]) -> str:
         me, task, manager = work.me, work.task, work.manager
         lines = []
-        if task.details.get("kind") == "question":
+        if sender := task.details.get("from"):
+            lines.append(f"{'The person' if sender == PERSON else f'Agent {sender}'} wrote to you:\n\n{task.instructions}")
+            lines.append(
+                "You had finished your earlier work, and this is a new task. Make the change, or answer the question, and call finish_task "
+                "with the answer or with what you changed."
+                + (" Whoever wrote to you gets that summary." if task.details.get("answer_to") else " Nobody waits for an answer.")
+            )
+        elif task.details.get("kind") == "question":
             lines.append(f"Message from {manager.role} (agent {manager.id}) about request {me.request_id}:\n\n{task.instructions}")
             lines.append("Answer it with finish_task(status='done', summary=<your answer>).")
         else:
@@ -198,18 +211,24 @@ class WorkerRunner:
     async def deliver(self, work: Work, status: str, summary: str, details: dict | None = None) -> None:
         """Save the result, then send it where its route says; by default back to the agent that assigned the task."""
         me, details, following = work.me, details or {}, None
-        target = resolve_route(self.rt.registry.routes, self.role, status)
+        is_message = "from" in work.task.details  # then the result goes to who wrote it, not along a route
+        tell = await self.rt.results(me, work.task, status, summary, work.repos) if is_message else []
+        target = None if is_message else resolve_route(self.rt.registry.routes, self.role, status)
         if target is not None and target != work.manager.role:
             agent = replace(me, id=new_id(target), role=target)
             task = Task(agent.id, f"Result from {self.role} (task {work.task.id}, {status}):\n\n{summary}")
             following = (agent, task)
             details["routed"] = {"role": target, "agent_id": agent.id, "task_id": task.id}
-        await self.rt.records.report(
-            work.lock, work.task.id, status, summary, finished=True, agent_status=status, details=details, following=following
+        to_send = await self.rt.records.report(
+            work.lock, work.task.id, status, summary, finished=True, agent_status=status, details=details, following=following, tell=tell
         )
+        for item in to_send:
+            await self.rt.send_saved(item)
         await self.tell(me, await self.rt.records.get_task(work.task.id))
 
     async def tell(self, me: Agent, task: Task) -> None:
+        if "from" in task.details:
+            return  # its result was saved as messages, and those go out later by themselves
         await self.rt.report_back(me, task)
         if routed := task.details.get("routed"):
             following = await self.rt.records.get_task(routed["task_id"])

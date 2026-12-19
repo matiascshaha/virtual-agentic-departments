@@ -182,6 +182,14 @@ async def bring_up_to_date(git: Git, branch: str, base: str) -> str | None:
     return None if pushed.ok else f"could not push to {branch}: {pushed.output.strip()[-500:]}"
 
 
+async def has_unmerged_work(git: Git, branch: str, base: str) -> bool:
+    """Whether the branch changes anything that its base does not have yet."""
+    await git("fetch", "-q", "origin", check=False)
+    if not await git.remote_branch_exists(branch):
+        return False
+    return not (await git("diff", "--quiet", f"origin/{base}...origin/{branch}", check=False)).ok
+
+
 async def install_commit_checks(git: Git) -> None:
     if not (git.path / ".pre-commit-config.yaml").exists():
         return

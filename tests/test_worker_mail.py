@@ -11,6 +11,7 @@ from test_flow import TIMEOUT, collect_until_final, running
 from vdept.channels.terminal import send_reply, send_request
 from vdept.harness.base import HarnessRequest
 from vdept.harness.claude import MAIL_EVENTS, _mail_hooks
+from vdept.records.base import PERSON, Message
 
 
 @pytest.fixture(params=["memory", "real"])
@@ -36,6 +37,10 @@ def manager_of(task: str, **assign):
 
 def address_of(request) -> str:
     return request.prompt.split("Your agent id: ")[1].split(". ")[0]
+
+
+async def request_of(rt, request) -> str:
+    return (await rt.records.get_agent(address_of(request))).request_id
 
 
 def agent_id(reply: str) -> str:
@@ -137,64 +142,50 @@ async def test_a_retry_gets_the_mail_of_the_failed_run_again(department, backend
     assert len(attempts) == 2
 
 
-async def test_mail_for_an_idle_worker_waits_for_its_next_task_and_is_read_once(department, backend):
-    shown, notes, address = [], [], []
+async def test_a_worker_that_has_finished_goes_on_with_a_message_and_answers_who_wrote_it(department, backend):
+    notes, turns = [], []
 
     async def manager(request, call):
         if "A person sent a new request" in request.prompt:
-            address.append(agent_id(await call("assign_task", role="worker", task="first")))
-            return "assigned"
-        if len(shown) < 3:
-            for _ in range(100):  # until the worker's copy has let go of it
-                if (await rt.records.get_agent(address[0])).machine is None:
-                    break
-                await asyncio.sleep(0.05)
-            if len(shown) == 1:
-                notes.append(await call("send_message", to=address[0], text="Mind the tests"))
-            await call("assign_task", role="worker", task="more", agent=address[0])
-            return "assigned again"
-        await call("finish", status="blocked", summary="all done")
-        return "reported"
+            await call("assign_task", role="worker", task="first")
+        elif len(turns) == 1:
+            notes.append(await call("send_message", to=address_of(turns[0]), text="Why Postgres?"))
+        else:
+            await call("finish", status="blocked", summary=request.prompt)
+        return "ok"
 
     async def worker(request, call):
-        shown.append(await request.new_mail())
-        return await call("finish_task", status="done", summary="ok")
+        turns.append(request)
+        return await call("finish_task", status="done", summary="ok" if len(turns) == 1 else "Because of the locks")
 
     rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend)
-    await run_request(rt)
-    assert "It is not working now" in notes[0]
-    assert shown[0] == "" and "Mind the tests" in shown[1] and shown[2] == ""
+    answer = await run_request(rt)
+    assert "It had finished, and now goes on with this, with its memory" in notes[0]
+    assert len(turns) == 2 and turns[0].session_id == turns[1].session_id and "wrote to you:\n\nWhy Postgres?" in turns[1].prompt
+    assert f"Message from worker (agent {address_of(turns[0])})" in answer and "Because of the locks" in answer
 
 
 async def test_mail_that_is_sent_twice_is_read_once(department, backend):
-    shown, address = [], []
+    shown, sent = [], []
 
     async def manager(request, call):
         if "A person sent a new request" in request.prompt:
-            address.append(agent_id(await call("assign_task", role="worker", task="first")))
+            await call("assign_task", role="worker", task="first")
         elif len(shown) == 1:
-            await rt.send_message(message)
-            await call("assign_task", role="worker", task="second", agent=address[0])
+            await rt.send_message(sent[0])
+            await call("assign_task", role="worker", task="second", agent=sent[0].recipient)
         else:
             await call("finish", status="blocked", summary="all done")
         return "ok"
 
     async def worker(request, call):
         if not shown:
-            await answer(rt, address_of(request), "Blue")
+            sent.append(await rt.records.add_message(Message(await request_of(rt, request), PERSON, address_of(request), "Blue")))
+            await rt.send_message(sent[0])
         shown.append(await until_mail(request, "Blue") if not shown else await request.new_mail())
         return await call("finish_task", status="done", summary="ok")
 
     rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend)
-    message = None
-    follow_up = rt.records.follow_up
-
-    async def keep(sent):
-        nonlocal message
-        message = sent
-        return await follow_up(sent)
-
-    rt.records.follow_up = keep
     await run_request(rt)
     assert "Blue" in shown[0] and shown[1] == ""
 

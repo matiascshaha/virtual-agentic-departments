@@ -16,6 +16,7 @@ from pathlib import Path
 
 import typer
 
+from .backends.base import Backend
 from .channels import terminal
 from .department.config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, load_project
 from .messages.envelope import Envelope
@@ -412,13 +413,13 @@ def ask(
         request_id = await terminal.send_request(backend, names, manager, text, conversation=terminal.conversation())
         typer.echo(f'Sent {request_id} to {manager}. To add something later, from this folder: vd reply "..."')
         if wait:
-            await _watch(stream, request_id)
+            await _watch(stream, backend, request_id)
         await backend.close()
 
     asyncio.run(main())
 
 
-async def _watch(stream: AsyncGenerator[Envelope], request_id: str) -> None:
+async def _watch(stream: AsyncGenerator[Envelope], backend: Backend, request_id: str) -> None:
     """Print what the agents tell the person, until the request is done."""
     with contextlib.suppress(KeyboardInterrupt, asyncio.CancelledError):
         async with contextlib.aclosing(stream):  # before the connection it reads from closes
@@ -426,7 +427,7 @@ async def _watch(stream: AsyncGenerator[Envelope], request_id: str) -> None:
                 if env.request_id != request_id:
                     continue
                 typer.echo("\n" + terminal.render(env))
-                if terminal.is_final(env):
+                if terminal.is_final(env) or await backend.records.request_status(request_id) == "done":
                     break
 
 
@@ -439,7 +440,7 @@ def reply(
     database: str = DatabaseOpt,
     wait: bool = typer.Option(None, help="Stay and print updates until the request is done. Default: only if it had finished."),
 ) -> None:
-    """Answer an agent, or follow up on a request, also when it is finished (R47)."""
+    """Write to an agent or a request, also when it has finished: it goes on with its memory (R47)."""
     from .department.validate import validate
 
     dept, issues = validate(path.resolve())
@@ -454,12 +455,12 @@ def reply(
             if recipient is None:
                 _fail("No request was sent from this folder. Give a request or an agent with --to; `vd status` lists them.")
             stream = terminal.outbox(backend.bus, names)
-            agent, is_reopened = await terminal.send_reply(backend, names, managers, recipient, text)
-            again = ", which had finished and is open again" if is_reopened else ""
-            typer.echo(f"Sent to {agent.id} for {agent.request_id}{again}.")
-            if is_reopened if wait is None else wait:
-                await _watch(stream, agent.request_id)
-        except terminal.NobodyToTell as e:
+            agent, had_finished = await terminal.send_reply(backend, names, managers, recipient, text)
+            again = " It had finished, and now goes on." if had_finished else ""
+            typer.echo(f"Sent to {agent.id} for {agent.request_id}.{again}")
+            if had_finished if wait is None else wait:
+                await _watch(stream, backend, agent.request_id)
+        except terminal.NoSuchAgent as e:
             _fail(str(e))
         finally:
             await backend.close()

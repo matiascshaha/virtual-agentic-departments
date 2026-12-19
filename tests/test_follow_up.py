@@ -11,7 +11,7 @@ from test_agent_ids import is_new
 from test_flow import TIMEOUT, running, wait_closed
 from typer.testing import CliRunner
 
-from vdept.channels.terminal import NobodyToTell, is_final, outbox, render, send_reply, send_request
+from vdept.channels.terminal import NoSuchAgent, is_final, outbox, render, send_reply, send_request
 from vdept.cli import app
 from vdept.git import run
 from vdept.messages.naming import Names
@@ -147,7 +147,7 @@ async def test_a_message_that_was_saved_but_not_sent_goes_out_later_and_is_read_
     request_id = await send_request(backend, rt.names, "manager", "x")
     agent = await backend.records.first_manager(request_id)
     message = Message(request_id, PERSON, agent.id, "Also add refunds")
-    await backend.records.follow_up(message)  # and then the person's terminal crashes
+    await backend.records.add_message(message)  # and then the person's terminal crashes
     async with running(rt, ["manager"]):
         await asyncio.wait_for(rest.wait(), TIMEOUT)
         async with asyncio.timeout(TIMEOUT):
@@ -160,27 +160,130 @@ async def test_a_message_that_was_saved_but_not_sent_goes_out_later_and_is_read_
     assert len(prompts) == 2 and "Also add refunds" in prompts[1]
 
 
-async def test_the_person_is_told_when_nobody_would_read_the_message(department, backend):
+async def finished_request(rt, text: str = "x") -> tuple[str, str]:
+    """Send a request and see it through. Returns its id and its worker's."""
+    request_id = await send_request(rt.backend, rt.names, "manager", text)
+    await reports(rt, request_id, 1)
+    await done(rt, request_id)
+    [_, member] = (await rt.records.overview(request_id)).members
+    return request_id, member.agent.id
+
+
+async def told(rt, request_id: str, count: int) -> list[tuple[str, str]]:
+    """The first things the person hears: who says it, and what."""
+    found = []
+    async with asyncio.timeout(TIMEOUT):
+        async for env in outbox(rt.backend.bus, rt.names, request_id, from_start=True):
+            found.append((env.from_, env.payload.get("text") or env.payload.get("summary")))
+            if len(found) == count:
+                return found
+
+
+async def test_a_question_to_a_finished_worker_is_answered_without_its_manager(department, backend):
+    """The person gets the answer, and the request is finished again."""
+    managing, working = [], []
+
+    async def manager(request, call):
+        managing.append(request)
+        if is_new(request):
+            return await call("assign_task", role="worker", task="Build it")
+        await call("update_plan", markdown=REVIEWED)
+        return await call("finish", status="done", summary="shipped")
+
+    async def worker(request, call):
+        working.append(request)
+        return await call("finish_task", status="done", summary="built" if len(working) == 1 else "Because of the locks")
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend)
+    async with running(rt, ["manager", "worker"]):
+        request_id, worker_id = await finished_request(rt)
+        turns = len(managing)
+        agent, had_finished = await reply(rt, worker_id, "Why Postgres?")
+        assert (agent.id, had_finished) == (worker_id, True)
+        assert await told(rt, request_id, 2) == [("manager", "shipped"), ("worker", "Because of the locks")]
+        assert await backend.records.request_status(request_id) == "done", "so `vd reply` can stop waiting"
+    assert len(managing) == turns and working[0].session_id == working[1].session_id
+    assert "The person wrote to you:\n\nWhy Postgres?" in working[1].prompt
+    with pytest.raises(NoSuchAgent, match="no agent or request"):
+        await reply(rt, "worker-nobody", "Blue")
+
+
+async def test_a_change_by_a_finished_worker_is_merged_by_its_manager(department, remotes, backend, tmp_path):
+    """The worker starts from the latest main, in the repo of its earlier task. The manager hears of it and goes on."""
+    managing, working = [], []
+
+    async def manager(request, call):
+        managing.append(request.prompt)
+        if is_new(request):
+            return await call("assign_task", role="worker", task="Build it", repos=["backend"])
+        await call("update_plan", markdown=PLAN.format(file=f"part{len(working)}.txt"))
+        await call("merge", repo="backend")
+        return await call("finish", status="done", summary=f"merged {len(working)}")
+
+    async def worker(request, call):
+        working.append(request)
+        repo = request.cwd / "repos" / "backend"
+        assert len(working) == 1 or (repo / "later.txt").exists(), "it starts from the latest main"
+        (repo / f"part{len(working)}.txt").write_text("x\n")
+        return await call("finish_task", status="done", summary=f"built part {len(working)}")
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend)
+    async with running(rt, ["manager", "worker"]):
+        request_id, worker_id = await finished_request(rt)
+        await change_main(department, remotes, tmp_path)
+        await reply(rt, worker_id, "Make the button blue")
+        assert await reports(rt, request_id, 2) == ["merged 1", "merged 2"]
+        await done(rt, request_id)
+        assert ("worker", "built part 2") in await told(rt, request_id, 3)
+    assert (
+        f"Agent {worker_id} wrote:" in managing[-1] and "built part 2" in managing[-1] and "is not merged yet, in: backend" in managing[-1]
+    )
+    for name in ("part1.txt", "later.txt", "part2.txt"):
+        assert read_remote_file(remotes / "backend.git", "main", name) is not None
+    assert await backend.records.request_status(request_id) == "done"
+
+
+async def test_a_question_to_a_finished_scope_does_not_wake_the_manager_above_it(department, backend):
+    prompts = []
+
+    async def manager(request, call):
+        prompts.append(request.prompt)
+        if is_new(request):
+            return await call("delegate_scope", name="payments", task="Build it")
+        await call("update_plan", markdown=REVIEWED)
+        return await call("finish", status="done", summary="Because" if "Why?" in request.prompt else "shipped")
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
+    async with running(rt, ["manager"]):
+        request_id, scope_id = await finished_request(rt)
+        turns = len(prompts)
+        await reply(rt, scope_id, "Why?")
+        assert await told(rt, request_id, 2) == [("manager", "shipped"), ("manager", "Because")]
+        assert await backend.records.request_status(request_id) == "done", "so `vd reply` can stop waiting"
+    assert len(prompts) == turns + 1 and "You had finished this scope, and it is open again" in prompts[-1]
+
+
+async def test_a_finished_worker_that_fails_tells_the_person(department, backend):
+    working = []
+
     async def manager(request, call):
         if is_new(request):
             return await call("assign_task", role="worker", task="Build it")
         await call("update_plan", markdown=REVIEWED)
-        return await call("finish", status="done", summary="ok")
+        return await call("finish", status="done", summary="shipped")
 
     async def worker(request, call):
+        working.append(request)
+        if len(working) > 1:
+            raise RuntimeError("out of budget")
         return await call("finish_task", status="done", summary="built")
 
     rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend)
     async with running(rt, ["manager", "worker"]):
-        request_id = await send_request(backend, rt.names, "manager", "x")
-        await reports(rt, request_id, 1)
-        await done(rt, request_id)
-    [_, member] = (await backend.records.overview(request_id)).members
-    with pytest.raises(NobodyToTell, match=f"would not read it.*--to {request_id}"):
-        await reply(rt, member.agent.id, "Blue")
-    with pytest.raises(NobodyToTell, match="no agent or request"):
-        await reply(rt, "worker-nobody", "Blue")
-    assert await backend.records.request_status(request_id) == "done"
+        request_id, worker_id = await finished_request(rt)
+        await reply(rt, worker_id, "Make it blue")
+        [_, (who, text)] = await told(rt, request_id, 2)
+        assert who == "worker" and "out of budget" in text
 
 
 async def test_what_agents_write_is_in_the_records(department, backend):
@@ -228,10 +331,10 @@ def test_vd_reply_goes_to_the_latest_request_of_the_folder(department, nats_url,
         lock, task = await records.take(boss.id, "a"), await records.latest_task(boss.id)
         await records.mark_read(lock, [row["id"] for row in await records.pool.fetch("select id from messages")])
         await records.report(lock, task.id, "done", "ok", finished=True, agent_status="working")
-        assert await records.close(lock)
+        assert await records.close(lock) is None
         await records.release(lock)
         await records.aclose()
 
     asyncio.run(finish_latest())
     again = vd("a", "reply", "And coupons", "--no-wait")
-    assert request_of(again) == latest and "had finished and is open again" in again.output
+    assert request_of(again) == latest and "had finished, and now goes on" in again.output

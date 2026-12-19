@@ -14,7 +14,7 @@ from collections.abc import Collection
 from ..backends.base import Backend
 from ..messages.envelope import Envelope
 from ..messages.naming import Names
-from ..records.base import Message, Task
+from ..records.base import PERSON, Message, Task
 
 NOTICE_RETRY_DELAYS = (0.5, 2.0, 5.0)
 
@@ -24,13 +24,17 @@ log = logging.getLogger("vdept")
 async def send_task(backend: Backend, names: Names, task: Task) -> None:
     """Tell the role's machines that a saved task is waiting."""
     agent = await backend.records.get_agent(task.agent_id)
-    ids = dict(request_id=agent.request_id, agent_id=agent.id, task_id=task.id, to=agent.role)
-    if agent.manager_id is None:
-        subject, env = names.requests(agent.role), Envelope(type="request.new", from_="human", **ids)
-    else:
-        sender = await backend.records.get_agent(agent.manager_id)
-        subject, env = names.tasks(agent.role), Envelope(type="task.assigned", from_=sender.role, reply_to=sender.id, **ids)
-    await backend.bus.publish(subject, env.to_bytes())
+    sender = await backend.records.get_agent(task.details.get("from") or agent.manager_id or PERSON)
+    env = Envelope(
+        type="task.assigned" if agent.manager_id else "request.new",
+        request_id=agent.request_id,
+        agent_id=agent.id,
+        task_id=task.id,
+        from_=sender.role if sender else "human",
+        to=agent.role,
+        reply_to=sender and sender.id,
+    )
+    await backend.bus.publish(names.tasks(agent.role) if agent.manager_id else names.requests(agent.role), env.to_bytes())
     await backend.records.mark_sent(task.id)
 
 
@@ -46,6 +50,17 @@ async def send_message(backend: Backend, names: Names, managers: Collection[str]
         env = Envelope(type="human.question", to="human", reply_to=sender.id, payload=payload, **common)
         await backend.bus.publish(names.humans_outbox, env.to_bytes())
     await backend.records.mark_message_sent(message.id)
+
+
+async def send_saved(backend: Backend, names: Names, managers: Collection[str], item: Task | Message) -> None:
+    """Send what was just saved. If that fails, a running manager sends it later."""
+    try:
+        if isinstance(item, Task):
+            await send_task(backend, names, item)
+        else:
+            await send_message(backend, names, managers, item)
+    except Exception:
+        log.exception("could not send %s; it is saved, and goes out later", item.id)
 
 
 async def send_unsent(backend: Backend, names: Names, managers: Collection[str]) -> None:

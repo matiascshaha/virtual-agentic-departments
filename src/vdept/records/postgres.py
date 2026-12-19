@@ -8,7 +8,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from importlib import resources
 from typing import Any
 
@@ -16,7 +16,6 @@ import asyncpg
 
 from .base import (
     LOCK_SECONDS,
-    PERSON,
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
@@ -24,7 +23,6 @@ from .base import (
     LockLost,
     Member,
     Message,
-    NobodyReads,
     Overview,
     Request,
     Run,
@@ -147,20 +145,11 @@ class PostgresRecords:
         row = await self.pool.fetchrow(f"select {MESSAGE} from messages where id = $1", message_id)
         return row and Message(**dict(row))
 
-    async def follow_up(self, message: Message) -> bool:
-        async with self._changing() as db:
-            agent = await db.fetchrow("select request_id, manager_id, status from agents where id = $1 for update", message.recipient)
-            is_first = agent["manager_id"] is None
-            if not is_first and not await db.fetchval(
-                "select exists (select from tasks where agent_id = $1 and finished_at is null)", message.recipient
-            ):
-                raise NobodyReads(message.recipient)
-            await _add_message(db, message)
-            if not is_first or agent["status"] != "done":  # one that is finishing right now finds the message in close()
-                return False
-            await _reopen(db, message.recipient)
-            await db.execute("update requests set status = 'working', finished_at = null where id = $1", agent["request_id"])
-            return True
+    async def add_message(self, message: Message, lock: Lock | None = None) -> Task | Message:
+        async with self._holding(lock, message.recipient) if lock else self._changing() as db:
+            if not lock:
+                await _keep(db, message.recipient)
+            return await _deliver(db, message)
 
     async def take(self, agent_id: str, machine: str) -> Lock | None:
         async with self.pool.acquire() as db, db.transaction():
@@ -196,13 +185,12 @@ class PostgresRecords:
                 await db.execute("update agents set locked_until = null where id = $1", lock.agent_id)
 
     @contextlib.asynccontextmanager
-    async def _holding(self, lock: Lock) -> AsyncIterator[asyncpg.Connection]:
-        """A transaction in which the lock cannot change hands."""
-        async with self.pool.acquire() as db, db.transaction():
+    async def _holding(self, lock: Lock, *others: str) -> AsyncIterator[asyncpg.Connection]:
+        """A transaction in which the lock cannot change hands, and the agents to write to cannot start or finish anything."""
+        async with self._changing() as db:
+            await _keep(db, lock.agent_id, *others)
             held = await db.fetchval(
-                "select true from agents where id = $1 and lock_number = $2 and locked_until is not null for update",
-                lock.agent_id,
-                lock.number,
+                "select true from agents where id = $1 and lock_number = $2 and locked_until is not null", lock.agent_id, lock.number
             )
             if not held:
                 raise LockLost(lock)
@@ -220,10 +208,6 @@ class PostgresRecords:
                 if others >= limit:
                     raise TooManyOpen
             await _add(db, agent, task)
-
-    async def add_message(self, lock: Lock, message: Message) -> None:
-        async with self._holding(lock) as db:
-            await _add_message(db, message)
 
     async def mark_read(self, lock: Lock, message_ids: list[str]) -> None:
         async with self._holding(lock) as db:
@@ -246,8 +230,9 @@ class PostgresRecords:
         details: dict[str, Any] | None = None,
         following: tuple[Agent, Task] | None = None,
         read: str | None = None,
-    ) -> None:
-        async with self._holding(lock) as db:
+        tell: Sequence[Message] = (),
+    ) -> list[Task | Message]:
+        async with self._holding(lock, *(message.recipient for message in tell)) as db:
             await db.execute(
                 """update tasks set status = $2, result = $3, details = (details - 'failure') || $4::jsonb,
                    finished_at = case when $5 then now() end where id = $1""",
@@ -262,16 +247,19 @@ class PostgresRecords:
                 await _add(db, *following)
             if read:
                 await _mark_read(db, [read])
+            to_send = [await _deliver(db, message) for message in tell]
+            if finished and agent_status != "working":  # a manager is still working until close()
+                if next_task := await _task_from_mail(db, lock.agent_id):
+                    to_send.append(next_task)
+                await _close_request(db, lock.agent_id)
+            return to_send
 
-    async def close(self, lock: Lock) -> bool:
+    async def close(self, lock: Lock) -> Task | None:
         async with self._holding(lock) as db:
-            if await db.fetchval(
-                "select exists (select from messages where recipient = $1 and sender = $2 and read_at is null)", lock.agent_id, PERSON
-            ):
-                await _reopen(db, lock.agent_id)
-                return False
             await _set_status(db, lock, "done")
-            return True
+            next_task = await _task_from_mail(db, lock.agent_id)
+            await _close_request(db, lock.agent_id)
+            return next_task
 
     async def set_failed_starts(self, lock: Lock, count: int) -> None:
         async with self._holding(lock) as db:
@@ -327,10 +315,14 @@ async def _add(db: asyncpg.Connection, agent: Agent, task: Task) -> None:
         agent.branch,
         agent.base_branch,
     )
+    await _add_task(db, task)
+
+
+async def _add_task(db: asyncpg.Connection, task: Task) -> None:
     await db.execute(
         "insert into tasks (id, agent_id, instructions, details) values ($1, $2, $3, $4::jsonb)",
         task.id,
-        agent.id,
+        task.agent_id,
         task.instructions,
         json.dumps(task.details),
     )
@@ -352,12 +344,54 @@ async def _mark_read(db: asyncpg.Connection, message_ids: list[str]) -> None:
     await db.execute("update messages set read_at = now() where id = any($1::text[]) and read_at is null", message_ids)
 
 
-async def _reopen(db: asyncpg.Connection, agent_id: str) -> None:
-    await db.execute("update agents set status = 'waiting' where id = $1", agent_id)
+async def _keep(db: asyncpg.Connection, *agent_ids: str) -> None:
+    """Lock the agents' rows, always in the same order, so that two agents who write to each other do not wait for each other."""
+    await db.execute("select from agents where id = any($1::text[]) order by id for no key update", agent_ids)
+
+
+async def _has_open_task(db: asyncpg.Connection, agent_id: str) -> bool:
+    return await db.fetchval("select exists (select from tasks where agent_id = $1 and finished_at is null)", agent_id)
+
+
+async def _deliver(db: asyncpg.Connection, message: Message) -> Task | Message:
+    await _add_message(db, message)
+    status = await db.fetchval("select status from agents where id = $1", message.recipient)
+    # A manager without an open task that is still "working" is about to close, and finds the message then.
+    if status is None or status == "working" or await _has_open_task(db, message.recipient):
+        return message
+    return await _make_task(db, message)
+
+
+async def _task_from_mail(db: asyncpg.Connection, agent_id: str) -> Task | None:
+    """The oldest message that came too late for the work that just ended. The agent reads the others during this next task."""
+    row = await db.fetchrow(
+        f"select {MESSAGE} from messages where recipient = $1 and read_at is null order by created_at limit 1", agent_id
+    )
+    if row is None or await _has_open_task(db, agent_id):
+        return None
+    return await _make_task(db, Message(**dict(row)))
+
+
+async def _make_task(db: asyncpg.Connection, message: Message) -> Task:
+    earlier = await db.fetch(f"select {TASK} from tasks where agent_id = $1 order by created_at", message.recipient)
+    task = message.as_task([_task(row) for row in earlier])
+    await _add_task(db, task)
+    await db.execute("update messages set sent_at = now(), read_at = now() where id = $1", message.id)
+    request_id = await db.fetchval("update agents set status = 'waiting' where id = $1 returning request_id", message.recipient)
+    await db.execute("update requests set status = 'working', finished_at = null where id = $1 and status = 'done'", request_id)
+    return task
+
+
+async def _close_request(db: asyncpg.Connection, agent_id: str) -> None:
+    """An agent that went on after its request was done has finished: the request is done again, unless somebody else is still at it."""
+    request_id = await db.fetchval(
+        "select id from requests where id = (select request_id from agents where id = $1) for no key update", agent_id
+    )
     await db.execute(
-        """update tasks set status = 'working', finished_at = null
-           where id = (select id from tasks where agent_id = $1 order by created_at desc limit 1)""",
-        agent_id,
+        """update requests set status = 'done', finished_at = now() where id = $1 and status <> 'done'
+           and exists (select from agents where request_id = $1 and manager_id is null and status = 'done')
+           and not exists (select from tasks join agents on agents.id = agent_id where request_id = $1 and tasks.finished_at is null)""",
+        request_id,
     )
 
 

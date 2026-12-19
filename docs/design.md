@@ -127,9 +127,9 @@ is open by default; an optional `relationships` list narrows it (R24).
 with the asker's id, and `vd reply --to <agent> "text"` drops the answer into that agent's mailbox.
 For a manager the answer starts a new turn. A worker sees it while it works.
 
-**A person can go on with a request, even a finished one.** `vd reply "Also add refunds"` goes to the manager of
-the latest request sent from that folder (R47). A finished request is opened again, and the same manager goes on
-with its memory ([Database design](database.md#5-following-up-r47)).
+**Anyone can write to any agent, also when it has finished.** `vd reply "Also add refunds"` goes to the manager of
+the latest request sent from that folder (R47), and `--to` names any agent. Agents do the same with `send_message`. An
+agent that had finished goes on with its memory, and whoever wrote gets the result ([Database design](database.md#5-following-up-r47)).
 
 **A worker hears new messages while it works.** The runner checks its mailbox after each tool
 call, and once more when the worker is about to stop, and shows it what came in (R45). So a manager can

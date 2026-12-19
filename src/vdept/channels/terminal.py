@@ -7,7 +7,6 @@ person writes next goes to the same request's manager (R47), or to the agent the
 
 from __future__ import annotations
 
-import logging
 import socket
 from collections.abc import AsyncIterator, Collection
 from contextlib import aclosing
@@ -16,14 +15,12 @@ from pathlib import Path
 from ..backends.base import Backend, Bus
 from ..messages.envelope import Envelope, new_id
 from ..messages.naming import Names, token
-from ..records.base import PERSON, Agent, Message, NobodyReads, Task
-from ..runtime.sending import send_message, send_task
-
-log = logging.getLogger("vdept")
+from ..records.base import PERSON, Agent, Message, Task
+from ..runtime.sending import send_saved, send_task
 
 
-class NobodyToTell(Exception):
-    """There is no agent that would read this message."""
+class NoSuchAgent(Exception):
+    pass
 
 
 def conversation() -> str:
@@ -43,24 +40,15 @@ async def send_request(
 
 
 async def send_reply(backend: Backend, names: Names, managers: Collection[str], to: str, text: str) -> tuple[Agent, bool]:
-    """Send what the person writes to an agent, or to a request's manager. Returns the agent, and whether its request
-    had finished and is now open again."""
+    """Send what the person writes to an agent, or to a request's manager. Returns the agent, and whether it
+    had finished and now goes on."""
     records = backend.records
     agent = await records.first_manager(to) or await records.get_agent(to)
     if agent is None:
-        raise NobodyToTell(f"There is no agent or request {to!r}. Copy the id as it was shown.")
-    message = Message(agent.request_id, PERSON, agent.id, text)
-    try:
-        is_reopened = await records.follow_up(message)
-    except NobodyReads as e:
-        raise NobodyToTell(
-            f"Not sent: {agent.id} has finished and would not read it. Write to the manager of its request with --to {agent.request_id}."
-        ) from e
-    try:
-        await send_message(backend, names, managers, message)
-    except Exception:
-        log.exception("the message is saved, but could not be sent yet; a running manager sends it later")
-    return agent, is_reopened
+        raise NoSuchAgent(f"There is no agent or request {to!r}. Copy the id as it was shown.")
+    saved = await records.add_message(Message(agent.request_id, PERSON, agent.id, text, expects_reply=True))
+    await send_saved(backend, names, managers, saved)
+    return agent, isinstance(saved, Task)
 
 
 async def outbox(bus: Bus, names: Names, request_id: str | None = None, from_start: bool = False) -> AsyncIterator[Envelope]:

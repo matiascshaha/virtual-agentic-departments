@@ -144,6 +144,7 @@ async def test_each_agent_is_given_the_text_of_its_file_and_its_skills(departmen
 async def test_request_planned_built_reviewed_merged(department, remotes):
     log: list[str] = []
     rt, harness = make_runtime(department, {"manager": manager_script(log), "worker": worker})
+    harness.answers = lambda question: {"problems": [], "suggestions": []}  # the code review passes (R50)
     async with running(rt):
         req = await send_request(rt.backend, rt.names, "manager", "Add a hello file")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
@@ -169,13 +170,15 @@ async def test_request_planned_built_reviewed_merged(department, remotes):
     assert await rt.records.request_status(req) == "done"
     team = await rt.records.team(final.reply_to)
     assert [(m.agent.role, m.agent.name, m.is_open) for m in team] == [("worker", "hello", False), ("worker", "review", False)]
-    assert [(m.task.status, m.task.result) for m in team] == [("done", "added hello.txt"), ("done", "approved")]
+    assert [(m.task.status, m.task.result.split("\n\n")[0]) for m in team] == [("done", "added hello.txt"), ("done", "approved")]
 
     members = (await rt.records.overview(req)).members
-    assert [(m.agent.role, m.state, len(m.runs)) for m in members] == [("manager", "done", 3), ("worker", "done", 1), ("worker", "done", 1)]
+    assert [(m.agent.role, m.state, len(m.runs)) for m in members] == [("manager", "done", 3), ("worker", "done", 2), ("worker", "done", 1)]
     runs = [run for m in members for run in m.runs]
     assert all((run.result, run.cost_usd, run.version) == ("done", 0.01, rt.agents[run.role].version) for run in runs)
     assert [run.task_id for run in members[0].runs] == [members[0].task.id, None, None], "only the first run is about its own task"
+    assert [run.about for run in members[1].runs] == ["", "code review"], "the worker that changed a file had its change reviewed"
+    assert members[1].task.result.endswith("The code review passed after 1 review(s).")
 
     evs = await events(rt)
     done = [(e.agent, e.type) for e in evs if e.type in ("done", "failed", "blocked")]

@@ -20,8 +20,9 @@ from ..department.routing import resolve_route
 from ..git import Git, GitError, bring_up_to_date, clone, git_env, install_commit_checks, push_work
 from ..harness.base import HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, new_id
-from ..messages.naming import session_id, token
+from ..messages.naming import token
 from ..records.base import PERSON, Agent, Lock, LockLost, Task
+from ..records.sessions import AgentSession
 from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
 from .shared import Outcome, Runtime, Turn, log, run_agent, system_prompt
@@ -139,14 +140,15 @@ class WorkerRunner:
         if rt.project.context_repo and rt.project.repo(rt.project.context_repo):
             context = await clone(rt.project.repo(rt.project.context_repo), workspace / "context", self.role)
         turn = Turn(rt=rt, agent=self.agent, me=me, lock=work.lock, workspace=workspace, repos=repos, context=context)
-        session = session_id(me.id)
+        session = AgentSession(rt.records, work.lock)
         request = HarnessRequest(
             agent=self.agent,
             system_prompt=system_prompt(rt, self.agent),
             prompt=self.prompt(work, repos),
             cwd=workspace,
-            session_id=session,
-            resume=await rt.sessions.exists(session),
+            session_id=session.id,
+            resume=await session.exists(),
+            session=session,
             tools=worker_tools(turn),
             max_budget_usd=header.max_budget_usd,
             timeout_s=header.timeout_minutes * 60,

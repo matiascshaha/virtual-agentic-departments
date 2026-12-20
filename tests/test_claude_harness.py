@@ -10,14 +10,15 @@ import pytest
 from claude_agent_sdk import ResultMessage
 from conftest import make_runtime, read_remote_file
 
-from vdept.backends.memory import memory_backend
-from vdept.backends.sessions import BlobSessionStore
 from vdept.channels.terminal import is_final, outbox, send_request
 from vdept.department.config import load_agent
 from vdept.harness import claude
 from vdept.harness.base import HarnessRequest, ToolError, ToolSpec, schema
 from vdept.harness.claude import ClaudeHarness, _sdk_tool
-from vdept.messages.naming import session_id
+from vdept.records.base import Agent, Task
+from vdept.records.memory import MemoryRecords
+from vdept.records.postgres import open_records
+from vdept.records.sessions import AgentSession
 from vdept.runtime.department import start
 
 
@@ -32,9 +33,17 @@ async def test_tool_errors_reach_the_model_as_error_results():
     assert await wrapped.handler({"n": -1}) == {"content": [{"type": "text", "text": "n must be positive"}], "is_error": True}
 
 
-def a_request(department, resume: bool) -> HarnessRequest:
+async def a_session(records=None) -> AgentSession:
+    records, me = records or MemoryRecords(), Agent(id="worker-1", request_id="req-1", role="worker", branch="req-1/main")
+    await records.create_request("Say hi", me, Task(me.id, "Say hi"))
+    return AgentSession(records, await records.take(me.id, "machine"))
+
+
+def a_request(department, session: AgentSession, resume: bool) -> HarnessRequest:
     agent = load_agent(department / "agents" / "worker.md")
-    return HarnessRequest(agent, "Be brief.", "Say hi", department, session_id("worker-1"), resume, [], max_budget_usd=5.0, timeout_s=60.0)
+    return HarnessRequest(
+        agent, "Be brief.", "Say hi", department, session.id, resume, [], max_budget_usd=5.0, timeout_s=60.0, session=session
+    )
 
 
 async def answer_like_claude(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -58,21 +67,25 @@ async def answer_like_claude(reader: asyncio.StreamReader, writer: asyncio.Strea
     writer.close()
 
 
-async def test_a_resumed_run_costs_only_its_own_part_of_the_session(department, tmp_path, monkeypatch):
-    """With the real Claude Code, because the session's total is in a format of its own."""
+@pytest.mark.parametrize("kind", ["memory", "postgres"])
+async def test_a_resumed_run_costs_only_its_own_part_of_the_session(department, tmp_path, monkeypatch, kind, request):
+    """With the real Claude Code, because the session's total is in a format of its own. Each machine resumes from the store alone."""
     for name in [name for name in os.environ if name.startswith(("CLAUDE", "ANTHROPIC"))]:
         monkeypatch.delenv(name)
     server = await asyncio.start_server(answer_like_claude, "127.0.0.1", 0)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "fake")
-    harness = ClaudeHarness(BlobSessionStore(memory_backend().blobs))
+    records = await open_records(request.getfixturevalue("database"), "vd_demo") if kind == "postgres" else None
+    harness, session = ClaudeHarness(), await a_session(records)
     costs = []
     for machine in ("a", "b", "c"):  # each has only what the session store has
         monkeypatch.setenv("HOME", str(tmp_path / machine))
-        result = await harness.run(a_request(department, resume=bool(costs)))
+        result = await harness.run(a_request(department, session, resume=bool(costs)))
         assert (result.text, result.error) == ("Hi.", None)
         costs.append(result.cost_usd)
     server.close()
+    assert len(await session.load({"project_key": "", "session_id": session.id})) > 3
+    await session.records.aclose()
     assert costs[0] > 0 and costs == pytest.approx([costs[0]] * 3)
 
 
@@ -81,7 +94,7 @@ async def test_a_cost_that_claude_code_does_not_tell_is_unknown(department, monk
         yield ResultMessage("success", 1, 1, False, 1, "s", result="Hi.")
 
     monkeypatch.setattr(claude, "query", no_cost)
-    result = await ClaudeHarness(BlobSessionStore(memory_backend().blobs)).run(a_request(department, resume=False))
+    result = await ClaudeHarness().run(a_request(department, await a_session(), resume=False))
     assert (result.text, result.cost_usd) == ("Hi.", None)
 
 
@@ -102,7 +115,7 @@ async def test_live_worker_task(department, remotes):
         return "reported"
 
     rt, _ = make_runtime(department, {"manager": manager})
-    harness = ClaudeHarness(rt.sessions)
+    harness = ClaudeHarness()
     scripted = rt.harness
 
     class Mixed:
@@ -124,4 +137,6 @@ async def test_live_worker_task(department, remotes):
         await asyncio.gather(*tasks, return_exceptions=True)
     assert "worker reports done" in env.payload["summary"], env.payload["summary"]
     assert (read_remote_file(remotes / "backend.git", f"{req}/main", "hello.txt") or "").strip() == "hello"
-    assert await rt.sessions.exists(session_id((await rt.records.team(env.reply_to))[0].agent.id))  # the session was stored for resume
+    assert await rt.records.session_parts((await rt.records.team(env.reply_to))[0].agent.id) == [
+        "main"
+    ]  # the session was stored for resume

@@ -76,3 +76,15 @@ create table if not exists messages (
 create index if not exists messages_request_id on messages (request_id, created_at);
 create index if not exists messages_unread on messages (recipient) where read_at is null;
 create index if not exists messages_unsent on messages (created_at) where sent_at is null;
+
+-- json, not jsonb: entries are kept as Claude wrote them, and jsonb refuses some text that tool output can hold.
+create table if not exists session_entries (
+    agent_id text not null references agents,
+    part text not null,
+    position integer not null,
+    entry_id text,
+    entry json not null,
+    created_at timestamptz not null default now(),
+    primary key (agent_id, part, position)
+);
+create unique index if not exists session_entries_once on session_entries (agent_id, part, entry_id) where entry_id is not null;

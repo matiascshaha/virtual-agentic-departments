@@ -19,8 +19,8 @@ from ..department.config import AgentSpec
 from ..git import Git, GitError, bring_up_to_date, clone, git_env, push_work, sync_team_branch
 from ..harness.base import HarnessRequest
 from ..messages.envelope import Envelope
-from ..messages.naming import session_id
 from ..records.base import PERSON, Agent, Lock, LockLost, Message, Task
+from ..records.sessions import AgentSession
 from .heartbeat import heartbeat, while_locked
 from .plan import plan_path, skeleton
 from .sending import send_unsent
@@ -288,14 +288,15 @@ class ManagerAtWork:
             await self.bring_up_to_date(me)
         await records.begin(lock, task.id)
         turn = Turn(rt=rt, agent=self.agent, me=me, lock=lock, workspace=self.workspace, repos=self.repos, context=self.context)
-        session = session_id(me.id)
+        session = AgentSession(rt.records, lock)
         request = HarnessRequest(
             agent=self.agent,
             system_prompt=system_prompt(rt, self.agent),
             prompt=await self.prompt(env, message, me, task, is_retry=delivery.num_delivered > 1),
             cwd=self.workspace,
-            session_id=session,
-            resume=await rt.sessions.exists(session),
+            session_id=session.id,
+            resume=await session.exists(),
+            session=session,
             tools=manager_tools(turn),
             max_budget_usd=self.agent.header.max_budget_usd,
             timeout_s=self.agent.header.timeout_minutes * 60,

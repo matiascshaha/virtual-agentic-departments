@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ..department.config import AgentSpec
+from ..records.sessions import AgentSession
 
 
 class ToolError(Exception):
@@ -42,6 +43,7 @@ class HarnessRequest:
     env: dict[str, str] = field(default_factory=dict)
     skills: Path | None = None  # a folder with the agent's skills in skills/<name>/ (R10)
     new_mail: Callable[[], Awaitable[str]] | None = None  # asked after each tool call and before the run ends (R45)
+    session: AgentSession | None = None  # where the session is saved and resumed from (R32)
 
 
 @dataclass

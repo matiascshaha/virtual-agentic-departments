@@ -40,6 +40,7 @@ class MemoryRecords:
         self._tasks: dict[str, Task] = {}
         self._created: dict[str, float] = {}  # task or message id to time
         self._locks: dict[str, tuple[int, float]] = {}  # agent id to lock number and when it runs out
+        self._sessions: dict[tuple[str, str], list[dict[str, Any]]] = {}  # agent id and part to entries
 
     def _is_locked(self, agent_id: str) -> bool:
         return self._locks.get(agent_id, (0, 0.0))[1] > time.monotonic()
@@ -277,6 +278,23 @@ class MemoryRecords:
         run = self._runs[run_id]
         run.seconds = (datetime.now(UTC) - run.started_at).total_seconds()
         run.result, run.cost_usd, run.error = result, cost_usd, error
+
+    async def save_session(self, lock: Lock, part: str, entries: list[dict[str, Any]]) -> None:
+        self._check(lock)
+        if not entries:
+            return
+        saved = self._sessions.setdefault((lock.agent_id, part), [])
+        seen = {entry["uuid"] for entry in saved if entry.get("uuid") is not None}
+        for entry in entries:
+            if entry.get("uuid") is None or entry["uuid"] not in seen:
+                saved.append(deepcopy(entry))
+                seen.add(entry.get("uuid"))
+
+    async def load_session(self, agent_id: str, part: str) -> list[dict[str, Any]] | None:
+        return deepcopy(self._sessions.get((agent_id, part)))
+
+    async def session_parts(self, agent_id: str) -> list[str]:
+        return sorted(part for owner, part in self._sessions if owner == agent_id)
 
     async def aclose(self) -> None:
         return None

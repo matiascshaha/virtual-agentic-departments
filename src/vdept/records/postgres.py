@@ -294,6 +294,32 @@ class PostgresRecords:
                 error,
             )
 
+    async def save_session(self, lock: Lock, part: str, entries: list[dict[str, Any]]) -> None:
+        if not entries:
+            return
+        async with self._holding(lock) as db:
+            last = await db.fetchval("select max(position) from session_entries where agent_id = $1 and part = $2", lock.agent_id, part)
+            await db.execute(
+                """insert into session_entries (agent_id, part, position, entry_id, entry)
+                   select $1, $2, $3 + number, entry_id, entry from unnest($4::text[], $5::json[]) with ordinality as t(entry_id, entry, number)
+                   on conflict do nothing""",
+                lock.agent_id,
+                part,
+                last or 0,
+                [None if entry.get("uuid") is None else str(entry["uuid"]) for entry in entries],
+                [json.dumps(entry, separators=(",", ":")) for entry in entries],
+            )
+
+    async def load_session(self, agent_id: str, part: str) -> list[dict[str, Any]] | None:
+        rows = await self.pool.fetch(
+            "select entry from session_entries where agent_id = $1 and part = $2 order by position", agent_id, part
+        )
+        return [json.loads(row["entry"]) for row in rows] or None
+
+    async def session_parts(self, agent_id: str) -> list[str]:
+        rows = await self.pool.fetch("select distinct part from session_entries where agent_id = $1 order by part", agent_id)
+        return [row["part"] for row in rows]
+
     @contextlib.asynccontextmanager
     async def _changing(self) -> AsyncIterator[asyncpg.Connection]:
         async with self.pool.acquire() as db, db.transaction():

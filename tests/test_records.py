@@ -8,9 +8,11 @@ from dataclasses import replace
 import asyncpg
 import pytest
 
-from vdept.records.base import PERSON, Agent, LockLost, Message, Run, Task, TooManyOpen
+from vdept.messages.naming import session_id
+from vdept.records.base import MAIN, PERSON, Agent, LockLost, Message, Run, Task, TooManyOpen
 from vdept.records.memory import MemoryRecords
 from vdept.records.postgres import RecordsUnavailable, open_records
+from vdept.records.sessions import AgentSession
 
 BOSS = Agent(id="manager-1", request_id="req-1", role="manager", branch="req-1/main")
 
@@ -478,3 +480,52 @@ async def test_the_database_itself_refuses_an_unknown_status(database):
     with pytest.raises(asyncpg.CheckViolationError):
         await records.pool.execute("update agents set status = 'sleeping'")
     await records.aclose()
+
+
+async def test_a_session_is_saved_entry_by_entry_and_each_entry_once(records):
+    lock = await records.take(BOSS.id, "a")
+    await records.save_session(lock, MAIN, [])
+    assert await records.load_session(BOSS.id, MAIN) is None and await records.session_parts(BOSS.id) == []
+    await records.save_session(lock, MAIN, [{"uuid": "1", "type": "user"}, {"type": "title"}, {"uuid": "1", "type": "user"}])
+    await records.save_session(lock, MAIN, [{"uuid": "1", "type": "user"}, {"uuid": "2", "type": "assistant"}, {"type": "title"}])
+    await records.save_session(lock, "subagents/agent-7", [{"uuid": "1", "type": "user"}])
+    assert await records.load_session(BOSS.id, MAIN) == [
+        {"uuid": "1", "type": "user"},
+        {"type": "title"},
+        {"uuid": "2", "type": "assistant"},
+        {"type": "title"},  # without a uuid, an entry is always new
+    ]
+    assert await records.session_parts(BOSS.id) == [MAIN, "subagents/agent-7"]
+    assert await records.load_session("worker-1", MAIN) is None
+
+
+async def test_a_session_comes_back_as_claude_wrote_it(records):
+    lock = await records.take(BOSS.id, "a")
+    odd = {"uuid": "x", "message": {"content": "a binary file: \u0000\x01 ✓ 😀", "z": 1, "a": [None, 1.5, True]}}
+    await records.save_session(lock, MAIN, [odd])
+    assert await records.load_session(BOSS.id, MAIN) == [odd]
+
+
+async def test_a_machine_that_lost_its_lock_cannot_add_to_the_session(records):
+    old = await records.take(BOSS.id, "a")
+    await records.save_session(old, MAIN, [{"uuid": "1"}])
+    await asyncio.sleep(1.2)  # the lock runs out, and another machine becomes the manager
+    new = await records.take(BOSS.id, "b")
+    with pytest.raises(LockLost):
+        await records.save_session(old, MAIN, [{"uuid": "late"}])
+    await records.save_session(new, MAIN, [{"uuid": "2"}])
+    assert await records.load_session(BOSS.id, MAIN) == [{"uuid": "1"}, {"uuid": "2"}]
+
+
+async def test_a_run_reads_and_writes_only_its_own_agents_session(records):
+    session = AgentSession(records, await records.take(BOSS.id, "a"))
+    assert session.id == session_id(BOSS.id) and not await session.exists() and await session.cost_usd() == 0.0
+    await session.append({"project_key": "p", "session_id": session.id}, [{"uuid": "1"}, {"type": "cost-state", "totalCostUSD": 0.4}])
+    await session.append({"project_key": "p", "session_id": session.id, "subpath": "subagents/agent-7"}, [{"uuid": "s"}])
+    assert await session.exists() and await session.cost_usd() == 0.4
+    assert await session.load({"project_key": "other", "session_id": session.id}) == [
+        {"uuid": "1"},
+        {"type": "cost-state", "totalCostUSD": 0.4},
+    ]
+    with pytest.raises(ValueError):
+        await session.load({"project_key": "p", "session_id": session_id("worker-1")})

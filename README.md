@@ -342,8 +342,8 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `department/` | Load and check a department, its environments, routes and relationships, and compile the agent registry |
 | `messages/` | The message envelope and subject names |
 | `runtime/` | Running the agents: worker and manager runners, their tools and plan files |
-| `records/` | Requests, agents, tasks, runs, messages and locks: Postgres, or in memory for tests; the local Postgres |
-| `backends/` | The bus, the merge and review leases, and the session store: NATS, or in memory for tests |
+| `records/` | Requests, agents, tasks, runs, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
+| `backends/` | The bus, the merge and review leases, and the reviewer's notes: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
 | `channels/` | The terminal channel and the status view |
 | `deploy/` | The base image, one image per environment and one per agent; the Helm chart; deploy and ship |

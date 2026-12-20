@@ -263,7 +263,7 @@ async def options_for(request: HarnessRequest, monkeypatch) -> ClaudeAgentOption
         return "stopped"
 
     monkeypatch.setattr("vdept.harness.claude._last_result", fake)
-    await ClaudeHarness(None).run(request)
+    await ClaudeHarness().run(request)
     return seen[0]
 
 

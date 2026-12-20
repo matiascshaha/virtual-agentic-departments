@@ -4,7 +4,7 @@ variable "project_id" {
 }
 
 variable "region" {
-  description = "Where the cluster, registry and bucket live."
+  description = "Where the cluster and registry live."
   type        = string
   default     = "us-central1"
 }
@@ -23,12 +23,6 @@ variable "keda_version" {
 
 variable "deletion_protection" {
   description = "Stop `terraform destroy` from deleting the cluster. Off here, so the sample is easy to tear down."
-  type        = bool
-  default     = false
-}
-
-variable "force_destroy" {
-  description = "Let `terraform destroy` delete the session bucket even when it holds sessions."
   type        = bool
   default     = false
 }

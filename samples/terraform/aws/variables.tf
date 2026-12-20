@@ -1,11 +1,11 @@
 variable "region" {
-  description = "Where the cluster, registry and bucket live."
+  description = "Where the cluster and registry live."
   type        = string
   default     = "us-east-1"
 }
 
 variable "name" {
-  description = "Name for the VPC, cluster and bucket (lowercase letters, digits and '-')."
+  description = "Name for the VPC and cluster (lowercase letters, digits and '-')."
   type        = string
   default     = "vdept"
 }
@@ -34,7 +34,7 @@ variable "keda_version" {
 }
 
 variable "force_destroy" {
-  description = "Let `terraform destroy` delete the image repositories and session bucket even when they are not empty."
+  description = "Let `terraform destroy` delete the image repositories even when they hold images."
   type        = bool
   default     = false
 }

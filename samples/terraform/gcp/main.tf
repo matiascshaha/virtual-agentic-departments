@@ -2,7 +2,6 @@
 #
 #   - a GKE Autopilot cluster (Google runs the nodes; you pay for what the pods request)
 #   - an Artifact Registry Docker repo for the agent images
-#   - a GCS bucket for agent sessions (R32; the library does not use it yet)
 #   - KEDA, which scales each worker role on its queue (R18)
 #   - Secret Manager secrets for the agents' keys, and External Secrets, which copies them
 #     into the cluster and keeps them in sync. Terraform makes the secrets empty: you add
@@ -69,16 +68,6 @@ resource "google_container_cluster" "this" {
   }
 
   depends_on = [google_project_service.apis, google_project_iam_member.nodes_default]
-}
-
-resource "google_storage_bucket" "sessions" {
-  name                        = "${var.project_id}-${var.name}-sessions"
-  location                    = var.region
-  uniform_bucket_level_access = true
-  public_access_prevention    = "enforced"
-  force_destroy               = var.force_destroy
-
-  depends_on = [google_project_service.apis]
 }
 
 resource "helm_release" "keda" {

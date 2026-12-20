@@ -3,7 +3,6 @@
 #   - a VPC with one NAT gateway, and an EKS cluster in Auto Mode (AWS runs the nodes and
 #     their disks), with a default gp3 storage class for the chart's NATS volume
 #   - one ECR repository per agent image
-#   - an S3 bucket for agent sessions (R32; the library does not use it yet)
 #   - KEDA, which scales each worker role on its queue (R18)
 #
 # The department itself is not here: `vd ship` puts it on the cluster with Helm. The message
@@ -84,19 +83,6 @@ resource "aws_ecr_repository" "agents" {
   image_scanning_configuration {
     scan_on_push = true
   }
-}
-
-resource "aws_s3_bucket" "sessions" {
-  bucket        = "${var.name}-sessions-${data.aws_caller_identity.current.account_id}"
-  force_destroy = var.force_destroy
-}
-
-resource "aws_s3_bucket_public_access_block" "sessions" {
-  bucket                  = aws_s3_bucket.sessions.id
-  block_public_acls       = true
-  block_public_policy     = true
-  ignore_public_acls      = true
-  restrict_public_buckets = true
 }
 
 resource "helm_release" "keda" {

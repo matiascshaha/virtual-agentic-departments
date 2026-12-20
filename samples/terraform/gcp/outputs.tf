@@ -22,11 +22,6 @@ output "docker_login" {
   value       = "gcloud auth configure-docker ${var.region}-docker.pkg.dev"
 }
 
-output "sessions_bucket" {
-  description = "For the session store (R32), once the library has one."
-  value       = google_storage_bucket.sessions.name
-}
-
 output "add_secret_values" {
   description = "Run each once to store a secret's value. It asks without echoing, so the value stays out of your shell history."
   value = {

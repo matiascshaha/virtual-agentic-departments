@@ -9,14 +9,13 @@ changes. `vd ship` puts the department on it with Helm, which you do whenever an
 |---|---|---|
 | Cluster | GKE Autopilot | EKS in Auto Mode |
 | Images | Artifact Registry (one repo) | ECR (one repository per agent) |
-| Session bucket (R32) | GCS | S3 |
 | Autoscaler | KEDA (Helm) | KEDA (Helm) |
 | Agents' keys | Secret Manager, copied in by External Secrets (Helm) | a secret you create with `kubectl` |
 | Message bus | NATS inside the cluster, from the department's chart | the same |
 
 Neither sample creates a managed message bus yet. The library has only the NATS bus, so both
-use the NATS server the department's chart runs. The Pub/Sub bus (R11) will come later. The
-session bucket is created now, but nothing uses it until the session store (R32) is built.
+use the NATS server the department's chart runs. The Pub/Sub bus (R11) will come later. Agents'
+sessions are kept in Postgres (R32, R48), so neither sample creates a bucket for them.
 
 **Cost.** Both run around the clock and bill your account until you destroy them. As a rough
 guide, check current prices before you apply:
@@ -91,4 +90,4 @@ kubectl delete pvc --all -n <project> --context <kube_context>
 terraform destroy
 ```
 
-The registry and the bucket are kept if they hold anything, unless you set `force_destroy = true`.
+On AWS, the image repositories are kept if they hold images, unless you set `force_destroy = true`.

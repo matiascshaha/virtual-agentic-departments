@@ -238,7 +238,7 @@ async def test_manager_taken_over_after_its_copy_dies(department, kind, request)
     resumed = []
 
     async def stuck(request, call):
-        await rt_a.sessions.append({"project_key": "x", "session_id": request.session_id}, [{"uuid": "1", "type": "user"}])
+        await request.session.append({"project_key": "x", "session_id": request.session_id}, [{"uuid": "1", "type": "user"}])
         hung.set()
         await asyncio.Event().wait()  # never returns: the copy is dead to the department
         return ""

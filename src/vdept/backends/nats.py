@@ -1,5 +1,5 @@
 """NATS JetStream backend: streams for tasks and mailboxes, KV with expiry for the merge and
-review leases, and the object store for sessions. The records are in Postgres (R48).
+review leases, and the object store for the reviewer's notes. The records and sessions are in Postgres (R48).
 """
 
 from __future__ import annotations

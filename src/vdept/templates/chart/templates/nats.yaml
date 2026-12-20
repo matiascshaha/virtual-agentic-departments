@@ -1,6 +1,6 @@
 {{- if .Values.nats.enabled }}
 ---
-# In-cluster NATS with JetStream: the bus, scope leases and session store (R11, R32).
+# In-cluster NATS with JetStream: the bus, the merge and review leases and the reviewer's notes (R11).
 apiVersion: v1
 kind: Service
 metadata:

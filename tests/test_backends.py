@@ -7,7 +7,6 @@ import asyncio
 import pytest
 from conftest import make_backend
 
-from vdept.backends.sessions import BlobSessionStore
 from vdept.messages.naming import Names
 
 NAMES = Names("demo")
@@ -102,20 +101,6 @@ async def test_lease_is_exclusive_renewable_and_expires(backend):
     assert await leases.holder(key) == "copy-b"
     await leases.release(key, "copy-b")
     assert await leases.acquire(key, "copy-c")
-
-
-async def test_session_store_appends_dedupes_and_loads(backend):
-    store = BlobSessionStore(backend.blobs)
-    key = {"project_key": "anything", "session_id": "abc"}
-    assert await store.load(key) is None
-    assert not await store.exists("abc")
-    await store.append(key, [{"uuid": "1", "type": "user"}, {"type": "title"}])
-    await store.append(key, [{"uuid": "1", "type": "user"}, {"uuid": "2", "type": "assistant"}])
-    assert await store.load(key) == [{"uuid": "1", "type": "user"}, {"type": "title"}, {"uuid": "2", "type": "assistant"}]
-    assert await store.exists("abc")
-    sub = {**key, "subpath": "subagents/agent-1"}
-    await store.append(sub, [{"uuid": "s"}])
-    assert await store.load(sub) == [{"uuid": "s"}]
 
 
 async def test_reading_while_another_task_overwrites_gets_a_whole_value(backend):

@@ -80,7 +80,7 @@ def review(depth: str, max_usd: float) -> Solver:
             title, _, text = (await git("log", "-1", "--format=%B", case.head)).output.partition("\n")
             change = with_todays_rules(await read_change(git, case.base, case.head, title, text.strip()))
             await git("checkout", "-q", "--detach", case.head)
-            asker = Asker(ClaudeHarness(None), agent, folder, max_usd * DEPTHS[depth].budget_multiplier)
+            asker = Asker(ClaudeHarness(), agent, folder, max_usd * DEPTHS[depth].budget_multiplier)
             found = await review_change(asker, change, DEPTHS[depth], [], [])
         state.store.set("findings", [finding.model_dump() for finding in found.findings])
         state.store.set("people", found.risk.people)
@@ -137,7 +137,7 @@ def judge(max_usd: float):
         caught = False
         if case.bug and findings:
             with tempfile.TemporaryDirectory() as empty:
-                asker = Asker(ClaudeHarness(None), load_reviewer(), Path(empty), max_usd)
+                asker = Asker(ClaudeHarness(), load_reviewer(), Path(empty), max_usd)
                 caught = await was_caught(asker, case.bug, findings)
                 spent += asker.spent_usd
         important = sum(finding.severity == Severity.IMPORTANT for finding in findings)

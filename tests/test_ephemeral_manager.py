@@ -72,7 +72,7 @@ async def test_manager_stopped_between_messages_wakes_for_each_one(department, b
 
     async def manager(request, call):
         p = request.prompt
-        await rt.sessions.append({"session_id": request.session_id}, [{"type": "user"}])
+        await request.session.append({"session_id": request.session_id}, [{"type": "user"}])
         if "A person sent a new request" in p:
             turns.append(("request", request.resume))
             await call("update_plan", markdown="## Success criteria\n\n- [x] review: written by the first copy\n")

@@ -309,7 +309,6 @@ def run(
 
 
 async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None, copies: int, workdir: Path | None) -> None:
-    from .backends.sessions import BlobSessionStore
     from .deploy.images import SKILLS_DIR
     from .harness.claude import ClaudeHarness
     from .runtime.department import InvalidDepartment, load_runtime, start
@@ -321,7 +320,7 @@ async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None
     backend = await _connect(nats_url, database, Names(project.project))
     work = workdir or Path(tempfile.mkdtemp(prefix="vdept-"))
     try:
-        rt = load_runtime(root, backend, ClaudeHarness(BlobSessionStore(backend.blobs)), work)
+        rt = load_runtime(root, backend, ClaudeHarness(), work)
     except InvalidDepartment as e:
         await backend.close()
         _fail(f"Validation failed:\n{e}")
@@ -534,7 +533,7 @@ def review_report(
         for _, name in reviewed_repos(dept.project):
             statistics = await read_statistics(name, last)
             with tempfile.TemporaryDirectory() as empty:
-                asker = Asker(ClaudeHarness(None), reviewer, Path(empty), max_usd=1.0)
+                asker = Asker(ClaudeHarness(), reviewer, Path(empty), max_usd=1.0)
                 typer.echo(statistics_text(name, statistics, await count_responses(asker, statistics)))
 
     try:

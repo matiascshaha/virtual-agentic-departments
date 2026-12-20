@@ -38,8 +38,8 @@ managers are always on and workers scale to zero (R1). A department needs at lea
 `claude-opus-5-5` unless their header names another model.
 
 **Anything that must outlive a copy lives outside the agents.** A *copy* is one running instance of
-a role; a role can have several. Postgres holds the records and the locks: every request, agent and
-task. NATS holds the queues, mailboxes and saved model sessions. Git holds the code and the plans.
+a role; a role can have several. Postgres holds the records, the locks and the saved model sessions: every
+request, agent and task, and what each agent remembers. NATS holds the queues and mailboxes. Git holds the code and the plans.
 
 ```mermaid
 flowchart LR
@@ -50,11 +50,10 @@ flowchart LR
     end
     subgraph nats["NATS"]
         queues["Role queues and<br/>agent mailboxes"]
-        sessions["Saved sessions"]
         outbox["Human outbox<br/>and events"]
     end
     subgraph postgres["Postgres"]
-        state["Requests, agents,<br/>tasks and locks"]
+        state["Requests, agents, tasks,<br/>locks and sessions"]
     end
     subgraph gitHost["Git host"]
         code["Code repos<br/>team branches"]
@@ -65,7 +64,6 @@ flowchart LR
     outbox --> person
     dept <--> queues
     dept --> state
-    dept --> sessions
     dept --> outbox
     dept <--> code
     mgr <--> context
@@ -452,14 +450,14 @@ is not on GitHub.
 department names a Slack channel (R31), but no adapter exists yet. People use `vd ask`, `vd reply`
 and `vd status`.
 
-**The central database (R48) is partly built.** Postgres keeps the requests, agents, tasks, runs, messages and locks.
-Sessions are to follow; [Database design](database.md) has the
-tables and the order. How to keep the database password from the agents is not decided, so do not use
-a cloud deployment with real data yet.
+**The central database (R48) is built, apart from its password.** Postgres keeps the requests, agents,
+tasks, runs, messages, locks and sessions; [Database design](database.md) has the tables. The PR
+reviewer's notes and its two locks stay in NATS, since R51 replaces them. How to keep the database
+password from the agents is not decided, so do not use a cloud deployment with real data yet.
 
 **Some planned backends and protections are missing.** NATS is the only bus, though R11 allows
-others such as GCP Pub/Sub. Sessions are saved only in NATS; the Terraform samples create cloud
-buckets for them that the library does not use yet (R32). Agents share one GitHub token, while R7
+others such as GCP Pub/Sub. The Terraform samples still create cloud buckets
+for sessions, which Postgres keeps instead (R32). Agents share one GitHub token, while R7
 asks for one identity per agent.
 
 **How well the department does real work is still unknown.** Every mechanism above is covered by
@@ -474,8 +472,8 @@ holds up.
 | `department/` | Loads and validates a department, its environments, routes and relationships; compiles the registry; gathers the agents' skills |
 | `messages/` | The message format and every derived name: subjects, mailboxes, branches, images |
 | `runtime/` | The manager and worker runners, their tools, plans and success criteria |
-| `records/` | Requests, agents, tasks, runs, messages and locks: Postgres, or in memory for tests; the local Postgres |
-| `backends/` | The bus, the merge and review leases, and the session store: NATS, or in memory for tests |
+| `records/` | Requests, agents, tasks, runs, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
+| `backends/` | The bus, the merge and review leases, and the reviewer's notes: NATS, or in memory for tests |
 | `harness/` | The model loop: the Claude Agent SDK, or scripted agents for tests |
 | `git.py` | Clones, team branches, commits and pushes |
 | `files.py` | Writing a file in one step |

@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Literal
 
 from ..backends.base import Backend, Delivery
-from ..backends.sessions import BlobSessionStore
 from ..department.config import AgentSpec, Project
 from ..department.registry import Registry
 from ..git import Git, has_unmerged_work
@@ -72,10 +71,6 @@ class Runtime:
     def skills_of(self, agent: str) -> Path | None:
         folder = self.skills_dir and self.skills_dir / agent
         return folder if folder and folder.is_dir() else None
-
-    @property
-    def sessions(self) -> BlobSessionStore:
-        return BlobSessionStore(self.backend.blobs)
 
     async def send(self, subject: str, env: Envelope) -> None:
         await self.backend.bus.publish(subject, env.to_bytes())

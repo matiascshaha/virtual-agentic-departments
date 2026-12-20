@@ -1,4 +1,4 @@
-"""The central record of requests, agents, tasks, runs and messages, and the lock on each agent (R48).
+"""The central record of requests, agents, tasks, runs, messages and sessions, and the lock on each agent (R48).
 
 Postgres keeps it; the in-memory version is for tests. A machine that works as an agent holds
 the agent's lock. Every change to that agent's records checks the lock in the same step, so a
@@ -19,6 +19,7 @@ RENEW_SECONDS = 10.0
 RESEND_AFTER_SECONDS = 5.0  # a task without sent_at is younger than this while its sender is still at it
 PERSON = "person"  # who sends or gets a message, when it is not an agent
 RECENT_DAYS = 7  # how long the overview shows what is finished
+MAIN = "main"  # the part of a session that is the agent itself
 
 Status = Literal["waiting", "working", "blocked", "done"]
 RunResult = Literal["done", "blocked", "failed", "crashed"]
@@ -226,5 +227,14 @@ class Records(Protocol):
     async def start_run(self, run: Run, lock: Lock | None = None) -> None: ...
 
     async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", lock: Lock | None = None) -> None: ...
+
+    # Sessions (R32): what an agent and Claude said and did, entry by entry. ``part`` is MAIN, or a helper agent that
+    # Claude started itself. Saving adds only entries it does not have yet: an entry with a ``uuid`` is saved once.
+    async def save_session(self, lock: Lock, part: str, entries: list[dict[str, Any]]) -> None: ...
+
+    async def load_session(self, agent_id: str, part: str) -> list[dict[str, Any]] | None:
+        """None when nothing was ever saved."""
+
+    async def session_parts(self, agent_id: str) -> list[str]: ...
 
     async def aclose(self) -> None: ...

@@ -1,7 +1,7 @@
 # Database design
 
-**Status: designed on Dec 18. Steps 1 to 3 of section 7 are built: every table but
-`session_entries`, and the locks.** This is how VD keeps its records in Postgres (R48). How VD works today is in [Design](design.md). R-numbers point to [Requirements](requirements.md).
+**Status: designed on Dec 18. Steps 1 to 4 of section 7 are built: every table, and the locks.
+What section 6 lists stays in NATS.** This is how VD keeps its records in Postgres (R48). How VD works today is in [Design](design.md). R-numbers point to [Requirements](requirements.md).
 
 In short:
 
@@ -153,9 +153,16 @@ session, stored as many entries.
 | `entry` | `{"type": "assistant", ...}` | The entry, exactly as Claude wrote it |
 | `created_at` | | |
 
-Until step 4, NATS keeps each session as one file, and every save rewrites all of it, which gets slower as
-it grows. With one row per entry, a save only adds the new rows. People would rarely read this
+Before step 4, NATS kept each session as one file, and every save rewrote all of it, which got slower as
+it grew. With one row per entry, a save only adds the new rows. People would rarely read this
 table, and it will be by far the largest.
+
+- **Only the machine that holds the agent's lock can add to its session.** A machine that lost the lock
+  could otherwise go on writing into the memory of the agent another machine now is.
+- **An entry is stored as plain JSON, not `jsonb`.** `jsonb` refuses some text that a tool's output can
+  hold, such as a zero byte from a binary file, and that entry would be lost. Nothing searches inside entries.
+- **Sessions that NATS kept before step 4 were not copied over.** An agent that was in the middle of a
+  request when VD was upgraded starts again without its memory.
 
 ## 3. From a request to a result
 
@@ -251,8 +258,9 @@ Two things do not belong to an agent, so the tables above do not cover them:
   reviewer at a time look at a pull request.
 - **The reviewer's notes** on each pull request.
 
-They work today and can stay where they are. R48 wants all lasting state in Postgres, so they move
-in the last step.
+They work today and stay where they are. They belong to the way managers merge through VD's own
+reviewer today, which R40 and R51 replace with the PR bot, a separate project (decided Dec 19), so moving
+them would be work on code that is going away.
 
 ## 7. Order of work
 
@@ -262,7 +270,7 @@ Each step is its own pull request, and VD works after each one.
 2. **Runs:** `runs`, and `vd status` reads from the database. Managers can look up their workers
    with `check_agents`.
 3. **Conversations with the person:** `messages`, and following up (R47).
-4. **The rest:** sessions, then what section 6 lists.
+4. **Sessions.** What section 6 lists stays in NATS.
 
 ## 8. Postgres on your own machine
 

@@ -22,7 +22,6 @@ from claude_agent_sdk import (
     tool,
 )
 
-from ..backends.sessions import BlobSessionStore
 from ..department.mcp_servers import OWN_SERVER, McpServer
 from .base import Answer, HarnessRequest, HarnessResult, Question, ToolError, ToolSpec
 
@@ -85,9 +84,6 @@ def _skill_names(folder: Path) -> list[str]:
 
 
 class ClaudeHarness:
-    def __init__(self, session_store: BlobSessionStore):
-        self.session_store = session_store
-
     async def run(self, request: HarnessRequest) -> HarnessResult:
         header = request.agent.header
         server = create_sdk_mcp_server(SERVER, tools=[_sdk_tool(t) for t in request.tools])
@@ -101,7 +97,7 @@ class ClaudeHarness:
             skills=_skill_names(request.skills) if request.skills else None,
             permission_mode="dontAsk",
             max_budget_usd=request.max_budget_usd,
-            session_store=self.session_store,
+            session_store=request.session,
             resume=request.session_id if request.resume else None,
             session_id=None if request.resume else request.session_id,
             setting_sources=[],
@@ -109,7 +105,7 @@ class ClaudeHarness:
             hooks=_mail_hooks(request),
             plugins=[{"type": "local", "path": str(request.skills)}] if request.skills else [],
         )
-        cost_before = await self.session_store.cost_usd(request.session_id) if request.resume else 0.0
+        cost_before = await request.session.cost_usd() if request.resume and request.session else 0.0
         result = await _last_result(request.prompt, options, request.timeout_s)
         if isinstance(result, str):
             return HarnessResult(text="", is_error=True, error=result)

@@ -1,9 +1,8 @@
-"""Every change gets a code review before it leaves the worker (R50).
+"""The code review of a change, once it passes its checks (R50); gate.py decides when it runs.
 
-When a worker's run ends with its change done, the worker runner asks a fresh Claude, which did not write the change
-and cannot edit anything, whether the change does what the task and the plan ask and whether it is good code. Only
-those two kinds of problem block, each with its evidence. The worker then fixes them in the same task, and after
-ROUNDS reviews without a pass its manager decides. Whether a change is safe to merge is the PR bot's job (R40).
+A fresh model, which did not write the change and cannot edit anything, says whether the change does what the task
+and the plan ask and whether it is good code. Only those two kinds of problem block, each with its evidence. Whether
+a change is safe to merge is the PR bot's job (R40).
 """
 
 from __future__ import annotations
@@ -20,11 +19,10 @@ from ..records.base import Run, Task
 from .plan import plan_path
 from .shared import Turn
 
-ROUNDS = 3  # reviews without a pass before the manager decides
 BUDGET_SHARE = 0.25  # of the worker's budget, for each review
 REVIEW_MINUTES = 10
 LONGEST_DIFF = 200_000  # characters; past this, the reviewer reads the files themselves
-TAGS = ("task", "plan", "diff", "new_files", "earlier_problems")
+TAGS = ("task", "plan", "checks", "diff", "new_files", "earlier_problems", "worker_reply")
 FORGED_TAG = re.compile(rf"<(?=\s*/?\s*(?:{'|'.join(TAGS)})\b)", re.IGNORECASE)
 
 SYSTEM_PROMPT = """You review one change before it goes to a pull request. You did not write it, and you cannot edit anything.
@@ -33,6 +31,9 @@ Report a problem only for one of two reasons:
 - plan: the change does not do what the task or the manager's plan asks, or does part of it.
 - quality: a real problem in the code, such as a bug, an edge case it gets wrong, a test that cannot fail, code that copies
   logic the shared library already has, or code that goes against how the project is built.
+
+Report only what this change brings in or leaves unfinished. A problem in code the change did not touch is not one,
+unless the change depends on it. The repo's own checks already passed; do not report what they check.
 
 Give evidence for each: the line of the task or plan that is not done, or the file and line of the code. If you are not
 sure it is a problem, it is not one. Report each kind of problem once, with every place where it happens.
@@ -99,10 +100,12 @@ def _tagged(tag: str, text: str) -> str:
     return f"<{tag}>\n{FORGED_TAG.sub('&lt;', text)}\n</{tag}>"
 
 
-def question_for(task: Task, plan: str, diff: str, new_files: list[str], earlier: list[Problem]) -> str:
+def question_for(task: Task, plan: str, diff: str, new_files: list[str], earlier: list[Problem], checks: str = "", reply: str = "") -> str:
     parts = [_tagged("task", task.instructions + "".join(f"\n- {c}" for c in task.details.get("criteria") or []))]
     if plan:
         parts.append(_tagged("plan", plan))
+    if checks:
+        parts.append(_tagged("checks", checks) + "\nThe runner ran these checks on the change itself.")
     if len(diff) > LONGEST_DIFF:
         diff = diff[:LONGEST_DIFF] + "\n[The diff is cut here. Read the changed files under repos/ for the rest.]"
     parts.append(_tagged("diff", diff or "(nothing changed in files git already knew)"))
@@ -113,15 +116,20 @@ def question_for(task: Task, plan: str, diff: str, new_files: list[str], earlier
             _tagged("earlier_problems", "\n".join(f"- {p.kind}: {p.what} ({p.evidence})" for p in earlier))
             + "\nThe last review found these. Check whether they are fixed, and do not report again what is."
         )
+    if reply:
+        parts.append(
+            _tagged("worker_reply", reply)
+            + "\nWhat the writer said after fixing. Where it argues a problem is wrong, weigh its reason and "
+            "keep the problem only if your evidence still holds."
+        )
     parts.append("Review the whole change. The repos are under repos/ and the context, with the plan, under context/.")
     return "\n\n".join(parts)
 
 
-async def review_change(turn: Turn, task: Task, start: dict[str, str], earlier: list[Problem]) -> Review | None:
-    """None when the task changed no file. The review is a run of its own, with its own cost, in the agent's records."""
-    diff, new_files = await describe_change(turn.repos, start)
-    if not diff.strip() and not new_files:
-        return None
+async def review_change(
+    turn: Turn, task: Task, diff: str, new_files: list[str], earlier: list[Problem], checks: str = "", reply: str = ""
+) -> Review:
+    """The review is a run of its own, with its own cost, in the agent's records."""
     rt, header = turn.rt, turn.agent.header
     path = plan_path(turn.workspace / "context", turn.me.branch)
     plan = path.read_text() if turn.context is not None and path.is_file() else ""
@@ -129,7 +137,7 @@ async def review_change(turn: Turn, task: Task, start: dict[str, str], earlier: 
     await rt.records.start_run(run, turn.lock)
     answer = await rt.harness.ask(
         Question(
-            prompt=question_for(task, plan, diff, new_files, earlier),
+            prompt=question_for(task, plan, diff, new_files, earlier, checks, reply),
             system_prompt=SYSTEM_PROMPT,
             cwd=turn.workspace,
             answer_schema=Verdict.model_json_schema(),
@@ -153,32 +161,7 @@ async def review_change(turn: Turn, task: Task, start: dict[str, str], earlier: 
     return review
 
 
-def fix_prompt(review: Review, reviews: int) -> str:
-    assert review.verdict is not None
-    lines = [f"The code review of your change found problems that block it (review {reviews} of {ROUNDS}):"]
-    lines += [f"- {p.kind}: {p.what}\n  Evidence: {p.evidence}" for p in review.verdict.problems]
-    lines.append(
-        "Fix them, then call finish_task again. If you think a problem is wrong, say why in your summary: after "
-        f"{ROUNDS} reviews without a pass, your manager decides."
-    )
-    return "\n".join(lines) + suggestions(review)
-
-
 def suggestions(review: Review) -> str:
     if review.verdict is None or not review.verdict.suggestions:
         return ""
     return "\n\nSuggestions from the code review, which do not block:\n" + "\n".join(f"- {s}" for s in review.verdict.suggestions)
-
-
-def for_the_manager(review: Review | None, reviews: int) -> str:
-    """What the worker's report adds about the review."""
-    if review is None:
-        return ""
-    if review.verdict is None:
-        return f"\n\nThe code review could not run ({review.error}), so this change was not reviewed."
-    if review.passed:
-        return f"\n\nThe code review passed after {reviews} review(s)." + suggestions(review)
-    problems = "\n".join(f"- {p.kind}: {p.what} ({p.evidence})" for p in review.verdict.problems)
-    if reviews < ROUNDS:  # the worker stopped to ask something before the problems were fixed
-        return f"\n\nThe last code review had found these problems, which are not fixed yet:\n{problems}"
-    return f"\n\nThe code review still found problems after {ROUNDS} reviews, so you decide whether this is done:\n{problems}"

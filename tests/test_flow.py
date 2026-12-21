@@ -178,7 +178,7 @@ async def test_request_planned_built_reviewed_merged(department, remotes):
     assert all((run.result, run.cost_usd, run.version) == ("done", 0.01, rt.agents[run.role].version) for run in runs)
     assert [run.task_id for run in members[0].runs] == [members[0].task.id, None, None], "only the first run is about its own task"
     assert [run.about for run in members[1].runs] == ["", "code review"], "the worker that changed a file had its change reviewed"
-    assert members[1].task.result.endswith("The code review passed after 1 review(s).")
+    assert members[1].task.result.endswith("The code review passed (try 1 of 3).")
 
     evs = await events(rt)
     done = [(e.agent, e.type) for e in evs if e.type in ("done", "failed", "blocked")]

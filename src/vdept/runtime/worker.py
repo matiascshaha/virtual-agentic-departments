@@ -23,7 +23,8 @@ from ..messages.envelope import Envelope, new_id
 from ..messages.naming import token
 from ..records.base import PERSON, Agent, Lock, LockLost, Task
 from ..records.sessions import AgentSession
-from .code_review import ROUNDS, fix_prompt, for_the_manager, review_change, starting_points
+from .code_review import starting_points
+from .gate import until_it_passes
 from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
 from .shared import Outcome, Runtime, Turn, log, run_agent, system_prompt
@@ -159,7 +160,7 @@ class WorkerRunner:
             new_mail=lambda: new_mail(turn),
         )
         result = await run_agent(turn, request, task.id)
-        result = await self.review_until_it_passes(turn, request, task, start, result)
+        result = await until_it_passes(turn, request, task, start, result)
         push_note = ""
         if not result.is_error:
             push_note = await self.push_leftovers(repos, work)
@@ -170,29 +171,6 @@ class WorkerRunner:
         if not result.is_error:
             await acknowledge_mail(turn)
         return result, turn.outcome, push_note.strip()
-
-    async def review_until_it_passes(
-        self, turn: Turn, request: HarnessRequest, task: Task, start: dict[str, str], result: HarnessResult
-    ) -> HarnessResult:
-        """Review a change that is done, and give the worker what blocks it, until it passes or ROUNDS reviews have not (R50)."""
-        review, reviews, spent = None, 0, result.cost_usd
-        while not result.is_error and (turn.outcome is None or turn.outcome.status == "done"):
-            review = await review_change(turn, task, start, review.verdict.problems if review and review.verdict else [])
-            if review is None or review.verdict is None:
-                break
-            reviews += 1
-            if review.passed or reviews == ROUNDS:
-                break
-            turn.outcome = None
-            request = replace(request, prompt=fix_prompt(review, reviews), resume=True)
-            result = await run_agent(turn, request, task.id)
-            spent = None if spent is None or result.cost_usd is None else spent + result.cost_usd
-        if result.is_error or review is None:
-            return result
-        outcome = turn.outcome or Outcome("done", result.text or "(no summary)")
-        status = "blocked" if reviews == ROUNDS and not review.passed else outcome.status
-        turn.outcome = Outcome(status, outcome.summary + for_the_manager(review, reviews))
-        return replace(result, cost_usd=spent)
 
     async def push_leftovers(self, repos: dict[str, Git], work: Work) -> str:
         notes, me = [], work.me

@@ -233,10 +233,13 @@ flowchart TD
     clone --> run["Run the model<br/>heartbeat every 10 s<br/>$5 cap, 30 min limit"]
     run --> ok{"Run succeeded?"}
     ok -- yes --> changed{"Done, and files changed?"}
-    changed -- yes --> review["A fresh, read-only Claude reviews the change<br/>against the task and the plan"]
-    review -- "blocks, under 3 reviews" --> fix["Resume the same worker<br/>with the problems"]
+    changed -- yes --> checks["Run each changed repo's scripts/check.sh,<br/>as it is on main"]
+    checks -- "pass" --> review["A fresh, read-only Claude reviews the change<br/>against the task and the plan"]
+    checks -- "fail, under 3 tries" --> fix["Resume the same worker<br/>with what failed"]
+    review -- "blocks, under 3 tries" --> fix
     fix --> ok
-    review -- "passes, or 3 reviews" --> push
+    checks -- "fail, 3 tries" --> push
+    review -- "passes, or 3 tries" --> push
     changed -- no --> push["Commit and push leftover work<br/>push context repo changes"]
     push --> deliver["Save the result, then send it<br/>to the manager, or along a route"]
     ok -- no --> retry{"Retries left, and<br/>not a budget error?"}
@@ -254,13 +257,20 @@ also get `list_agents`, `describe_agent`, `send_message`, `message_human` and `f
 agent never stops to ask permission, and no user settings are loaded. Each run is capped at $5 and
 30 minutes, both set per agent.
 
-**A change is reviewed before it is reported done (R50).** When the run ends with the task done and
-files changed since it started, the runner asks a fresh Claude, with read-only tools in the same
+**A change is checked before it is reported done (R53).** When the run ends with the task done and
+files changed since it started, the runner itself runs `scripts/check.sh` in each changed repo
+(`runtime/gate.py`), whatever the model provider and whether or not the agent ran anything. The script
+is the one on the repo's main branch, so editing it in a change does not change the result; when main
+has none, the one in the change runs, and a repo with neither is reported as not checked. It gets 30
+minutes. A failure sends the end of its output back to the same worker, whose session is resumed. The
+manager's report lists each repo's result.
+
+**Then it is reviewed (R50).** Once the checks pass, the runner asks a fresh Claude, with read-only tools in the same
 workspace, whether the change does what the task and the plan ask and whether it is good code. It gets
 the task, the plan and the diff, new files included, and answers with problems, each with evidence, and
-suggestions. Problems go back to the same worker, whose session is resumed, and the next review is
-told what the last one found. After 3 reviews without a pass the result goes to the manager as
-blocked, with the problems, and the manager decides. Suggestions never block; they go to the manager
+suggestions. Problems go back to the same worker, and the next review is told what the last one found
+and what the worker answered. Checks and reviews share 3 tries: after 3 without a pass the result goes
+to the manager as blocked, with what failed, and the manager decides. Suggestions never block; they go to the manager
 with the result. Each review is a run of its own with its cost, capped at a quarter of the worker's
 budget and 10 minutes. A review that cannot run lets the change through and says so.
 
@@ -468,11 +478,11 @@ code and code marked for removal, and report when the written architecture no lo
 code. It works without asking, its changes are reviewed like any other, and it never goes against
 the person's corrections. How often it runs, and what starts it, is not decided.
 
-**A manager's own changes are not reviewed yet (R50).** The worker runner reviews a worker's change
-(`runtime/code_review.py`); the manager runner is to do the same for a small piece a manager builds itself.
+**A manager's own changes are not checked or reviewed yet (R50, R53).** The worker runner does both for a
+worker's change (`runtime/gate.py`, `runtime/code_review.py`); the manager runner is to do the same for a small piece a manager builds itself.
 
 **One pull request per worker (R51) is specified, not built.** Today a team shares one branch, and its
-manager opens the pull request and merges it. Instead, once the code review passes, the worker is to
+manager opens the pull request and merges it. Instead, once the checks and the code review pass, the worker is to
 open its own pull request, and the PR bot (R40), a separate project, reviews and merges it. Changes
 reach main one by one. Still open: how VD hears back from the PR bot, and what merges in a repo that
 is not on GitHub.

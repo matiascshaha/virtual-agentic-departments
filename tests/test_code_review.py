@@ -1,4 +1,4 @@
-"""A change passes its repo's checks and a code review before it is reported done (R50)."""
+"""A change passes its repo's checks and a code review before it is reported done (R50, R53)."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ async def test_a_change_with_a_problem_goes_back_to_its_worker_until_the_review_
     assert "There is no refund endpoint." in runs[1].prompt and "Evidence: Task: 'Add refunds'" in runs[1].prompt
     assert "worker reports done" in summary and "run 2" in summary
     assert "The code review passed (try 2 of 3)." in summary and "Name it refund.py" in summary, "suggestions reach the manager"
-    assert "repos/backend: no scripts/check.sh on main, so nothing was checked" in summary
+    assert "repos/backend: not checked, there is no scripts/check.sh on main or in the change" in summary
 
     first, second = (question.prompt for question in asked)
     assert "<task>\nAdd refunds" in first and "+refunds" in first and "repos/backend/refunds1.txt" in first
@@ -183,6 +183,37 @@ async def test_a_change_cannot_pass_by_weakening_its_own_checks(department, remo
     assert len(runs) == ROUNDS and asked == [], "the check on main ran every time, and failed"
     assert "worker reports blocked" in summary and "FAIL test_refunds: no refunds.txt" in summary
     assert f"After {ROUNDS} tries without passing, you decide" in summary
+
+
+async def test_a_repo_with_no_checks_on_main_runs_the_ones_in_the_change(department, remotes, backend):
+    async def worker(request, call):
+        script = request.cwd / "repos" / "backend" / "scripts" / "check.sh"
+        script.parent.mkdir()
+        script.write_text("echo first checks\nexit 0\n")
+        await call("finish_task", status="done", summary="added checks")
+        return "done"
+
+    rt, harness = make_runtime(department, {"manager": manager_of("Add checks", repos=["backend"]), "worker": worker}, backend)
+    harness.answers, _ = reviewer(PASS)
+    assert "repos/backend: scripts/check.sh (from this change, main has none) passed" in await run_request(rt)
+
+
+async def test_a_check_script_finds_its_repo_from_its_own_path_and_leaves_nothing_behind(department, remotes, backend):
+    push_to_main(remotes / "backend.git", {"scripts/check.sh": '#!/bin/sh\ncd "$(dirname "$0")/.." && test -f refunds1.txt\n'})
+    runs: list = []
+    rt, harness = make_runtime(department, {"manager": manager_of("Add refunds", repos=["backend"]), "worker": a_worker(runs)}, backend)
+    harness.answers, asked = reviewer(PASS)
+    summary = await run_request(rt)
+    assert len(runs) == 1 and "scripts/check.sh (as on main) passed" in summary
+    assert ".check-run-by-vd" not in asked[0].prompt
+
+
+async def test_a_check_script_that_cannot_start_is_a_failed_check(department, remotes, backend):
+    push_to_main(remotes / "backend.git", {"scripts/check.sh": "#!/no/such/shell\n"})
+    runs: list = []
+    rt, harness = make_runtime(department, {"manager": manager_of("Add refunds", repos=["backend"]), "worker": a_worker(runs)}, backend)
+    harness.answers, _ = reviewer(PASS)
+    assert "worker reports blocked" in await run_request(rt) and len(runs) == ROUNDS
 
 
 async def test_only_the_repos_a_change_touches_are_checked(department, remotes, backend):

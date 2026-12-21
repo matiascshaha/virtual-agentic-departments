@@ -325,9 +325,10 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
 3. It assigns tasks to workers (`assign_task`) or hands a sub-scope to another manager
    copy (`delegate_scope`). VD makes each agent's id. Workers clone
    the repos fresh onto the team branch `<request>/<scope>`, do the work, push and report back. Each agent has its own mailbox.
-   Before a worker's change is reported done, the worker runner has a fresh Claude, which cannot edit
-   anything, review it against the task and the plan. What blocks it goes back to the same worker to fix;
-   after 3 reviews without a pass, the manager decides (R50).
+   Before a worker's change is reported done, the worker runner runs each changed repo's `scripts/check.sh`
+   itself, as it is on main (R53). Then a fresh Claude, which cannot edit anything, reviews the change against
+   the task and the plan (R50). What fails goes back to the same worker to fix; after 3 tries without a pass,
+   the manager decides. A repo without that script is reported as not checked.
 4. When `check_criteria` passes, the manager opens a pull request, merges it and reports done: to its parent manager, or to you. A repo that is not on
    GitHub has no pull request, so there it merges the team branch directly.
 

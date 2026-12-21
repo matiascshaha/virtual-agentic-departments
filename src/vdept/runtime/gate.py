@@ -1,7 +1,7 @@
-"""What a change passes before it is reported done (R50), the same way for every model provider.
+"""What a change passes before it is reported done (R50, R53), the same way for every model provider.
 
 After the agent's run ends, for any reason, the runner itself runs each changed repo's own checks
-(scripts/check.sh, as it is on the base branch, so a change cannot weaken its own checks), and once they pass,
+(scripts/check.sh, as it is on main, so editing it in a change does not change the result), and once they pass,
 asks a fresh reviewer about the change. What fails goes back to the same session, which is resumed, until the
 change passes or ROUNDS tries have not, and then the manager decides. Nothing here depends on the agent calling a
 tool, or on a provider's hooks: the agent only decides how to fix what failed.
@@ -9,7 +9,6 @@ tool, or on a provider's hooks: the agent only decides how to fix what failed.
 
 from __future__ import annotations
 
-import stat
 from dataclasses import dataclass, replace
 
 from ..git import CommandResult, Git, run
@@ -20,14 +19,16 @@ from .shared import Outcome, Turn, run_agent
 
 ROUNDS = 3  # tries without passing before the manager decides
 CHECK_SCRIPT = "scripts/check.sh"
+COPY_THAT_RUNS = "scripts/.check-run-by-vd"  # next to the original, so a script that finds its repo from its own path works
 CHECK_MINUTES = 30
 
 
 @dataclass
 class Check:
     repo: str
-    base: str
-    result: CommandResult | None  # None when the repo has no check script on its base branch
+    main: str  # the name of the repo's main branch
+    from_main: bool = True  # False when main has no script, so the one in the change ran
+    result: CommandResult | None = None  # None when there is no script in either
 
     @property
     def failed(self) -> bool:
@@ -35,8 +36,11 @@ class Check:
 
     def line(self) -> str:
         if self.result is None:
-            return f"- repos/{self.repo}: no {CHECK_SCRIPT} on {self.base}, so nothing was checked"
-        return f"- repos/{self.repo}: {CHECK_SCRIPT} (as on {self.base}) {'passed' if self.result.ok else f'failed with exit code {self.result.code}'}"
+            return f"- repos/{self.repo}: not checked, there is no {CHECK_SCRIPT} on {self.main} or in the change"
+        source = f"as on {self.main}" if self.from_main else f"from this change, {self.main} has none"
+        return (
+            f"- repos/{self.repo}: {CHECK_SCRIPT} ({source}) {'passed' if self.result.ok else f'failed with exit code {self.result.code}'}"
+        )
 
 
 async def changed_repos(repos: dict[str, Git], start: dict[str, str]) -> list[str]:
@@ -48,22 +52,29 @@ async def changed_repos(repos: dict[str, Git], start: dict[str, str]) -> list[st
     return changed
 
 
+async def run_script(git: Git, script: str) -> CommandResult:
+    path = git.path / COPY_THAT_RUNS
+    path.parent.mkdir(exist_ok=True)
+    try:
+        path.write_text(script)
+        path.chmod(0o755)
+        # Through sh, so an interpreter this machine does not have is a failed check and not a crash.
+        command = ["sh", "-c", 'exec "$0"', str(path)] if script.startswith("#!") else ["sh", str(path)]
+        return await run(command, git.path, timeout=CHECK_MINUTES * 60)
+    finally:
+        path.unlink(missing_ok=True)
+
+
 async def run_checks(turn: Turn, repos: list[str]) -> list[Check]:
     """Each repo's own checks, run on the work as it is now, committed or not, by the runner and not the agent."""
     checks = []
     for name in repos:
-        git = turn.repos[name]
-        base = turn.me.base_branch or turn.rt.project.repo(name).branch
-        script = await git.file_at(f"origin/{base}", CHECK_SCRIPT)
-        if not script:
-            checks.append(Check(name, base, None))
-            continue
-        path = turn.workspace / "checks" / f"{name}.sh"  # outside the repo, so the agent's copy is not the one run
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(script)
-        path.chmod(path.stat().st_mode | stat.S_IXUSR)
-        command = [str(path)] if script.startswith("#!") else ["sh", str(path)]
-        checks.append(Check(name, base, await run(command, git.path, timeout=CHECK_MINUTES * 60)))
+        git, main = turn.repos[name], turn.rt.project.repo(name).branch
+        script, own = await git.file_at(f"origin/{main}", CHECK_SCRIPT), git.path / CHECK_SCRIPT
+        from_main = bool(script)
+        if not script and own.is_file():
+            script = own.read_text()
+        checks.append(Check(name, main, from_main, await run_script(git, script) if script else None))
     return checks
 
 
@@ -74,8 +85,8 @@ def checks_failed_prompt(checks: list[Check], tries: int) -> str:
         if check.failed:
             lines.append(f"  Output:\n{check.result.tail}")
     lines.append(
-        f"Fix your change so they pass; you cannot change what they check, since {CHECK_SCRIPT} is run as it is on the base "
-        f"branch. Then call finish_task again. After {ROUNDS} tries without passing, your manager decides."
+        f"Fix your change so they pass. Where {CHECK_SCRIPT} is run as on the main branch, editing it changes nothing. "
+        f"Then call finish_task again. After {ROUNDS} tries without passing, your manager decides."
     )
     return "\n".join(lines)
 

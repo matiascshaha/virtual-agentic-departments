@@ -436,8 +436,8 @@ agents when all share one GitHub token, and how the checks in the code repos are
 
 **Repos that agents create (R52) are specified, not built.** The agent that plans the work is to create a
 repo it needs through the GitHub plugin, without asking a person, and tell VD, which keeps a project's repos in the
-records, so every agent can use a new one at once. VD's code sets every new repo up the same way: a README, a
-`scripts/check.sh`, CODEOWNERS for it, and protection so only the PR bot merges. Agents work in a GitHub space of their own,
+records, so every agent can use a new one at once. Every new repo is made the same canonical way, by following one
+skill that ships with VD. Agents work in a GitHub space of their own,
 such as an organization for the department, with a key that reaches nothing else. Still open: how that key is limited,
 whether VD also looks for repos an agent forgot to tell it about.
 

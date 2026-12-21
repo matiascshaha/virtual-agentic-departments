@@ -122,7 +122,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R4 | Affordable for personal use | One person can build, test and run a small department for personal projects or for fun, locally or on a minimal cloud setup, at hobby-level cost, not thousands per month. Idle agents scale to zero, each agent's model is configurable (so cheaper models are an option), and spend caps stop runaway costs. Larger deployments cost more as usage grows. | Decided |
 | R7 | Secure deployment and communication | Each agent has its own identity and least-privilege access by role. Secrets stay out of packages. Traffic is encrypted and every action is audit-logged. | Proposed |
 | R43 | Agents use keys without seeing them | An agent can use the services its keys give access to, but never sees the keys themselves. If someone tricks an agent, it has no real key to leak. This follows [vaults in Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/vaults). | Open |
-| R54 | Agents reach only their project's repos | Agents work in a GitHub space of their own, such as an organization made for the department. With the key agents use, reading, changing or creating a repo outside that space fails. The limit is in the key itself, not in what agents are told, so it holds even for an agent that gets hold of the key, as long as R43 is not built. | Open |
+| R54 | Agents reach only their project's repos | Agents work in a GitHub organization made for the department, and use a fine-grained token limited to that organization. With that token, reading, changing or creating a repo outside the organization fails. The limit is in the token itself, not in what agents are told, so it holds even for an agent that gets hold of the token, as long as R43 is not built. The token has an expiry date, and allows only what the department needs there: its repos' code and pull requests, creating repos and protecting branches (R52). | Decided |
 
 ### G6 Works with the channels people already use
 
@@ -169,6 +169,9 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | A person approves each new repo | Rejected | Creating a repo is automated, decided Dec 20. Every new repo starts with the same setup, so it follows the department's rules from its first change (R52). |
 | Repos listed in project.yaml | Replaced | A new repo would wait for a rebuild and redeploy before any agent could use it. The records keep a project's repos (R52, decided Dec 20). |
 | Agents use the person's own GitHub login | Rejected | It reaches every repo the person has. Agents get a GitHub space of their own, and access to nothing else (R54). |
+| A separate GitHub account for the department | Left out | It limits agents as well as an organization does, but the repos sit under a second account instead of one the person owns, decided Dec 20 (R54). |
+| A GitHub App on the department's organization, with keys that last an hour | Deferred | Its private key, which makes new keys, never expires, so it is no safer than a token until it is kept out of the agents' containers (R43). Decided Dec 20 (R54). |
+| No GitHub key near agents: a service makes every GitHub call for them | Deferred | The safest option, and the most work. It is R43, fully built (R54). |
 | Tell agents to run the checks, in CLAUDE.md or their prompt | Rejected | It relies on the agent: a model may skip it, and only Claude reads CLAUDE.md. The worker runner runs the checks itself (R53). |
 | Each repo's own hook file (`.claude/settings.json`) runs its checks | Rejected | It works with Claude only, a repo can leave it out, and VD's agents do not load a repo's settings. The worker runner runs the checks for every provider (R50, R53). |
 | VD guesses a repo's checks from its files (package.json, Makefile) | Rejected | A guess is not one canonical answer, and it can pick the wrong command. The repo says it in its script (R53). |
@@ -210,7 +213,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R51 | Not built yet: today a team shares one branch and the manager merges it. How does VD hear from the PR bot, which is a separate project, that a change was merged, has findings or waits for a person? What merges in a repo that is not on GitHub, where there is no PR bot? R51 says a worker opens its pull request once the plan's commands and the code review pass. With R53, should that be its repos' checks instead? Not changed until confirmed. |
 | R52 | Not built yet. ~~Who creates a repo?~~ Decided Dec 20: the agent, through the GitHub plugin, and it tells VD. The skill's name, `repo-setup`, was suggested Dec 20: to confirm. What does `repo-setup` set up? If an agent forgets to tell VD, should VD also look for repos it does not know in the department's GitHub space? How does a person add a repo that already exists? How repos are listed today, and R14, R15 and R37, change with this. What happens in a project that is not on GitHub? |
 | R53 | Being built in #51. Is one fixed path enough, or do some repos need another one? Add a setting only when a repo cannot hold the script. Running the script as it is on main stops a change from editing it, but the tests and settings it runs (such as package.json) come from the change, so a deleted test gets past it: the code review (R50) and the PR bot (R40) have to catch that. |
-| R54 | Not built yet. Which key: a GitHub App installed only on the department's organization, whose keys last an hour, or a fine-grained token limited to that organization? It must allow creating repos and protecting branches there (R52), and nothing else. The PR bot (R40) needs its own access to the same repos: is that a separate key? |
+| R54 | Not built yet. ~~Which key?~~ Decided Dec 20: a fine-grained token limited to an organization made for the department. Which exact permissions let it create repos and protect branches in the organization, and nothing more? How long does it last, and who renews it? The PR bot (R40) needs its own access to the same repos: is that a separate key? |
 
 ### Cross-cutting
 
@@ -230,6 +233,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 
 - An optional hierarchy enforcement layer (org tree in the project file, bus permissions).
 - Other deploy targets beyond Helm (R16).
+- Short-lived GitHub keys from a GitHub App, or no key near agents at all, once keys are kept out of their containers (R43, R54).
 - Signed skills that the build verifies, scanning in CI and staged rollout of skill updates (R10).
 - A hosted gateway for MCP servers, for a log of every call and short-lived credentials per agent (R10).
 - Parked Dec 6: a "Department spec" section, developer-experience trims (agents folder is the list, default manager, soul.md frontmatter, built-in adapters, init/validate) and UX ideas (hire/job-description language, init wizard, catalog, status view).

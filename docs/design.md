@@ -434,6 +434,14 @@ record has a gap, and each change is checked against the architecture before it 
 what the standard says, the shape of the record, how the system refuses record changes from other
 agents when all share one GitHub token, and how the checks in the code repos are protected.
 
+**Repos that agents create (R52), and each repo's own checks (R53), are specified, not built.** The agent that plans
+the work is to create a repo it needs through the GitHub MCP server, without asking a person, and the records are to keep it
+next to the repos in project.yaml, so every agent can use it at once. Every new repo starts the same way: a README, a
+starter `scripts/check.sh`, CODEOWNERS for it, and protection so only the PR bot merges. Each code repo keeps its lint,
+test and build checks in that one script. The rule that it exists and passes is built into VD, the know-how for writing
+one is a skill that ships with VD, and the project's choices are the script itself. Still open: how VD learns about a
+repo created through the MCP server, and who sets it up.
+
 **A recurring cleanup job (R39) is open.** It is to look at the whole codebase, remove duplicated
 code and code marked for removal, and report when the written architecture no longer matches the
 code. It works without asking, its changes are reviewed like any other, and it never goes against

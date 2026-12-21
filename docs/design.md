@@ -438,8 +438,8 @@ agents when all share one GitHub token, and how the checks in the code repos are
 plans the work is to create a repo it needs through the GitHub plugin, without asking a person, and tell VD, which keeps
 a project's repos in the records, so every agent can use a new one at once. Every new repo is made the same way, by
 following the `repo-setup` skill that ships with VD. Agents work in a GitHub organization made for the department, with
-a fine-grained token that reaches nothing else. Still open: the token's exact permissions, and whether VD also looks for
-repos an agent forgot to tell it about.
+a fine-grained token that reaches nothing else. Before each task, VD adds any repo in that organization it does not know
+yet, so a repo an agent forgot to report is not missed. Still open: the token's exact permissions.
 
 **A recurring cleanup job (R39) is open.** It is to look at the whole codebase, remove duplicated
 code and code marked for removal, and report when the written architecture no longer matches the

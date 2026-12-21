@@ -434,13 +434,13 @@ record has a gap, and each change is checked against the architecture before it 
 what the standard says, the shape of the record, how the system refuses record changes from other
 agents when all share one GitHub token, and how the checks in the code repos are protected.
 
-**Repos that agents create (R52), and their limited access (R54), are specified, not built.** The agent that
+**Repos that agents create (R52), and their limited access (R54), are specified, not built.** The manager that
 plans the work is to create a repo it needs through the GitHub plugin, without asking a person, and tell VD, which keeps
 a project's repos in the records, so every agent can use a new one at once. Every new repo is made the same way, by
 following the `repo-setup` skill that ships with VD. Each project has a GitHub organization of its own, made by a person,
 and agents work in it as a GitHub App, with one-hour keys that reach nothing else. The App's master key stays out of
 agents' containers; which part of VD holds it is still open. Before each task, VD adds any repo in that organization it
-does not know yet, so a repo an agent forgot to report is not missed.
+does not know yet, so a repo the manager forgot to report is not missed.
 
 **Repo instructions (R55) and many projects per department (R56, R57) are specified, not built.** Agents are to
 follow each repo's CLAUDE.md or AGENTS.md while they work in it, Claude first. One department is to work on several

@@ -441,6 +441,11 @@ following the `repo-setup` skill that ships with VD. Agents work in a GitHub org
 a key that reaches nothing else; which key is still open. Before each task, VD adds any repo in that organization it does not know
 yet, so a repo an agent forgot to report is not missed. Still open: the token's exact permissions.
 
+**Repo instructions (R55) and many projects per department (R56, R57) are specified, not built.** Agents are to
+follow each repo's CLAUDE.md or AGENTS.md while they work in it, Claude first, without taking the repo's hooks or
+permissions. One department is to work on several projects, each with its own repos, requests and records, and each
+channel maps its places, such as a Slack workspace, to a project, kept in the records.
+
 **A recurring cleanup job (R39) is open.** It is to look at the whole codebase, remove duplicated
 code and code marked for removal, and report when the written architecture no longer matches the
 code. It works without asking, its changes are reviewed like any other, and it never goes against

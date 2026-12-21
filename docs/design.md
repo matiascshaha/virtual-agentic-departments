@@ -449,6 +449,20 @@ record has a gap, and each change is checked against the architecture before it 
 what the standard says, the shape of the record, how the system refuses record changes from other
 agents when all share one GitHub token, and how the checks in the code repos are protected.
 
+**Repos that agents create (R52), and their limited access (R54), are specified, not built.** The manager that
+plans the work is to create a repo it needs through the GitHub plugin, without asking a person, and tell VD, which keeps
+a project's repos in the records, so every agent can use a new one at once. Every new repo is made the same way, by
+following the `repo-setup` skill that ships with VD. Each project has a GitHub organization of its own, made by a person,
+and agents work in it as a GitHub App, with one-hour keys that reach nothing else. The App's master key stays out of
+agents' containers; which part of VD holds it is still open. Before each task, VD adds any repo in that organization it
+does not know yet, so a repo the manager forgot to report is not missed. Projects' code repos are to be public, so VD is
+to scan each change for secrets before it pushes it (R58).
+
+**Repo instructions (R55) and many projects per department (R56, R57) are specified, not built.** Agents are to
+follow each repo's CLAUDE.md or AGENTS.md while they work in it, Claude first. One department is to work on several
+projects, each with its own repos, requests and records, and each channel maps its places, such as a Slack workspace,
+to a project, kept in the records. `project.yaml` is then to become `department.yaml`, which holds only the team (R13).
+
 **A recurring cleanup job (R39) is open.** It is to look at the whole codebase, remove duplicated
 code and code marked for removal, and report when the written architecture no longer matches the
 code. It works without asking, its changes are reviewed like any other, and it never goes against

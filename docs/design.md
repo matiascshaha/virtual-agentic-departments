@@ -434,9 +434,9 @@ record has a gap, and each change is checked against the architecture before it 
 what the standard says, the shape of the record, how the system refuses record changes from other
 agents when all share one GitHub token, and how the checks in the code repos are protected.
 
-**Repos that agents create (R52) are specified, not built.** The agent that plans the work is to create a
+**Repos that agents create (R52), and their limited access (R54), are specified, not built.** The agent that plans the work is to create a
 repo it needs through the GitHub plugin, without asking a person, and tell VD, which keeps a project's repos in the
-records, so every agent can use a new one at once. Every new repo is made the same canonical way, by following one
+records, so every agent can use a new one at once. Every new repo is made the same way, by following the `repo-setup`
 skill that ships with VD. Agents work in a GitHub space of their own,
 such as an organization for the department, with a key that reaches nothing else. Still open: how that key is limited,
 whether VD also looks for repos an agent forgot to tell it about.

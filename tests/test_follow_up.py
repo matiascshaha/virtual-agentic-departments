@@ -234,7 +234,7 @@ async def test_a_change_by_a_finished_worker_is_merged_by_its_manager(department
         await reply(rt, worker_id, "Make the button blue")
         assert await reports(rt, request_id, 2) == ["merged 1", "merged 2"]
         await done(rt, request_id)
-        assert ("worker", "built part 2") in await told(rt, request_id, 3)
+        assert ("worker", "built part 2") in [(who, text.split("\n\n")[0]) for who, text in await told(rt, request_id, 3)]
     assert (
         f"Agent {worker_id} wrote:" in managing[-1] and "built part 2" in managing[-1] and "is not merged yet, in: backend" in managing[-1]
     )

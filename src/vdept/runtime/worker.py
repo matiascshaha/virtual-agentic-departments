@@ -23,6 +23,8 @@ from ..messages.envelope import Envelope, new_id
 from ..messages.naming import token
 from ..records.base import PERSON, Agent, Lock, LockLost, Task
 from ..records.sessions import AgentSession
+from .code_review import starting_points
+from .gate import until_it_passes
 from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
 from .shared import Outcome, Runtime, Turn, log, run_agent, system_prompt
@@ -140,6 +142,7 @@ class WorkerRunner:
         if rt.project.context_repo and rt.project.repo(rt.project.context_repo):
             context = await clone(rt.project.repo(rt.project.context_repo), workspace / "context", self.role)
         turn = Turn(rt=rt, agent=self.agent, me=me, lock=work.lock, workspace=workspace, repos=repos, context=context)
+        start = await starting_points(repos)
         session = AgentSession(rt.records, work.lock)
         request = HarnessRequest(
             agent=self.agent,
@@ -157,6 +160,7 @@ class WorkerRunner:
             new_mail=lambda: new_mail(turn),
         )
         result = await run_agent(turn, request, task.id)
+        result = await until_it_passes(turn, request, task, start, result)
         push_note = ""
         if not result.is_error:
             push_note = await self.push_leftovers(repos, work)

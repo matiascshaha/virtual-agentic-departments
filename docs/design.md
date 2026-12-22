@@ -475,9 +475,10 @@ architecture before it merges. Still open: what the standard says, the shape of 
 system refuses record changes from other agents when all share one GitHub token, and how the checks
 in the code repos are protected.
 
-**A test plan before the code (R59) is specified, not built.** The manager is to list in its plan the cases that must be
-tested, for each piece and for the whole, before it assigns the work. The worker writes the tests, and the code review
-blocks a change that leaves a case without one. Today the worker decides what to test.
+**A test plan before the code (R59) is specified, not built.** The manager is to list in its plan,
+with a skill, the cases that must be tested, for each piece and for the whole, before it assigns the
+work. The worker writes the tests, and the code review blocks a change that leaves a case without
+one. Today the worker decides what to test.
 
 **Repos that agents create (R52), and their limited access (R54), are specified, not built.** The manager that
 plans the work is to create a repo it needs through the GitHub plugin, without asking a person, and tell VD, which keeps

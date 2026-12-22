@@ -487,14 +487,15 @@ only one of its four tasks, `add-json-flag`, is complete.
 ## 9. Not built yet
 
 **A consistent architecture (R38) is partly built.** Agents, the code review and the standard's
-automatic checks follow the project's written rules (section 4). The rest is not built. Design
-decisions and the person's corrections are to carry over to every later session, and every change is
-to fit the project's architecture, from infrastructure down to functions. Managers do the design
-work themselves, and each change is checked against the architecture before it merges. A document
-that describes a project's design is parked: the requirements come first (R60). Still open: how
-those checks cover code that is not Python, the shape of the record, how the system refuses record
-changes from other agents when all share one GitHub token, and how the checks in the code repos are
-protected.
+automatic checks follow the project's written rules (section 4). The rest is not built. The manager
+is to decide the conventions that several pieces of work share before that work starts, and each
+one, like each of the person's corrections, is to be written in the repo's own instructions, so
+later sessions follow it. Every change is to fit the project's architecture, from infrastructure
+down to functions. Managers do the design work themselves, and each change is checked against the
+architecture before it merges. A document that describes a project's design is parked: the
+requirements come first (R60). Still open: how those checks cover code that is not Python, how the
+system refuses changes to the conventions from other agents when all share one GitHub token, and how
+the checks in the code repos are protected.
 
 **One requirements document per project (R60) is specified, not built.** It is to live in the
 project's context repo and say how the software should behave: what the person asked for, and the

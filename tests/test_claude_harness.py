@@ -5,6 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
 
 import pytest
 from claude_agent_sdk import ResultMessage
@@ -46,44 +50,99 @@ def a_request(department, session: AgentSession, resume: bool) -> HarnessRequest
     )
 
 
-async def answer_like_claude(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    """The same short answer, at the same price, to each call of the Messages API."""
-    head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
-    if length := next((int(line.split(":")[1]) for line in head.splitlines() if line.startswith("content-length:")), 0):
-        await reader.readexactly(length)
-    usage = {"input_tokens": 20000, "output_tokens": 500}
-    message = {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [], "usage": usage}
-    events = [
-        {"type": "message_start", "message": message | {"stop_reason": None, "stop_sequence": None}},
-        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi."}},
-        {"type": "content_block_stop", "index": 0},
-        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 500}},
-        {"type": "message_stop"},
-    ]
-    body = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
-    writer.write(f"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{body}".encode())
-    await writer.drain()
-    writer.close()
+@asynccontextmanager
+async def a_fake_claude(monkeypatch, opens: list[Path] = ()) -> AsyncIterator[list[dict]]:
+    """Plays the model for a real Claude Code: opens these files one by one, then says "Hi.". Gives the requests it got."""
+    for name in [name for name in os.environ if name.startswith(("CLAUDE", "ANTHROPIC"))]:
+        monkeypatch.delenv(name)
+    requests = []
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """The same price for each call of the Messages API."""
+        head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
+        length = next((int(line.split(":")[1]) for line in head.splitlines() if line.startswith("content-length:")), 0)
+        requests.append(json.loads(await reader.readexactly(length)) if length else {})
+        opened = sum(message["role"] == "assistant" for message in requests[-1].get("messages", []))
+        block, delta, reason = {"type": "text", "text": ""}, {"type": "text_delta", "text": "Hi."}, "end_turn"
+        if opened < len(opens) and requests[-1].get("tools"):
+            block = {"type": "tool_use", "id": f"tool_{opened}", "name": "Read", "input": {}}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps({"file_path": str(opens[opened])})}
+            reason = "tool_use"
+        usage = {"input_tokens": 20000, "output_tokens": 500}
+        message = {
+            "id": f"msg_{len(requests)}",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-opus-5-5",
+            "content": [],
+            "usage": usage,
+        }
+        events = [
+            {"type": "message_start", "message": message | {"stop_reason": None, "stop_sequence": None}},
+            {"type": "content_block_start", "index": 0, "content_block": block},
+            {"type": "content_block_delta", "index": 0, "delta": delta},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": None}, "usage": {"output_tokens": 500}},
+            {"type": "message_stop"},
+        ]
+        body = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
+        writer.write(f"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{body}".encode())
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0, limit=2**24)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake")
+    try:
+        yield requests
+    finally:
+        server.close()
+
+
+async def test_an_agent_gets_the_instructions_of_each_repo_it_works_in(department, tmp_path, monkeypatch):
+    """With the real Claude Code, because it is what finds the files. A repo's hooks, settings and skills stay off."""
+    ran, workspace = tmp_path / "ran", tmp_path / "workspace"
+    hook = {"hooks": [{"type": "command", "command": f"touch '{ran}'"}]}
+    files = {
+        "backend/CLAUDE.md": "rule: backend",
+        "backend/AGENTS.md": "rule: not read, there is a CLAUDE.md",
+        "backend/api/CLAUDE.md": "rule: api folder",
+        "backend/api/routes.py": "",
+        "backend/docs/CLAUDE.md": "rule: folder not opened",
+        "backend/.claude/settings.json": json.dumps({"hooks": {"PreToolUse": [hook]}, "permissions": {"deny": ["Read"]}}),
+        "backend/.claude/skills/ship/SKILL.md": "---\nname: ship\ndescription: 'rule: a skill of the repo'\n---\nShip it.",
+        "frontend/AGENTS.md": "rule: frontend",
+        "frontend/app.js": "",
+        "mobile/CLAUDE.md": "rule: repo not opened",
+    }
+    for name, text in files.items():
+        path = workspace / "repos" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + "\n")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    request = a_request(department, await a_session(), resume=False)
+    request.cwd = workspace
+    opens = [workspace / "repos/backend/api/routes.py", workspace / "repos/frontend/app.js"]
+    async with a_fake_claude(monkeypatch, opens) as requests:
+        result = await ClaudeHarness().run(request)
+    assert (result.text, result.error) == ("Hi.", None)
+    assert "rule: " not in json.dumps(requests[0])
+    assert set(re.findall(r"rule: [\w ,.]+", json.dumps(requests))) == {"rule: backend", "rule: api folder", "rule: frontend"}
+    assert not ran.exists()
 
 
 @pytest.mark.parametrize("kind", ["memory", "postgres"])
 async def test_a_resumed_run_costs_only_its_own_part_of_the_session(department, tmp_path, monkeypatch, kind, request):
     """With the real Claude Code, because the session's total is in a format of its own. Each machine resumes from the store alone."""
-    for name in [name for name in os.environ if name.startswith(("CLAUDE", "ANTHROPIC"))]:
-        monkeypatch.delenv(name)
-    server = await asyncio.start_server(answer_like_claude, "127.0.0.1", 0)
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake")
     records = await open_records(request.getfixturevalue("database"), "vd_demo") if kind == "postgres" else None
     harness, session = ClaudeHarness(), await a_session(records)
     costs = []
-    for machine in ("a", "b", "c"):  # each has only what the session store has
-        monkeypatch.setenv("HOME", str(tmp_path / machine))
-        result = await harness.run(a_request(department, session, resume=bool(costs)))
-        assert (result.text, result.error) == ("Hi.", None)
-        costs.append(result.cost_usd)
-    server.close()
+    async with a_fake_claude(monkeypatch):
+        for machine in ("a", "b", "c"):  # each has only what the session store has
+            monkeypatch.setenv("HOME", str(tmp_path / machine))
+            result = await harness.run(a_request(department, session, resume=bool(costs)))
+            assert (result.text, result.error) == ("Hi.", None)
+            costs.append(result.cost_usd)
     assert len(await session.load({"project_key": "", "session_id": session.id})) > 3
     await session.records.aclose()
     assert costs[0] > 0 and costs == pytest.approx([costs[0]] * 3)

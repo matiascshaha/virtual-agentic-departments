@@ -268,7 +268,7 @@ Claude Code gives it that repo's CLAUDE.md, or its AGENTS.md when it has no CLAU
 same for a subfolder that has its own. A repo it never opens adds nothing to its context. A shell
 command does not always count as opening a file, so the prompt also tells the agent to read these
 files first. Only instructions are read: a repo's hooks, permissions, MCP servers and skills stay
-off. The code review does not read these files yet.
+off.
 
 **A change is checked before it is reported done (R53).** When the run ends with the task done and
 files changed since it started, the runner itself commits the work, merges the latest main into it, and runs `scripts/check.sh` in each changed repo
@@ -286,6 +286,13 @@ and what the worker answered. Checks and reviews share 3 tries: after 3 without 
 to the manager as blocked, with what failed, and the manager decides. Suggestions never block; they go to the manager
 with the result. Each review is a run of its own with its cost, capped at a quarter of the worker's
 budget and 10 minutes. A review that cannot run lets the change through and says so.
+
+**The review holds a change to the project's written rules (R38).** They are the `code-standard`
+skill, when the agent has it, and each repo's own instructions (R55), which win in their repo. The
+runner puts both in front of the reviewer, so they are never missed. It takes a repo's instructions
+from main, so a change cannot edit the rules it is held to. A change that breaks a rule is blocked,
+also when the code around it breaks the rule too. A new department's manager and worker have the
+skill from the start, linked from agent-commons and pinned in `vd.lock` (R10).
 
 **Work is not lost at the end of a task.** After a successful run, the runner commits anything left
 uncommitted and pushes it. If hooks still fail after two tries, it commits without them rather than
@@ -472,11 +479,11 @@ only one of its four tasks, `add-json-flag`, is complete.
 
 ## 9. Not built yet
 
-**A consistent architecture (R38) is specified, not built.** Design decisions and the person's
-corrections are to carry over to every later session, and every change is to fit the project's
-architecture, from infrastructure down to functions. One written standard of good code, the
-`code-standard` skill, covers every project, and agents cannot change it. Its automatic checks are
-to run in every repo. Managers do the design work themselves, and each change is checked against the
+**A consistent architecture (R38) is partly built.** Agents and the code review follow the project's
+written rules (section 4). The rest is not built. Design decisions and the person's corrections are
+to carry over to every later session, and every change is to fit the project's architecture, from
+infrastructure down to functions. The automatic checks of the `code-standard` skill are to run in
+every repo. Managers do the design work themselves, and each change is checked against the
 architecture before it merges. A document that describes a project's design is parked: the
 requirements come first (R60). Still open: how those checks cover code that is not Python, the shape
 of the record, how the system refuses record changes from other agents when all share one GitHub

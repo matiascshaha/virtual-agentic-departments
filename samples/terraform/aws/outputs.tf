@@ -21,8 +21,3 @@ output "docker_login" {
   description = "Run before `vd push`, so it can push with your own AWS login. The login lasts 12 hours."
   value       = "aws ecr get-login-password --region ${var.region} | docker login --username AWS --password-stdin ${local.registry}"
 }
-
-output "sessions_bucket" {
-  description = "For the session store (R32), once the library has one."
-  value       = aws_s3_bucket.sessions.bucket
-}

@@ -469,10 +469,14 @@ only one of its four tasks, `add-json-flag`, is complete.
 corrections are to carry over to every later session, and every change is to fit the project's
 architecture, from infrastructure down to functions. One written standard of good code covers every
 project, and agents cannot change it. A separate architect agent is the only one that can write a
-project's architecture record, and it never runs twice at once. Managers call it only when the
-record has a gap, and each change is checked against the architecture before it merges. Still open:
+project's record, which holds its requirements and its system design, and it never runs twice at once. Managers read
+the record before they plan and call the architect only when it has a gap, and each change is checked against the architecture before it merges. Still open:
 what the standard says, the shape of the record, how the system refuses record changes from other
 agents when all share one GitHub token, and how the checks in the code repos are protected.
+
+**A test plan before the code (R59) is proposed, not built.** The manager is to list in its plan the cases that must be
+tested, for each piece and for the whole, before it assigns the work. The worker writes the tests, and the code review
+blocks a change that leaves a case without one. Today the worker decides what to test.
 
 **Repos that agents create (R52), and their limited access (R54), are specified, not built.** The manager that
 plans the work is to create a repo it needs through the GitHub plugin, without asking a person, and tell VD, which keeps

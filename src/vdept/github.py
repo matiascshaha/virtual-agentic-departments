@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 GITHUB_URL = re.compile(r"^(?:(?:https?|ssh)://)?(?:[^@/]+@)?(?:www\.)?github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.IGNORECASE)
 TIMEOUT_SECONDS = 120
@@ -14,10 +14,11 @@ WAITING = {"PENDING", "EXPECTED"}
 ACTIVITY = """
 query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
+    isPrivate
     pullRequest(number: $number) {
-      latestOpinionatedReviews(first: 100, writersOnly: true) {
-        nodes { author { login __typename } state body commit { oid } }
-      }
+      state isDraft headRefOid mergeable
+      comments(last: 50) { nodes { id author { login __typename } authorAssociation body } }
+      reviews(last: 50) { nodes { id author { login __typename } authorAssociation body state } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
         pageInfo { hasNextPage }
         nodes {
@@ -36,7 +37,7 @@ REPLY = (
     "mutation($thread: ID!, $body: String!) "
     "{ addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { id } } }"
 )
-RESOLVE = "mutation($thread: ID!) { resolveReviewThread(input: {threadId: $thread}) { thread { isResolved } } }"
+FROM_US = "<!-- written by an agent of the department -->"  # agents may use a person's account, so its name does not tell
 
 
 class GitHubError(Exception):
@@ -45,21 +46,11 @@ class GitHubError(Exception):
 
 @dataclass(frozen=True)
 class PullRequest:
-    repo: str
-    repo_is_public: bool
     number: int
-    title: str
-    description: str
-    author: str
-    author_is_person: bool
-    author_can_write: bool
-    branch: str
-    base_branch: str
-    head: str
-    is_draft: bool
-    is_open: bool
-    is_merged: bool
     url: str
+    head: str  # the commit it is at
+    is_open: bool
+    is_draft: bool
 
 
 @dataclass(frozen=True)
@@ -86,20 +77,27 @@ class Thread:
 
 
 @dataclass(frozen=True)
-class Opinion:
-    person: str
+class Remark:
+    """What someone wrote about the whole pull request: a comment, or a review that asks for something."""
+
+    id: str
+    author: str
     is_person: bool
-    state: str
-    commit: str
     text: str
+    asks_for_changes: bool
 
 
 @dataclass(frozen=True)
 class PullActivity:
+    status: Literal["open", "merged", "closed"]
+    is_draft: bool
+    head: str
     threads: list[Thread]
-    opinions: list[Opinion]
+    remarks: list[Remark]
+    has_conflict: bool
     failing: list[str]
     running: list[str]
+    passing: list[str]
 
 
 def github_name(url: str) -> str | None:
@@ -125,71 +123,63 @@ async def gh(*args: str, body: dict[str, Any] | None = None) -> str:
     return out.decode(errors="replace")
 
 
-async def read_pull(repo: str, number: int) -> PullRequest:
-    return _pull(repo, json.loads(await gh("api", f"repos/{repo}/pulls/{number}")))
-
-
 async def find_pulls(repo: str, branch: str, base: str) -> list[PullRequest]:
     owner = repo.split("/")[0]
-    return [_pull(repo, found) for found in await _every_page(f"repos/{repo}/pulls?state=all&base={base}&head={owner}:{branch}")]
+    return [_pull(found) for found in await _every_page(f"repos/{repo}/pulls?state=all&base={base}&head={owner}:{branch}")]
 
 
 async def open_pull(repo: str, branch: str, base: str, title: str, description: str) -> PullRequest:
     asked = {"title": title, "head": branch, "base": base, "body": description}
-    return _pull(repo, json.loads(await gh("api", "-X", "POST", f"repos/{repo}/pulls", body=asked)))
+    return _pull(json.loads(await gh("api", "-X", "POST", f"repos/{repo}/pulls", body=asked)))
 
 
-async def read_activity(pull: PullRequest) -> PullActivity:
-    owner, name = pull.repo.split("/")
-    variables = ["-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={pull.number}"]
+async def read_activity(repo: str, number: int) -> PullActivity:
+    owner, name = repo.split("/")
+    variables = ["-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}"]
     answers = json.loads(await gh("api", "graphql", "--paginate", "--slurp", "-f", f"query={ACTIVITY}", *variables))
     pages = [answer["data"]["repository"]["pullRequest"] for answer in answers]
+    is_public = not answers[0]["data"]["repository"]["isPrivate"]
     commit = pages[0]["commits"]["nodes"][0]["commit"]
     contexts = (commit["statusCheckRollup"] or {}).get("contexts") or {"nodes": [], "pageInfo": {"hasNextPage": False}}
     checks = _checks(contexts["nodes"])
     unread = ["more than 100 checks"] if contexts["pageInfo"]["hasNextPage"] else []
-    threads = [_thread(node, pull.repo_is_public) for page in pages for node in page["reviewThreads"]["nodes"]]
+    threads = [_thread(node, is_public) for page in pages for node in page["reviewThreads"]["nodes"]]
     return PullActivity(
+        status=pages[0]["state"].lower(),
+        is_draft=pages[0]["isDraft"],
+        head=pages[0]["headRefOid"],
         threads=[thread for thread in threads if thread],
-        opinions=[_opinion(node) for node in pages[0]["latestOpinionatedReviews"]["nodes"]],
+        remarks=_remarks(pages[0], is_public),
+        has_conflict=pages[0]["mergeable"] == "CONFLICTING",
         failing=sorted(name for name, state in checks.items() if state not in PASSING | WAITING),
         running=sorted(name for name, state in checks.items() if state in WAITING) + unread,
+        passing=sorted(name for name, state in checks.items() if state in PASSING),
     )
 
 
-async def close_thread(thread_id: str, reason: str) -> None:
-    await gh("api", "graphql", "-f", f"query={REPLY}", "-f", f"thread={thread_id}", "-f", f"body={reason}")
-    await gh("api", "graphql", "-f", f"query={RESOLVE}", "-f", f"thread={thread_id}")
+async def reply_in_thread(thread_id: str, text: str) -> None:
+    await gh("api", "graphql", "-f", f"query={REPLY}", "-f", f"thread={thread_id}", "-f", f"body={text}\n\n{FROM_US}")
+
+
+async def comment(repo: str, number: int, text: str) -> None:
+    await gh("api", "-X", "POST", f"repos/{repo}/issues/{number}/comments", body={"body": f"{text}\n\n{FROM_US}"})
+
+
+async def set_draft(repo: str, number: int, is_draft: bool) -> None:
+    await gh("pr", "ready", str(number), "--repo", repo, *(["--undo"] if is_draft else []))
 
 
 async def _every_page(path: str) -> list[dict[str, Any]]:
     return [found for page in json.loads(await gh("api", "--paginate", "--slurp", path)) for found in page]
 
 
-def _pull(repo: str, found: dict[str, Any]) -> PullRequest:
-    author = found["user"] or {"login": "ghost", "type": ""}
-    return PullRequest(
-        repo=repo,
-        repo_is_public=not found["base"]["repo"]["private"],
-        number=found["number"],
-        title=found["title"],
-        description=found["body"] or "",
-        author=author["login"],
-        author_is_person=author["type"] == "User",
-        author_can_write=found["author_association"] in WRITERS,
-        branch=found["head"]["ref"],
-        base_branch=found["base"]["ref"],
-        head=found["head"]["sha"],
-        is_draft=found["draft"],
-        is_open=found["state"] == "open",
-        is_merged=bool(found["merged_at"]),
-        url=found["html_url"],
-    )
+def _pull(found: dict[str, Any]) -> PullRequest:
+    return PullRequest(found["number"], found["html_url"], found["head"]["sha"], found["state"] == "open", found["draft"])
 
 
 def _thread(node: dict[str, Any], is_public: bool) -> Thread | None:
     written = node["comments"]["nodes"]
-    trusted = [comment for comment in written if not is_public or comment["authorAssociation"] in WRITERS]
+    trusted = [comment for comment in written if not is_public or _is_trusted(comment)]
     if not trusted or trusted[0] is not written[0]:
         return None
     first = written[0]
@@ -206,15 +196,22 @@ def _comment(node: dict[str, Any]) -> Comment:
     return Comment(author["login"], author["__typename"] == "User", node["body"])
 
 
-def _opinion(node: dict[str, Any]) -> Opinion:
-    author = node["author"] or {"login": "ghost", "__typename": ""}
-    return Opinion(
-        person=author["login"],
-        is_person=author["__typename"] == "User",
-        state=node["state"],
-        commit=(node["commit"] or {}).get("oid", ""),
-        text=node["body"] or "",
-    )
+def _is_trusted(node: dict[str, Any]) -> bool:
+    """On a public repo anyone can comment. A bot can only review where the owner installed it."""
+    return node["authorAssociation"] in WRITERS or (node["author"] or {}).get("__typename") == "Bot"
+
+
+def _remarks(pull: dict[str, Any], is_public: bool) -> list[Remark]:
+    found = [node for node in pull["comments"]["nodes"] if (node["author"] or {}).get("__typename") != "Bot"]  # they only report
+    found += [
+        node for node in pull["reviews"]["nodes"] if node["state"] == "CHANGES_REQUESTED" or node["state"] == "COMMENTED" and node["body"]
+    ]
+    heard = [(node, _comment(node)) for node in found if not is_public or _is_trusted(node)]
+    return [
+        Remark(node["id"], comment.author, comment.is_person, comment.text, node.get("state") == "CHANGES_REQUESTED")
+        for node, comment in heard
+        if FROM_US not in comment.text
+    ]
 
 
 def _checks(nodes: list[dict[str, Any]]) -> dict[str, str]:

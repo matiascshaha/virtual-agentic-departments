@@ -1,6 +1,6 @@
 """The manager's plan file (R12): the tracker and the team page (R23).
 
-One plan per scope, at context/<team branch>/plan.md, for example context/req-42/main/plan.md, written only by its manager.
+One plan per scope, at context/<the manager's branch>/plan.md, for example context/req-42/main/plan.md, written only by its manager.
 The success criteria are a checklist (R33). Each item is either a command that must pass
 or a review that someone must approve:
 

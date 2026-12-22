@@ -1,19 +1,22 @@
 from __future__ import annotations
 
-from ..git import CommandResult, Git, run, sync_team_branch
+from ..git import CommandResult, Git, commit_work, discard_leftovers, run
 from .plan import Criterion, parse_criteria, plan_file
 from .shared import Turn
 
 TIMEOUT_SECONDS = 1800
 
 
-async def prepare_repo(git: Git, branch: str, base: str, agent: str) -> str | None:
-    """Push the agent's own work on the branch, then check out the branch as everyone pushed it."""
-    note = await sync_team_branch(git, branch, base, f"{agent}: work before checking the criteria")
-    if note:
-        return note
-    if not await git.remote_branch_exists(branch):
-        return f"team branch {branch} does not exist on the remote yet: nobody has pushed work to it"
+async def check_out_main(git: Git, branch: str, main: str, agent: str) -> str | None:
+    """Commit the manager's own work on its branch, then check out the latest main, where every merged piece is."""
+    if await git.current_branch() == branch:
+        await commit_work(git, branch, main, f"{agent}: work before checking the criteria")
+    elif await git.has_changes():
+        return f"the repo is not on your branch {branch}, and has changes that are not committed"
+    await git("fetch", "-q", "origin")
+    if not await git.remote_branch_exists(main):
+        return f"{main} does not exist on the remote yet"
+    await git("checkout", "-q", "--detach", f"origin/{main}")
     return None
 
 
@@ -27,18 +30,14 @@ async def check_criteria(turn: Turn) -> tuple[bool, str]:
     lines, all_ok = [], True
     prepared: dict[str, str | None] = {}
     for c in criteria:
-        ok, detail = await _check_one(turn, c, turn.me.branch, prepared)
+        ok, detail = await _check_one(turn, c, prepared)
         all_ok &= ok
         lines.append(f"[{'PASS' if ok else 'FAIL'}] {c.text}" + (f"\n{detail}" if detail else ""))
     for name, problem in prepared.items():
         if problem is None:
             await discard_leftovers(turn.repos[name])
+            await turn.repos[name]("checkout", "-q", turn.me.branch)
     return all_ok, "\n".join(lines)
-
-
-async def discard_leftovers(git: Git) -> None:
-    await git("reset", "-q", "--hard")
-    await git("clean", "-fdq")
 
 
 def repo_of(turn: Turn, criterion: Criterion) -> str | None:
@@ -49,7 +48,7 @@ async def run_criterion(criterion: Criterion, git: Git) -> CommandResult:
     return await run(criterion.command or "true", git.path, timeout=TIMEOUT_SECONDS)
 
 
-async def _check_one(turn: Turn, c: Criterion, branch: str, prepared: dict[str, str | None]) -> tuple[bool, str]:
+async def _check_one(turn: Turn, c: Criterion, prepared: dict[str, str | None]) -> tuple[bool, str]:
     if c.kind == "review":
         return c.checked, "" if c.checked else "not ticked yet: tick it in the plan once the review approves"
     repo_name = repo_of(turn, c)
@@ -57,8 +56,7 @@ async def _check_one(turn: Turn, c: Criterion, branch: str, prepared: dict[str, 
     if git is None:
         return False, f"repo {repo_name!r} is not in this workspace"
     if repo_name not in prepared:
-        base = turn.me.base_branch or turn.rt.project.repo(repo_name).branch
-        prepared[repo_name] = await prepare_repo(git, branch, base, turn.agent.name)
+        prepared[repo_name] = await check_out_main(git, turn.me.branch, turn.rt.project.repo(repo_name).branch, turn.agent.name)
     if prepared[repo_name]:
         return False, prepared[repo_name]
     result = await run_criterion(c, git)

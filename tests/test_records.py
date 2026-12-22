@@ -9,7 +9,7 @@ import asyncpg
 import pytest
 
 from vdept.messages.naming import session_id
-from vdept.records.base import MAIN, PERSON, Agent, LockLost, Message, Run, Task, TooManyOpen
+from vdept.records.base import GITHUB, MAIN, PERSON, Agent, LockLost, Message, Pull, Run, Task, TooManyOpen
 from vdept.records.memory import MemoryRecords
 from vdept.records.postgres import RecordsUnavailable, open_records
 from vdept.records.sessions import AgentSession
@@ -522,3 +522,57 @@ async def test_a_run_reads_and_writes_only_its_own_agents_session(records):
     ]
     with pytest.raises(ValueError):
         await session.load({"project_key": "p", "session_id": session_id("worker-1")})
+
+
+URL = "https://github.com/acme/api/pull/7"
+
+
+def pull(agent_id: str = BOSS.id, **more) -> Pull:
+    return Pull(URL, agent_id, "api", 7, "req-1/api", "c1", **more)
+
+
+async def test_only_one_machine_looks_at_a_pull_request_and_its_news_is_told_once(records):
+    lock = await records.take(BOSS.id, "a")
+    await records.save_pull(pull(), lock)
+    claims = await asyncio.gather(*(records.due_pulls(60) for _ in range(10)))
+    assert [p for claim in claims for p in claim] == [pull()] and await records.due_pulls(60) == []
+    assert await records.due_pulls(0) == [pull()]
+
+    news = Message("req-1", GITHUB, BOSS.id, "A check fails")
+    told = replace(pull(), told=["failing:c1"], failed_rounds=1)
+    [sent] = await records.update_pull(told, [], [news])
+    assert sent.id == news.id and await records.get_message(news.id) is not None
+    late = Message("req-1", GITHUB, BOSS.id, "A check fails")
+    assert await records.update_pull(told, [], [late]) == [] and await records.get_message(late.id) is None
+    assert await records.pulls("req-1") == [told] and await records.pulls("req-2") == []
+
+
+async def test_handing_in_again_keeps_what_was_told(records):
+    lock = await records.take(BOSS.id, "a")
+    await records.save_pull(pull(is_held=True), lock)
+    await records.update_pull(replace(pull(), told=["failing:c1"], failed_rounds=1), [])
+    await records.save_pull(replace(pull(), commit="c2"), lock)
+    assert await records.pulls("req-1") == [replace(pull(), commit="c2", told=["failing:c1"], failed_rounds=1)]
+    assert (await records.overview("req-1")).open_pulls == await records.pulls("req-1")
+
+
+async def test_a_merged_pull_request_is_not_looked_at_again(records):
+    lock = await records.take(BOSS.id, "a")
+    await records.save_pull(pull(), lock)
+    await records.update_pull(pull(status="merged"), [])
+    assert await records.due_pulls(0) == [] and [p.status for p in await records.pulls("req-1")] == ["merged"]
+    assert (await records.overview("req-1")).open_pulls == []
+    await records.release(lock)
+    with pytest.raises(LockLost):
+        await records.save_pull(pull(), lock)
+
+
+async def test_news_for_an_agent_that_had_finished_is_its_next_task(records):
+    lock = await records.take(BOSS.id, "a")
+    await records.save_pull(pull(), lock)
+    task = await records.latest_task(BOSS.id)
+    await records.begin(lock, task.id)
+    await finish(records, lock, task)
+    [following] = await records.update_pull(pull(status="merged"), [], [Message("req-1", GITHUB, BOSS.id, "It was merged")])
+    assert isinstance(following, Task) and following.details["from"] == GITHUB
+    assert await records.request_status("req-1") == "working"

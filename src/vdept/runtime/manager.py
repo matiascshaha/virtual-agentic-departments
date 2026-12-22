@@ -16,18 +16,21 @@ from dataclasses import replace
 
 from ..backends.base import Delivery
 from ..department.config import AgentSpec
-from ..git import Git, GitError, bring_up_to_date, clone, git_env, push_work, sync_team_branch
+from ..git import Git, GitError, clone, git_env
+from ..github import GitHubError
 from ..harness.base import HarnessRequest
 from ..messages.envelope import Envelope
-from ..records.base import PERSON, Agent, Lock, LockLost, Message, Task
+from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
 from .heartbeat import heartbeat, while_locked
 from .plan import plan_path, skeleton
+from .pull_news import watch_pulls
+from .pull_requests import open_pulls, push_unfinished
 from .sending import send_unsent
 from .shared import Runtime, Turn, log, run_agent, system_prompt
 from .team import describe
 from .tools import manager_tools
-from .worker import backoff, checkout_repos
+from .worker import backoff, checkout_repos, merged_commits
 
 
 class ManagerRunner:
@@ -46,6 +49,7 @@ class ManagerRunner:
             asyncio.create_task(self._intake(names.tasks(self.role), names.role_consumer(self.role), stop)),
             asyncio.create_task(self._intake(names.mail_notices(self.role), names.mail_notices_consumer(self.role), stop)),
             asyncio.create_task(self._sweep(stop)),
+            asyncio.create_task(self._watch_pulls(stop)),
         ]
         try:
             await stop.wait()
@@ -105,6 +109,16 @@ class ManagerRunner:
             except Exception:
                 log.exception("%s: sweep error; continuing", self.role)
 
+    async def _watch_pulls(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            try:
+                await watch_pulls(self.rt)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("%s: could not look at the pull requests; continuing", self.role)
+            await asyncio.sleep(self.rt.pulls_every)
+
     def try_take(self, agent_id: str) -> None:
         """Not async, so nothing can run between the check and the entry in active."""
         if agent_id in self.active:
@@ -155,7 +169,8 @@ class ManagerAtWork:
         except Exception:
             log.exception("%s: %s stopped on an error; another copy can take it over", self.agent.name, self.id)
         finally:
-            shutil.rmtree(self.workspace, ignore_errors=True)
+            if self.lock:  # without it, the folder belongs to the copy in this process that holds the lock
+                shutil.rmtree(self.workspace, ignore_errors=True)
             try:
                 if closed:  # first, because a follow-up can start this manager again once the lock is free
                     await rt.backend.bus.delete_consumer(mailbox, consumer)
@@ -199,7 +214,7 @@ class ManagerAtWork:
         await self.rt.agent_event("failed", me, summary=error)
 
     async def prepare(self, me: Agent, task: Task) -> None:
-        """Clone the context repo, and the project's repos on the team branch (a manager picks
+        """Clone the context repo, and the project's repos on the manager's own branch (a manager picks
         the repo per task, and may make small changes itself)."""
         rt = self.rt
         if self.workspace.exists():
@@ -207,7 +222,7 @@ class ManagerAtWork:
         self.workspace.mkdir(parents=True)
         context_name = rt.project.context_repo
         code_repos = [r.name for r in rt.project.repos if r.name != context_name]
-        self.repos = await checkout_repos(rt, code_repos, self.workspace / "repos", self.agent.name, me.branch, me.base_branch)
+        self.repos = await checkout_repos(rt, code_repos, self.workspace / "repos", me)
         if context_name:
             self.context = await clone(rt.project.repo(context_name), self.workspace / "context", self.agent.name)
             path = plan_path(self.context.path, me.branch)
@@ -225,34 +240,25 @@ class ManagerAtWork:
             if not result.ok:
                 log.warning("%s: could not push the plan: %s", self.id, result.output.strip()[-300:])
 
-    def _base(self, me: Agent, name: str) -> str:
-        return me.base_branch or self.rt.project.repo(name).branch
-
     async def sync_repos(self, me: Agent) -> None:
-        """Before a turn: the repos on the team branch with everyone's pushes."""
+        """Before a turn: each repo on the manager's branch or, when that has nothing of its own, on the latest main."""
+        merged = await merged_commits(self.rt, me)
         for name, git in self.repos.items():
+            main = self.rt.project.repo(name).branch
             try:
-                note = await sync_team_branch(git, me.branch, self._base(me, name), f"{me.label}: work left from an earlier turn")
-            except GitError as e:
-                note = str(e)
-            if note:
-                log.warning("%s: before a turn: %s: %s", self.id, name, note)
-
-    async def bring_up_to_date(self, me: Agent) -> None:
-        """The team branch was merged when the request finished, and the base has moved on since."""
-        for name, git in self.repos.items():
-            if note := await bring_up_to_date(git, me.branch, self._base(me, name)):
-                log.warning("%s: %s: %s", self.id, name, note)
+                await push_unfinished(self.rt, self.lock, git, me, name, f"{me.label}: work left from an earlier turn")
+                await git("fetch", "-q", "origin")
+                await git.checkout_branch(me.branch, main, merged)
+            except (GitError, GitHubError) as e:
+                log.warning("%s: before a turn: %s: %s", self.id, name, e)
 
     async def push_repos(self, me: Agent) -> None:
-        """After a turn: push any change the manager made itself."""
+        """After a turn: push any change the manager made itself and did not hand in."""
         for name, git in self.repos.items():
             try:
-                note = await push_work(git, me.branch, self._base(me, name), f"{me.label}: manager's own change")
-            except GitError as e:
-                note = str(e)
-            if note:
-                log.warning("%s: %s: %s", self.id, name, note)
+                await push_unfinished(self.rt, self.lock, git, me, name, f"{me.label}: manager's own change")
+            except (GitError, GitHubError) as e:
+                log.warning("%s: %s: %s", self.id, name, e)
 
     async def refresh_context(self) -> None:
         if self.context is None:
@@ -284,10 +290,9 @@ class ManagerAtWork:
             return False
         await self.refresh_context()
         await self.sync_repos(me)
-        if "from" in task.details and task.status == "waiting":  # it had finished, and goes on with a message
-            await self.bring_up_to_date(me)
         await records.begin(lock, task.id)
         turn = Turn(rt=rt, agent=self.agent, me=me, lock=lock, workspace=self.workspace, repos=self.repos, context=self.context)
+        turn.plan_branch = me.branch
         session = AgentSession(rt.records, lock)
         request = HarnessRequest(
             agent=self.agent,
@@ -339,7 +344,7 @@ class ManagerAtWork:
     async def report(self, me: Agent, task: Task, status: str, summary: str, details: dict | None = None, read: str | None = None) -> bool:
         """Save and send how it went. Returns True when the scope closed. A blocked one stays open: it goes on once it has its answer."""
         is_done = status == "done"
-        tell = await self.rt.results(me, task, status, summary, self.repos) if "from" in task.details else []
+        tell = await self.rt.results(me, task, status, summary) if "from" in task.details else []
         to_send = await self.rt.records.report(
             self.lock,
             task.id,
@@ -362,7 +367,12 @@ class ManagerAtWork:
 
     async def prompt(self, env: Envelope, message: Message | None, me: Agent, task: Task, is_retry: bool = False) -> str:
         p, team = env.payload, await self.rt.records.team(me.id)
-        if env.task_id == task.id and (sender := task.details.get("from")):
+        if env.task_id == task.id and task.details.get("from") == GITHUB:
+            head = (
+                f"News from GitHub:\n\n{task.instructions}\n\nYou had finished this {'scope' if me.manager_id else 'request'}, and it is open "
+                "again. See to it, check that main still does what was asked, and call finish."
+            )
+        elif env.task_id == task.id and (sender := task.details.get("from")):
             head = (
                 f"{'The person' if sender == PERSON else f'Agent {sender}'} wrote:\n\n{task.instructions}\n\n"
                 f"You had finished this {'scope' if me.manager_id else 'request'}, and it is open again. If they ask for something new, put "
@@ -375,6 +385,8 @@ class ManagerAtWork:
                 f"You are the entry manager for request {me.request_id}. Plan it, split it, and see it through. "
                 "If it spans several services, delegate each service as a scope to the manager role."
             )
+        elif message and message.sender == GITHUB:
+            head = f"News from GitHub:\n\n{message.text}\n\nUpdate your plan. Once every piece is on main, check the criteria there and finish."
         elif message and message.sender == PERSON:
             head = (
                 f"The person wrote:\n\n{message.text}\n\nIf they ask for something new, put it in your plan with success criteria of its "
@@ -406,18 +418,23 @@ class ManagerAtWork:
             )
         where = [
             f"Your agent id: {me.id}. Parent: {me.manager_id or 'the person (channel)'}.",
-            f"Team branch: {me.branch}" + (f" (base {me.base_branch})." if me.base_branch else " (base: each repo's default branch)."),
+            f"Your branch: {me.branch}, for the plan and for changes you make yourself.",
             "Agents you started (the report of each one comes as a message of its own):\n" + "\n".join(map(describe, team))
             if team
             else "Agents you started: none.",
         ]
+        if pulls := await open_pulls(self.rt, me.request_id, me.id, *(member.agent.id for member in team)):
+            where.append(
+                "Pull requests that are not merged yet:\n" + "\n".join(f"- repos/{p.repo}: {p.url}, by {p.agent_id}" for p in pulls)
+            )
         if self.context is not None:
             where.append(
                 f"Your plan: context/{plan_path(self.context.path, me.branch).relative_to(self.context.path)} (read it first; update it with update_plan)."
             )
         if self.repos:
             where.append(
-                f"Repos, checked out on the team branch {me.branch}: " + ", ".join(f"repos/{n}" for n in self.repos) + ". "
-                "Changes you commit there are pushed at the end of your turn."
+                f"Repos, checked out on your branch {me.branch}: " + ", ".join(f"repos/{n}" for n in self.repos) + ". "
+                "While you have no change of your own there, that is the latest main. Changes you commit are pushed at the end of your "
+                "turn; open_pull_request hands them in."
             )
         return head + "\n\n" + "\n".join(where)

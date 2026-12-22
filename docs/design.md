@@ -13,11 +13,11 @@ In short:
 - **Managers own work, and any copy can take it over.** A copy holds each agent it runs with a
   30-second lock that it renews every 10 seconds. If a copy dies, another copy takes the work
   within about a minute and resumes the same conversation.
-- **Messages go over the bus; the work goes through git.** Code lives on one team branch per piece
-  of work, such as `req-42/payments`, and plans live in a separate context repo. There is no
+- **Messages go over the bus; the work goes through git.** Each piece of work has its own branch,
+  such as `req-42/payments-1a2b3c4d5e`, and its own pull request, and plans live in a separate context repo. There is no
   shared disk: every task starts from a fresh clone.
-- **Nothing merges on someone's word.** A manager can merge or finish only when its success
-  criteria pass: commands that must succeed and reviews that must be ticked.
+- **Nothing is done on someone's word.** A change gets a pull request only once its repo's checks and a code
+  review pass, and a manager can finish only when its success criteria pass on main. VD never merges on GitHub.
 - **Every run has limits, but the whole has not been measured yet.** Each model run is capped at
   $5 and 30 minutes, with 3 retries after 5, 10 and 20 seconds. The department eval has not had a
   real run, and only one of its tasks is complete.
@@ -32,7 +32,7 @@ and compiles a read-only registry that every agent reads to learn who else is in
 (R25 to R28).
 
 **Managers and workers do the building.** A **manager** owns a piece of a request, plans it, hands
-out work and merges the result. A **worker**, the default kind, does one task at a time. Either can be
+out work and checks the result on main. A **worker**, the default kind, does one task at a time. Either can be
 always on, or run only while there is work: `always_on` in the agent's file decides. By default
 managers are always on and workers scale to zero (R1). A department needs at least one manager. Agents run on
 `claude-opus-5-5` unless their header names another model.
@@ -56,7 +56,7 @@ flowchart LR
         state["Requests, agents, tasks,<br/>locks and sessions"]
     end
     subgraph gitHost["Git host"]
-        code["Code repos<br/>team branches"]
+        code["Code repos<br/>a branch and a pull request per piece"]
         context["Context repo<br/>plans"]
     end
 
@@ -101,9 +101,11 @@ sequenceDiagram
     M->>M: writes the plan and its success criteria
     M->>WQ: assign_task saves an agent and a task
     WQ->>W: one free worker copy pulls the task
-    W->>W: clones, works on the team branch, pushes
+    W->>W: clones, works on its own branch
+    W->>W: checks and code review pass, pull request opens
     W->>M: done, into the manager's mailbox
-    M->>M: check_criteria, then merge
+    Note over W,M: a person or the PR bot merges it on GitHub
+    M->>M: hears it is merged, check_criteria on main
     M->>H: done, to the person
     H->>P: vd ask prints the result
 ```
@@ -144,8 +146,8 @@ else while live. Every save checks the lock in the same step, so a copy that los
 nothing ([Database design](database.md#4-locks-one-machine-per-agent)).
 
 **The model runs only when mail arrives.** Each mailbox message is one *turn*, one run of the
-model. Before a turn, the manager pulls the latest plan and resets its clones to the team branch,
-so it sees what workers pushed. During the turn, a heartbeat tells NATS every 10 seconds that the
+model. Before a turn, the manager pulls the latest plan and resets its clones to the latest main,
+or to its own branch while that has a change of its own, so it sees what was merged. During the turn, a heartbeat tells NATS every 10 seconds that the
 message is still in progress; otherwise NATS would hand it out again after 60 seconds. After the
 turn, even a failed one, the manager pushes its plan and its own code changes. An idle manager
 costs one connection and no model calls.
@@ -221,7 +223,7 @@ done, tells the manager again and stops. A manager's turn that is repeated after
 it is one, so that it checks the list before it assigns the same work again.
 
 **Every task starts from a fresh clone.** The worker clones the repos its header lists, the repos
-the task names and the shared library, on the team branch, plus the context repo to read the plan.
+the task names and the shared library, on its own branch, plus the context repo to read the plan.
 A repo's pre-commit hooks are installed when it has them, so every commit runs its checks (R15).
 The workspace is deleted when the task ends.
 
@@ -229,18 +231,22 @@ The workspace is deleted when the task ends.
 flowchart TD
     pull["Pull one task from the role queue"] --> lease{"Agent's lock free?"}
     lease -- no --> later["Back on the queue, retry in 5 s"]
-    lease -- yes --> clone["Fresh clone on the team branch<br/>resume the session if one exists"]
+    lease -- yes --> clone["Fresh clone on its own branch<br/>resume the session if one exists"]
     clone --> run["Run the model<br/>heartbeat every 10 s<br/>$5 cap, 30 min limit"]
     run --> ok{"Run succeeded?"}
     ok -- yes --> changed{"Done, and files changed?"}
-    changed -- yes --> checks["Run each changed repo's scripts/check.sh,<br/>as it is on main"]
+    changed -- yes --> main["Commit, and merge the latest main in"]
+    main -- "conflicts, under 3 tries" --> fix
+    main --> checks["Run each changed repo's scripts/check.sh,<br/>as it is on main"]
     checks -- "pass" --> review["A fresh, read-only Claude reviews the change<br/>against the task and the plan"]
     checks -- "fail, under 3 tries" --> fix["Resume the same worker<br/>with what failed"]
     review -- "blocks, under 3 tries" --> fix
     fix --> ok
+    review -- "passes" --> pr["Push, and open or update<br/>its pull request"]
     checks -- "fail, 3 tries" --> push
-    review -- "passes, or 3 tries" --> push
-    changed -- no --> push["Commit and push leftover work<br/>push context repo changes"]
+    review -- "blocks, 3 tries" --> push
+    changed -- no --> push["Commit and push leftover work,<br/>as a draft if it has a pull request"]
+    pr --> deliver
     push --> deliver["Save the result, then send it<br/>to the manager, or along a route"]
     ok -- no --> retry{"Retries left, and<br/>not a budget error?"}
     retry -- yes --> backoff["Back on the queue<br/>after 5, 10 or 20 s"]
@@ -253,12 +259,12 @@ flowchart TD
 
 **The model runs with fixed tools and limits.** The runner uses the Claude Agent SDK with file,
 search and shell tools; web search and fetch are off unless the header says `web: true`. Workers
-also get `list_agents`, `describe_agent`, `send_message`, `message_human` and `finish_task`. The
+also get `list_agents`, `describe_agent`, `send_message`, `message_human`, `answer_on_pull_request` and `finish_task`. The
 agent never stops to ask permission, and no user settings are loaded. Each run is capped at $5 and
 30 minutes, both set per agent.
 
 **A change is checked before it is reported done (R53).** When the run ends with the task done and
-files changed since it started, the runner itself runs `scripts/check.sh` in each changed repo
+files changed since it started, the runner itself commits the work, merges the latest main into it, and runs `scripts/check.sh` in each changed repo
 (`runtime/gate.py`), whatever the model provider and whether or not the agent ran anything. The script
 is the one on the repo's main branch, so editing it in a change does not change the result; when main
 has none, the one in the change runs, and a repo with neither is reported as not checked. It gets 30
@@ -267,7 +273,7 @@ manager's report lists each repo's result.
 
 **Then it is reviewed (R50).** Once the checks pass, the runner asks a fresh Claude, with read-only tools in the same
 workspace, whether the change does what the task and the plan ask and whether it is good code. It gets
-the task, the plan and the diff, new files included, and answers with problems, each with evidence, and
+the task, the plan and the diff since the last commit that passed, without what came in from main, and answers with problems, each with evidence, and
 suggestions. Problems go back to the same worker, and the next review is told what the last one found
 and what the worker answered. Checks and reviews share 3 tries: after 3 without a pass the result goes
 to the manager as blocked, with what failed, and the manager decides. Suggestions never block; they go to the manager
@@ -277,39 +283,52 @@ budget and 10 minutes. A review that cannot run lets the change through and says
 **Work is not lost at the end of a task.** After a successful run, the runner commits anything left
 uncommitted and pushes it. If hooks still fail after two tries, it commits without them rather than
 lose the work. If a push is rejected because someone pushed first, it rebases once and pushes
-again: whoever finishes second rebases (R23).
+again (R23).
 
 **Failures are retried, then reported up.** A failed run is retried 3 times, after 5, 10 and 20
 seconds. A timeout is retried; a budget error is not, because a retry would hit the same cap. After
 the last attempt the worker sends "blocked" with what was tried, what failed and a next step, and
 nothing is pushed (R35).
 
-## 5. Agents share work through git, one team branch per scope
+## 5. Each piece of work has its own branch and pull request (R51)
 
-**Each scope gets one team branch.** It is named `<request>/<scope>`, such as
-`req-42/payments-1a2b3c4d5e`, and starts from the parent scope's branch or the repo's default branch. Workers commit straight to
-it, and the manager may commit small changes too. Every agent is told never to force-push or push to
-the default branch, which changes only through a manager's merge.
+**Each agent works on a branch of its own.** It is named `<request>/<piece>`, such as
+`req-42/payments-1a2b3c4d5e`, and starts from the latest main. Every agent is told never to force-push, push to main or merge.
+
+**The runner opens the pull request, not the model** (`runtime/pull_requests.py`). Once a change has passed its checks
+and the code review, the runner pushes it and opens the pull request, or updates the one that is open. A manager that makes a small change itself
+calls `open_pull_request`, which does the same checks and review first. When a worker's change did not pass in 3 tries,
+its manager can still let it through with the same tool, and the pull request says so. Work that did not pass is pushed too, but
+an open pull request becomes a draft first, so nobody merges it by mistake.
+
+**VD never merges on GitHub.** The PR bot (R40), a separate project, is to do that; until then, a person does.
+A repo that is not on GitHub has no pull requests, so there the runner merges a change into main once it passes.
+
+**The agent that built a change hears what is found on it** (`runtime/pull_news.py`). While a manager runs, VD looks at each open pull request
+about once a minute: failing checks, conflicts with main, open review threads, requested changes and comments. On a public
+repo it listens only to people who can write there, and to bots that were installed. Each piece of news goes to the agent once, and one that
+had finished goes on with its memory. After 3 fixes in a row that did not help, the manager is told that it is stuck;
+a person's comment starts the count again. The manager also hears when it is merged or closed.
 
 **Managers split large work into sub-scopes.** `delegate_scope` sends a scope to the manager role,
 and any free manager copy takes it as a new manager one level down. By default a request goes at most 3
-levels deep, and each manager has at most 10 agents that have not reported back (R3). A sub-scope merges into its
-parent's branch, or, with `own_pull_request`, straight into the default branch, for a piece that
-can ship alone. Every delegation starts a new scope: the code makes its name unique, so two managers
+levels deep, and each manager has at most 10 agents that have not reported back (R3). A sub-scope is done once all of it is on main.
+Every delegation starts a new scope: the code makes its name unique, so two managers
 can both call a piece `payments`.
 
 ```mermaid
 flowchart TD
-    person(["Person"]) --> m0["Entry manager<br/>manager-9f8e7d6c5b<br/>branch req-42/main, depth 0"]
-    m0 -->|assign_task| w1["worker-5d4c3b2a1f<br/>commits to req-42/main"]
-    m0 -->|delegate_scope| m1["Manager copy<br/>manager-1a2b3c4d5e<br/>branch req-42/payments-1a2b3c4d5e, depth 1"]
-    m1 -->|assign_task| w2["worker-0a9b8c7d6e<br/>commits to req-42/payments-1a2b3c4d5e"]
-    m1 -.->|"merge when its criteria pass"| m0
-    m0 -.->|"merge when its criteria pass"| main[("main")]
+    person(["Person"]) --> m0["Entry manager<br/>manager-9f8e7d6c5b<br/>plan in req-42/main, depth 0"]
+    m0 -->|assign_task| w1["worker-5d4c3b2a1f<br/>branch req-42/docs-5d4c3b2a1f"]
+    m0 -->|delegate_scope| m1["Manager copy<br/>manager-1a2b3c4d5e<br/>plan in req-42/payments-1a2b3c4d5e, depth 1"]
+    m1 -->|assign_task| w2["worker-0a9b8c7d6e<br/>branch req-42/refunds-0a9b8c7d6e"]
+    w1 -.->|"pull request"| main[("main")]
+    w2 -.->|"pull request"| main
+    main -.->|"check_criteria"| m1
+    main -.->|"check_criteria"| m0
 ```
 
-**Figure 6:** The tree of scopes and branches for one request. Each manager merges into its
-parent's branch; the entry manager merges into main.
+**Figure 6:** The tree of scopes for one request. Each piece goes straight to main, and each manager checks it there.
 
 **The plan is the tracker, kept in the context repo.** The *context repo* is a separate git repo
 for plans and specs. Each scope's plan is `context/<request>/<scope>/plan.md`, with the ask, the
@@ -324,13 +343,9 @@ pushed after every turn (R12, R14). A new owner uses it to pick up where the las
 ```
 
 A `run` item is a command that must pass within 30 minutes. A `review` item passes only when the
-manager ticks it. `check_criteria` brings the team branch up to date, runs the commands, then
-resets the clones so files the checks create are never pushed. `merge` and `finish(done)`
-refuse unless the criteria pass (R33).
-
-**Merging is a manager tool.** `merge` makes a merge commit of the team branch into its base and pushes it. A conflict
-aborts the merge and asks the manager to rebase. If a protected branch rejects the push, `merge`
-opens and merges a pull request with `gh` instead.
+manager ticks it. `check_criteria` checks out the latest main, runs the commands, then
+resets the clones so files the checks create are never pushed. `finish(done)`
+refuses unless the criteria pass (R33) and every pull request of the scope is merged or closed.
 
 ## 6. One folder is built into images and run on Kubernetes
 
@@ -412,7 +427,8 @@ the worker's rules but leaves the manager open.
 | A manager's workspace cannot be prepared | Reported as blocked once the retries are used up; keeps trying and keeps the mail |
 | A push is rejected | Rebase once and push again; a failure is noted in the result |
 | Pre-commit hooks keep failing | Two tries, then commit without the hooks |
-| A merge conflicts | Aborted; the manager is asked to rebase |
+| A change conflicts with main | Told to the agent that built it, before its pull request opens or after |
+| GitHub does not answer | The change stays on its branch and is reported as blocked; the open pull requests are looked at again a minute later |
 | NATS or Postgres is not up yet | In the cluster, wait up to 300 s, backing off from 1 s to 10 s |
 
 **What cannot be retried becomes a manager's decision.** A blocked report arrives as a new turn
@@ -477,14 +493,8 @@ code and code marked for removal, and report when the written architecture no lo
 code. It works without asking, its changes are reviewed like any other, and it never goes against
 the person's corrections. How often it runs, and what starts it, is not decided.
 
-**A manager's own changes are not checked or reviewed yet (R50, R53).** The worker runner does both for a
-worker's change (`runtime/gate.py`, `runtime/code_review.py`); the manager runner is to do the same for a small piece a manager builds itself.
-
-**One pull request per worker (R51) is specified, not built.** Today a team shares one branch, and its
-manager merges it. Instead, once the checks and the code review pass, the worker is to
-open its own pull request, and the PR bot (R40), a separate project, reviews and merges it. Changes
-reach main one by one. Still open: how VD hears back from the PR bot, and what merges in a repo that
-is not on GitHub. The reviewer that used to be part of VD was removed on Dec 21, and the last version with
+**The PR bot (R40) is a separate project.** Until it is there, a person reviews and merges the pull requests. The reviewer
+that used to be part of VD was removed on Dec 21, and the last version with
 its code is [`85d5ce1`](https://github.com/matiascshaha/virtual-agentic-departments/tree/85d5ce1).
 
 **The Slack channel comes next.** `project.yaml` already accepts channels, and the starter
@@ -515,7 +525,8 @@ holds up.
 | `records/` | Requests, agents, tasks, runs, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
 | `backends/` | The bus: NATS, or in memory for tests |
 | `harness/` | The model loop: the Claude Agent SDK, or scripted agents for tests |
-| `git.py` | Clones, team branches, commits and pushes |
+| `git.py` | Clones, branches, commits and pushes |
+| `github.py` | Pull requests on GitHub, through `gh` |
 | `files.py` | Writing a file in one step |
 | `channels/` | The terminal channel (`vd ask`, `vd reply`) and `vd status` |
 | `deploy/` | Images, the Helm chart, deploy and ship |

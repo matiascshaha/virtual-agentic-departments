@@ -1,8 +1,8 @@
 """Built-in tools every agent gets (R29), and the manager's built-in powers (R22).
 
 Every agent: list_agents, describe_agent, send_message, message_human.
-Workers: finish_task.
-Managers: check_agents, assign_task, delegate_scope, update_plan, check_criteria, merge, finish.
+Workers: answer_on_pull_request, finish_task.
+Managers: check_agents, assign_task, delegate_scope, update_plan, open_pull_request, answer_on_pull_request, check_criteria, finish.
 """
 
 from __future__ import annotations
@@ -11,14 +11,18 @@ import time
 from dataclasses import replace
 
 from ..department.routing import HUMAN, can_message
-from ..git import run
+from ..git import GitError
+from ..github import GitHubError, comment, github_name, reply_in_thread
 from ..harness.base import ToolError, ToolSpec, schema
 from ..messages.envelope import new_id
 from ..messages.naming import token
-from ..records.base import PERSON, Agent, LockLost, Message, Task, TooManyOpen
+from ..records.base import PERSON, Agent, LockLost, Message, Pull, Task, TooManyOpen
 from .criteria import check_criteria
+from .gate import ROUNDS, feedback, in_words, try_change
 from .mail import next_message
 from .plan import plan_file
+from .pull_news import look
+from .pull_requests import hand_in, open_pulls
 from .shared import Outcome, Turn
 from .team import describe
 
@@ -45,6 +49,13 @@ async def _send(turn: Turn, to: str, text: str, expects_reply: bool = False) -> 
         raise ToolError("another copy has taken over your work, so nothing was sent. End your turn now.") from e
     await turn.rt.send_saved(saved)
     return saved
+
+
+def _new_agent(turn: Turn, role: str, name: str) -> Agent:
+    """With a branch of its own, so its work reaches main by itself (R51)."""
+    agent_id = new_id(role)
+    branch = f"{token(turn.me.request_id)}/{token(name or role).lower()}-{agent_id.rsplit('-', 1)[1]}"
+    return Agent(agent_id, turn.me.request_id, role, branch, turn.me.id, name)
 
 
 # --- every agent -------------------------------------------------------------------------
@@ -90,7 +101,7 @@ async def _wait_for_reply(turn: Turn, minutes: float) -> str:
 
 def _send_message(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
-        rt, me, to, text = turn.rt, turn.me, args["to"].strip(), args["text"]
+        rt, to, text = turn.rt, args["to"].strip(), args["text"]
         wait = float(args.get("wait_minutes") or 0)
         if turn.agent.is_manager:
             wait = 0  # a manager's replies arrive as new messages
@@ -106,7 +117,7 @@ def _send_message(turn: Turn) -> ToolSpec:
         if target is None:
             if rt.registry.is_manager(role):
                 raise ToolError("a manager is reached by its agent id, not by its role; use the id you were given")
-            agent = replace(me, id=new_id(role), role=role, manager_id=me.id, name="question")
+            agent = _new_agent(turn, role, "question")
             await _start(turn, agent, Task(agent.id, text, {"kind": "question"}))  # a new agent, so it never waits for another task
         else:
             saved = await _send(turn, target.id, text, expects_reply=True)
@@ -167,13 +178,21 @@ def _message_human(turn: Turn) -> ToolSpec:
 
 def _finish_task(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
-        turn.outcome = Outcome(args["status"], args["summary"])
+        turn.outcome = Outcome(args["status"], args["summary"], args.get("title") or "")
         return "Recorded. End your turn now."
 
     return ToolSpec(
         "finish_task",
-        "Report the task as done (with a summary) or blocked (with the question). Call once, at the end.",
-        schema({"status": {"type": "string", "enum": ["done", "blocked"]}, "summary": {"type": "string"}}),
+        "Report the task as done (with a summary) or blocked (with the question). Call once, at the end. When you changed code, "
+        "the summary also becomes the text of the pull request, and title its title: what changes, in under 70 characters.",
+        schema(
+            {
+                "status": {"type": "string", "enum": ["done", "blocked"]},
+                "summary": {"type": "string"},
+                "title": {"type": "string"},
+            },
+            required=["status", "summary"],
+        ),
         handler,
     )
 
@@ -213,7 +232,7 @@ def _check_agents(turn: Turn) -> ToolSpec:
 
 def _assign_task(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
-        rt, me = turn.rt, turn.me
+        rt = turn.rt
         role = args["role"]
         if role not in rt.registry.agents:
             raise ToolError(f"no agent named {role!r}; deployed agents: {', '.join(rt.registry.agents)}")
@@ -228,12 +247,11 @@ def _assign_task(turn: Turn) -> ToolSpec:
         if args.get("agent"):
             agent = await _agent_to_continue(turn, role, args["agent"].strip())
         else:
-            name = (args.get("name") or "")[:40]
-            agent = replace(me, id=new_id(role), role=role, manager_id=me.id, name=name)
+            agent = _new_agent(turn, role, (args.get("name") or "")[:40])
         task = Task(agent.id, args["task"], {"criteria": args.get("criteria") or [], "repos": repos})
         await _start(turn, agent, task, rt.registry.limits.max_reports)
         return (
-            f"Assigned {task.id} on branch {me.branch}. The result comes back as a new message. The agent id is {agent.id}: use it "
+            f"Assigned {task.id} on branch {agent.branch}. The result comes back as a new message. The agent id is {agent.id}: use it "
             "with send_message to correct the task while it runs, and as agent in assign_task to give the same worker more work later."
         )
 
@@ -259,7 +277,7 @@ def _assign_task(turn: Turn) -> ToolSpec:
 
 def _delegate_scope(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
-        rt, me = turn.rt, turn.me
+        rt = turn.rt
         managers = rt.registry.managers()
         role = args.get("manager") or turn.agent.name
         if role not in managers:
@@ -267,35 +285,25 @@ def _delegate_scope(turn: Turn) -> ToolSpec:
         levels = await _levels_above(turn) + 2
         if levels > rt.registry.limits.max_depth:
             raise ToolError(f"that would be {levels} levels of managers; the limit is {rt.registry.limits.max_depth}")
-        name, agent_id = token(args["name"][:40]).lower(), new_id(role)
-        agent = Agent(
-            id=agent_id,
-            request_id=me.request_id,
-            role=role,
-            branch=f"{token(me.request_id)}/{name}-{agent_id.rsplit('-', 1)[1]}",
-            base_branch=None if args.get("own_pull_request") else me.branch,
-            manager_id=me.id,
-            name=name,
-        )
+        name = token(args["name"][:40]).lower()
+        agent = _new_agent(turn, role, name)
         task = Task(agent.id, args["task"], {"criteria": args.get("criteria") or []})
         await _start(turn, agent, task, rt.registry.limits.max_reports)
         return (
             f"Delegated scope {name!r}. Its manager's agent id is {agent.id}: use send_message to add to it. "
-            f"Its team branch is {agent.branch}."
+            f"Its plan is in context/{agent.branch}/plan.md."
         )
 
     return ToolSpec(
         "delegate_scope",
         "Hand a sub-scope, with a short name (for example 'payments'), to a copy of a manager role, which owns it, plans it and "
-        "reports back. Each call starts a new scope. Its work merges into your team branch, or with own_pull_request straight into "
-        "main, for a piece that can ship alone.",
+        "reports back once all of it is on main. Each call starts a new scope.",
         schema(
             {
                 "name": {"type": "string"},
                 "task": {"type": "string"},
                 "criteria": {"type": "array", "items": {"type": "string"}},
                 "manager": {"type": "string"},
-                "own_pull_request": {"type": "boolean"},
             },
             required=["name", "task"],
         ),
@@ -325,49 +333,107 @@ def _check_criteria(turn: Turn) -> ToolSpec:
 
     return ToolSpec(
         "check_criteria",
-        "Run every success criterion in your plan against the team branch and report pass or fail for each.",
+        "Run every success criterion in your plan on the latest main, where the merged pieces are, and report pass or fail for each.",
         schema({}),
         handler,
     )
 
 
-def _merge(turn: Turn) -> ToolSpec:
+def _open_pull_request(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
-        rt, me = turn.rt, turn.me
-        name = args["repo"]
-        git = turn.repos.get(name)
+        name, git = args["repo"], turn.repos.get(args["repo"])
         if git is None:
             raise ToolError(f"repo {name!r} is not in this workspace")
-        ok, report = await check_criteria(turn)
-        if not ok:
-            raise ToolError("criteria are not met, so nothing was merged:\n" + report)
-        base = me.base_branch or rt.project.repo(name).branch
-        branch = me.branch
-        if not await git.remote_branch_exists(branch):
-            raise ToolError(f"team branch {branch} does not exist on the remote")
-        await git("checkout", "-q", "-B", base, f"origin/{base}")
-        merged = await git("merge", "--no-ff", "-m", f"Merge {branch} ({me.id})", f"origin/{branch}", check=False)
-        if not merged.ok:
-            await git("merge", "--abort", check=False)
-            raise ToolError(
-                f"{branch} does not merge cleanly into {base}; rebase it onto the base first, or ask whoever changed it to:\n{merged.tail}"
-            )
-        pushed = await git("push", "-q", "origin", base, check=False)
-        if pushed.ok:
-            return f"Merged {branch} into {base} and pushed."
-        # A protected base branch: merge through a pull request instead.
-        pr = await run(["gh", "pr", "create", "--base", base, "--head", branch, "--fill"], git.path)
-        merge = await run(["gh", "pr", "merge", branch, "--merge"], git.path)
-        if merge.ok:
-            return f"Merged {branch} into {base} through a pull request."
-        raise ToolError(f"Direct push was rejected and the pull request merge failed:\n{pr.tail}\n{merge.tail}")
+        try:
+            if agent_id := (args.get("agent") or "").strip():
+                return await _let_through(turn, agent_id, name, args["title"], args["summary"])
+            return await _own_change(turn, name, args["title"], args["summary"])
+        except (GitError, GitHubError) as e:
+            raise ToolError(str(e)) from e
+        except LockLost as e:
+            raise ToolError("another copy has taken over your work. End your turn now.") from e
 
     return ToolSpec(
-        "merge",
-        "Merge your team branch into its base in one repo, once check_criteria passes.",
-        schema({"repo": {"type": "string"}}),
+        "open_pull_request",
+        "Hand in the change you made yourself on your branch in one repo. It first gets the repo's checks and a code review, like a "
+        "worker's change, and you fix what they find. Workers' pull requests open by themselves. Only when a worker is blocked "
+        "because its change did not pass, and you decide that it is good as it is, pass its id as agent.",
+        schema(
+            {"repo": {"type": "string"}, "title": {"type": "string"}, "summary": {"type": "string"}, "agent": {"type": "string"}},
+            required=["repo", "title", "summary"],
+        ),
         handler,
     )
+
+
+async def _own_change(turn: Turn, repo: str, title: str, summary: str) -> str:
+    git, main = turn.repos[repo], turn.rt.project.repo(repo).branch
+    if not await git.has_changes() and (await git("diff", "--quiet", f"origin/{main}", "HEAD", check=False)).ok:
+        raise ToolError(f"there is no change of yours in {repo}: your branch {turn.me.branch} is the same as {main}")
+    tries = turn.tries.setdefault(repo, [])
+    if len(tries) >= ROUNDS:
+        raise ToolError(f"your change did not pass in {ROUNDS} tries. Give it to a worker, or ask the person with message_human.")
+    task = replace(await turn.rt.records.latest_task(turn.me.id), instructions=f"{title}\n\n{summary}", details={})
+    tries.append(await try_change(turn, task, [repo], tries[-1].problems if tries else [], summary if tries else ""))
+    if not tries[-1].passed:
+        raise ToolError(feedback(tries[-1], len(tries), again="call open_pull_request again", then="give it to a worker or ask the person"))
+    found = in_words(tries[-1], len(tries))
+    del turn.tries[repo]
+    note, _ = await hand_in(turn.rt, turn.lock, git, turn.me, repo, title, f"{summary}\n\n{found}")
+    return f"{note}\n\n{found}"
+
+
+async def _let_through(turn: Turn, agent_id: str, repo: str, title: str, summary: str) -> str:
+    member = next((m for m in await turn.rt.records.team(turn.me.id) if m.agent.id == agent_id), None)
+    if member is None:
+        raise ToolError(f"{agent_id!r} is not an agent you started")
+    if member.is_open:
+        raise ToolError(f"{agent_id} is still at work; wait for its report")
+    if not await turn.repos[repo].remote_branch_exists(member.agent.branch):
+        raise ToolError(f"{agent_id} has no work in {repo}")
+    description = f"{summary}\n\n{turn.me.label} decided to open this. What {agent_id} reported:\n\n{member.task.result}"
+    note, _ = await hand_in(turn.rt, turn.lock, turn.repos[repo], member.agent, repo, title, description)
+    return note
+
+
+def _answer_on_pull_request(turn: Turn) -> ToolSpec:
+    async def handler(args: dict) -> str:
+        url, thread, text = args["url"], (args.get("thread") or "").strip(), args["text"]
+        pull = next((p for p in await turn.rt.records.pulls(turn.me.request_id) if p.url == url and p.agent_id == turn.me.id), None)
+        if pull is None:
+            raise ToolError(f"{url} is not a pull request of yours")
+        if thread and not any(key.startswith(f"{thread}:") for key in pull.told):
+            raise ToolError(f"{thread!r} is not a thread you were told about; copy its id exactly, or leave it out")
+        try:
+            if thread:
+                await reply_in_thread(thread, text)
+            else:
+                await comment(github_name(turn.rt.project.repo(pull.repo).url), pull.number, text)
+        except GitHubError as e:
+            raise ToolError(str(e)) from e
+        return "Answered."
+
+    return ToolSpec(
+        "answer_on_pull_request",
+        "Answer a comment on your pull request, for example why you do not change something. Give the thread's id to answer in it.",
+        schema({"url": {"type": "string"}, "text": {"type": "string"}, "thread": {"type": "string"}}, required=["url", "text"]),
+        handler,
+    )
+
+
+async def _not_merged(turn: Turn) -> list[Pull]:
+    """The scope's pull requests that are still open, as GitHub has them now."""
+    team, waiting = await turn.rt.records.team(turn.me.id), []
+    for pull in await open_pulls(turn.rt, turn.me.request_id, turn.me.id, *(member.agent.id for member in team)):
+        try:
+            status = (await look(turn.rt, pull)).status
+        except (GitHubError, LookupError):
+            status = "open"
+        if status == "open":
+            waiting.append(pull)
+        else:  # this manager knows now, so it is not told again
+            await turn.rt.records.update_pull(replace(pull, status=status), pull.told)
+    return waiting
 
 
 def _finish(turn: Turn) -> ToolSpec:
@@ -377,6 +443,11 @@ def _finish(turn: Turn) -> ToolSpec:
             ok, report = await check_criteria(turn)
             if not ok:
                 raise ToolError("You cannot finish as done until the success criteria are met:\n" + report)
+            if waiting := await _not_merged(turn):
+                raise ToolError(
+                    "These pull requests are not merged yet:\n" + "\n".join(f"- repos/{p.repo}: {p.url}" for p in waiting) + "\n"
+                    "End your turn: you hear when each one is merged, closed or stuck. If one is not needed any more, close it on GitHub."
+                )
         turn.outcome = Outcome(status, args["summary"])
         if status == "done":
             turn.closed = True
@@ -385,7 +456,7 @@ def _finish(turn: Turn) -> ToolSpec:
 
     return ToolSpec(
         "finish",
-        "Report your scope to whoever gave it to you: done (only when the criteria pass; closes the scope) "
+        "Report your scope to whoever gave it to you: done (only when the criteria pass on main and no pull request is open; closes the scope) "
         "or blocked (with the question; the scope stays open).",
         schema({"status": {"type": "string", "enum": ["done", "blocked"]}, "summary": {"type": "string"}}),
         handler,
@@ -393,7 +464,14 @@ def _finish(turn: Turn) -> ToolSpec:
 
 
 def worker_tools(turn: Turn) -> list[ToolSpec]:
-    return [_list_agents(turn), _describe_agent(turn), _send_message(turn), _message_human(turn), _finish_task(turn)]
+    return [
+        _list_agents(turn),
+        _describe_agent(turn),
+        _send_message(turn),
+        _message_human(turn),
+        _answer_on_pull_request(turn),
+        _finish_task(turn),
+    ]
 
 
 def manager_tools(turn: Turn) -> list[ToolSpec]:
@@ -406,7 +484,8 @@ def manager_tools(turn: Turn) -> list[ToolSpec]:
         _assign_task(turn),
         _delegate_scope(turn),
         _update_plan(turn),
+        _open_pull_request(turn),
+        _answer_on_pull_request(turn),
         _check_criteria(turn),
-        _merge(turn),
         _finish(turn),
     ]

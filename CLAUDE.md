@@ -1,7 +1,7 @@
 # Virtual Department
 
-A Python library and the `vd` command. It runs a department of AI agents: managers plan and merge,
-workers build. They talk over NATS and share work through git.
+A Python library and the `vd` command. It runs a department of AI agents: managers plan and check,
+workers build, each through its own pull request. They talk over NATS and share work through git.
 
 - What it must do, and what it will not: [docs/requirements.md](docs/requirements.md), the source of
   truth. How it works: [docs/design.md](docs/design.md). Where code lives: "Code layout"

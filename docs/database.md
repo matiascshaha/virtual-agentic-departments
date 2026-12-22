@@ -66,7 +66,7 @@ session is its memory across runs.
 | `role` | `worker` | The role file |
 | `name` | `api` | A label from its manager, for people to read. It may be empty, and nothing looks an agent up by it |
 | `status` | `working` | `waiting`, `working`, `blocked` or `done` |
-| `branch`, `base_branch` | `req-42/main` | Where its code goes. A manager's plan is in a folder of the same name |
+| `branch` | `req-42/api-1a2b3c4d5e` | Where its code goes, each agent's its own. A manager's plan is in a folder of the same name |
 | `machine`, `locked_until`, `lock_number` | | The lock (section 4) |
 | `failed_starts` | `0` | How often in a row a manager's workspace could not be prepared |
 | `created_at` | | |
@@ -116,6 +116,22 @@ The version is on the run and not on the agent, because the role file can change
 of the same agent.
 
 **A code review is a run too,** of the agent whose change it reviews, so that its cost is counted.
+
+### `pull_requests`: what waits to be merged?
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `url` | `https://github.com/acme/backend/pull/7` | |
+| `agent_id` | `worker-1a2b3c4d5e` | The agent that hears what is found on it |
+| `repo`, `number`, `branch` | `backend`, `7` | |
+| `commit` | | The last one that passed the checks and the code review. The next review looks only at what is newer |
+| `status` | `open` | `open`, `merged` or `closed`, as GitHub last said |
+| `is_held` | `false` | VD made it a draft, because what was pushed last did not pass |
+| `told` | `["failing:1f3a..."]` | The news that was told, so that each piece is told once |
+| `failed_rounds` | `0` | How often in a row something was found wrong. After 3, the manager decides |
+| `looked_at`, `created_at` | | Every manager's machine looks, but each pull request is due only once a minute |
+
+Repos that are not on GitHub have none.
 
 ### `messages`: who said what to whom?
 
@@ -238,11 +254,10 @@ request, task or scope starts a new session, and a message to an agent's id goes
 | Has work open | It is mail. A worker reads it while it works, a manager as its next turn |
 | Has finished | It becomes the agent's next task. The agent goes on with its memory, in the repos it worked in, and the request is open again |
 
-There is no time limit. If the agent's manager had finished, the team branch was merged, so VD first merges the latest
-base into it.
+There is no time limit. Once the agent's work is on main, its branch starts again from the latest main.
 
-**The result goes to whoever wrote the message.** The agent's manager also hears of it if the work leaves
-something on the team branch that is not merged yet, so a question wakes nobody else. When nobody is at work any more,
+**The result goes to whoever wrote the message.** The agent's manager also hears of it when it
+changed main, or when its pull request is merged, so a question wakes nobody else. When nobody is at work any more,
 the request is finished again.
 
 **A message can come just as the agent finishes.** Both change the agent's row, so one goes first. Either way the message

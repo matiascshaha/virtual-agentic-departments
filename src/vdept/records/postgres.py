@@ -24,6 +24,7 @@ from .base import (
     Member,
     Message,
     Overview,
+    Pull,
     Request,
     Run,
     RunResult,
@@ -35,8 +36,9 @@ from .base import (
 MOST_CONNECTIONS = 4  # per process; they close again when idle
 CONNECT_SECONDS = 5
 
-AGENT = """id, request_id, role, branch, base_branch, manager_id, name, status, failed_starts,
+AGENT = """id, request_id, role, branch, manager_id, name, status, failed_starts,
     case when locked_until > now() then machine end as machine"""
+PULL = "url, agent_id, repo, number, branch, commit, status, is_held, told, failed_rounds"
 TASK = "id, agent_id, instructions, details, status, result, sent_at is not null as is_sent, finished_at is not null as is_finished"
 MESSAGE = "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read"
 RUN = """id, agent_id, task_id, role, version, about, machine, started_at, result, error, cost_usd::float8 as cost_usd,
@@ -53,6 +55,10 @@ def _agent(row: asyncpg.Record) -> Agent:
 
 def _task(row: asyncpg.Record) -> Task:
     return Task(**{**dict(row), "details": json.loads(row["details"])})
+
+
+def _pull(row: asyncpg.Record) -> Pull:
+    return Pull(**{**dict(row), "told": json.loads(row["told"])})
 
 
 class PostgresRecords:
@@ -101,7 +107,12 @@ class PostgresRecords:
                 RECENT_DAYS,
             )
             members = await _members(db, "request_id = any($1::text[])", [row["id"] for row in requests])
-        return Overview([Request(**dict(row)) for row in requests], members)
+            pulls = await db.fetch(
+                f"""select {PULL} from pull_requests where status = 'open'
+                    and agent_id in (select id from agents where request_id = any($1::text[])) order by created_at, url""",
+                [row["id"] for row in requests],
+            )
+        return Overview([Request(**dict(row)) for row in requests], members, [_pull(row) for row in pulls])
 
     @contextlib.asynccontextmanager
     async def _reading(self) -> AsyncIterator[asyncpg.Connection]:
@@ -259,6 +270,54 @@ class PostgresRecords:
         async with self._holding(lock) as db:
             await db.execute("update agents set failed_starts = $2 where id = $1", lock.agent_id, count)
 
+    async def save_pull(self, pull: Pull, lock: Lock) -> None:
+        async with self._holding(lock) as db:
+            await db.execute(
+                """insert into pull_requests (url, agent_id, repo, number, branch, commit, status, is_held)
+                   values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (url) do update
+                   set agent_id = excluded.agent_id, commit = excluded.commit, status = excluded.status, is_held = excluded.is_held""",
+                pull.url,
+                pull.agent_id,
+                pull.repo,
+                pull.number,
+                pull.branch,
+                pull.commit,
+                pull.status,
+                pull.is_held,
+            )
+
+    async def pulls(self, request_id: str) -> list[Pull]:
+        rows = await self.pool.fetch(
+            f"select {PULL} from pull_requests where agent_id in (select id from agents where request_id = $1) order by created_at, url",
+            request_id,
+        )
+        return [_pull(row) for row in rows]
+
+    async def due_pulls(self, every: float) -> list[Pull]:
+        rows = await self.pool.fetch(
+            f"""update pull_requests set looked_at = now() where url in (
+                    select url from pull_requests
+                    where status = 'open' and (looked_at is null or looked_at <= now() - make_interval(secs => $1))
+                    for update skip locked)
+                returning {PULL}""",
+            every,
+        )
+        return [_pull(row) for row in rows]
+
+    async def update_pull(self, pull: Pull, told_before: list[str], tell: Sequence[Message] = ()) -> list[Task | Message]:
+        async with self._changing() as db:
+            await _keep(db, *(message.recipient for message in tell))
+            changed = await db.fetchval(
+                """update pull_requests set status = $2, told = $3::jsonb, failed_rounds = $4
+                   where url = $1 and status = 'open' and told = $5::jsonb returning true""",
+                pull.url,
+                pull.status,
+                json.dumps(pull.told),
+                pull.failed_rounds,
+                json.dumps(told_before),
+            )
+            return [await _deliver(db, message) for message in tell] if changed else []
+
     async def start_run(self, run: Run, lock: Lock) -> None:
         async with self._holding(lock) as db:
             await db.execute(
@@ -319,15 +378,14 @@ class PostgresRecords:
 
 async def _add(db: asyncpg.Connection, agent: Agent, task: Task) -> None:
     await db.execute(
-        """insert into agents (id, request_id, manager_id, role, name, branch, base_branch)
-           values ($1, $2, $3, $4, $5, $6, $7) on conflict (id) do nothing""",
+        """insert into agents (id, request_id, manager_id, role, name, branch)
+           values ($1, $2, $3, $4, $5, $6) on conflict (id) do nothing""",
         agent.id,
         agent.request_id,
         agent.manager_id,
         agent.role,
         agent.name,
         agent.branch,
-        agent.base_branch,
     )
     await _add_task(db, task)
 

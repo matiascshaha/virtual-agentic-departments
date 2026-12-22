@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-from ..git import Git
+from ..git import Git, merged_tree
 from ..harness.base import Question
 from ..records.base import Run, Task
 from .plan import plan_path
@@ -22,7 +22,7 @@ from .shared import Turn
 BUDGET_SHARE = 0.25  # of the worker's budget, for each review
 REVIEW_MINUTES = 10
 LONGEST_DIFF = 200_000  # characters; past this, the reviewer reads the files themselves
-TAGS = ("task", "plan", "checks", "diff", "new_files", "earlier_problems", "worker_reply")
+TAGS = ("task", "plan", "checks", "diff", "earlier_problems", "worker_reply")
 FORGED_TAG = re.compile(rf"<(?=\s*/?\s*(?:{'|'.join(TAGS)})\b)", re.IGNORECASE)
 
 SYSTEM_PROMPT = """You review one change before it goes to a pull request. You did not write it, and you cannot edit anything.
@@ -65,42 +65,32 @@ class Review:
         return self.verdict is not None and not self.verdict.problems
 
 
-async def starting_points(repos: dict[str, Git]) -> dict[str, str]:
-    """The commit each repo was at when the task started: the change is everything after it."""
-    return {name: (await git("rev-parse", "HEAD")).output.strip() for name, git in repos.items()}
+async def reviewed_until(git: Git, main: str, passed: str | None) -> str:
+    """What the reviewer compares a change with: the last commit that passed, so only the new part is reviewed, or else where
+    the branch left main. What came in from main since then is not part of the change."""
+    left_main = (await git("merge-base", "HEAD", f"origin/{main}")).output.strip()
+    if passed is None or not await git.contains(passed):
+        return left_main
+    if await git.contains(left_main, passed):
+        return passed
+    return await merged_tree(git, passed, left_main) or passed
 
 
-async def describe_change(repos: dict[str, Git], start: dict[str, str]) -> tuple[str, list[str]]:
-    """The diff of every repo since the task started, uncommitted work included, and the files that are new."""
-    diffs, new_files = [], []
-    for name, git in repos.items():
-        diff = (
-            await git("diff", "--no-color", "--no-ext-diff", f"--src-prefix=a/repos/{name}/", f"--dst-prefix=b/repos/{name}/", start[name])
-        ).output
-        if diff.strip():
-            diffs.append(diff)
-        untracked = (await git("ls-files", "-z", "--others", "--exclude-standard")).output.split("\0")
-        for path in filter(None, untracked):
-            new_files.append(f"repos/{name}/{path}")
-            shown = await git(
-                "diff",
-                "--no-color",
-                "--no-index",
-                f"--src-prefix=a/repos/{name}/",
-                f"--dst-prefix=b/repos/{name}/",
-                "/dev/null",
-                path,
-                check=False,
-            )
-            diffs.append(shown.output)  # git says it differs from nothing, so it does not count as ok
-    return "".join(diffs), new_files
+async def describe_change(repos: dict[str, Git], since: dict[str, str]) -> str:
+    """The diff of every changed repo. The work is committed by now."""
+    options = ["--no-color", "--no-ext-diff"]
+    diffs = [
+        (await repos[name]("diff", *options, f"--src-prefix=a/repos/{name}/", f"--dst-prefix=b/repos/{name}/", start, "HEAD")).output
+        for name, start in since.items()
+    ]
+    return "".join(diffs)
 
 
 def _tagged(tag: str, text: str) -> str:
     return f"<{tag}>\n{FORGED_TAG.sub('&lt;', text)}\n</{tag}>"
 
 
-def question_for(task: Task, plan: str, diff: str, new_files: list[str], earlier: list[Problem], checks: str = "", reply: str = "") -> str:
+def question_for(task: Task, plan: str, diff: str, earlier: list[Problem], checks: str = "", reply: str = "") -> str:
     parts = [_tagged("task", task.instructions + "".join(f"\n- {c}" for c in task.details.get("criteria") or []))]
     if plan:
         parts.append(_tagged("plan", plan))
@@ -108,9 +98,7 @@ def question_for(task: Task, plan: str, diff: str, new_files: list[str], earlier
         parts.append(_tagged("checks", checks) + "\nThe runner ran these checks on the change itself.")
     if len(diff) > LONGEST_DIFF:
         diff = diff[:LONGEST_DIFF] + "\n[The diff is cut here. Read the changed files under repos/ for the rest.]"
-    parts.append(_tagged("diff", diff or "(nothing changed in files git already knew)"))
-    if new_files:
-        parts.append(_tagged("new_files", "\n".join(new_files)) + "\nThese files are new: read them under the folder you are in.")
+    parts.append(_tagged("diff", diff or "(nothing changed)"))
     if earlier:
         parts.append(
             _tagged("earlier_problems", "\n".join(f"- {p.kind}: {p.what} ({p.evidence})" for p in earlier))
@@ -126,18 +114,16 @@ def question_for(task: Task, plan: str, diff: str, new_files: list[str], earlier
     return "\n\n".join(parts)
 
 
-async def review_change(
-    turn: Turn, task: Task, diff: str, new_files: list[str], earlier: list[Problem], checks: str = "", reply: str = ""
-) -> Review:
+async def review_change(turn: Turn, task: Task, diff: str, earlier: list[Problem], checks: str = "", reply: str = "") -> Review:
     """The review is a run of its own, with its own cost, in the agent's records."""
     rt, header = turn.rt, turn.agent.header
-    path = plan_path(turn.workspace / "context", turn.me.branch)
+    path = plan_path(turn.workspace / "context", turn.plan_branch)
     plan = path.read_text() if turn.context is not None and path.is_file() else ""
     run = Run(turn.agent.name, turn.agent.version, rt.copy_id, turn.me.id, task.id, about="code review")
     await rt.records.start_run(run, turn.lock)
     answer = await rt.harness.ask(
         Question(
-            prompt=question_for(task, plan, diff, new_files, earlier, checks, reply),
+            prompt=question_for(task, plan, diff, earlier, checks, reply),
             system_prompt=SYSTEM_PROMPT,
             cwd=turn.workspace,
             answer_schema=Verdict.model_json_schema(),

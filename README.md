@@ -114,6 +114,16 @@ mcp_servers:
 sees the name and description, and reads the rest when it needs it. Your own skills go in `skills/`.
 To link one, open its folder on GitHub and copy the address.
 
+A new department's manager and worker start with the `code-standard` skill: where code goes, what it is called,
+and when to add a file or a class (R38). The code review holds each change to it, and to the repo's own `CLAUDE.md` or
+`AGENTS.md`, which wins where they differ. For another standard, link your own skill named `code-standard`. A department made
+before this has to add the link itself:
+
+```yaml
+skills:
+  - https://github.com/matiascshaha/agent-commons/tree/main/plugins/code-standard/skills/code-standard
+```
+
 The first `vd` command that sees a link records its exact commit in `vd.lock`. Keep that file in git:
 everyone gets the same files until you run `vd upgrade`, which moves every link to the newest commit of
 its branch or tag. Private repos work with your own git login.

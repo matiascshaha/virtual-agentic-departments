@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from ..git import CommandResult, Git, conflicts_with_main, discard_leftovers, merge_main, run
 from ..harness.base import HarnessRequest, HarnessResult
 from ..records.base import Task
-from .code_review import Problem, Review, describe_change, review_change, reviewed_until, suggestions
+from .code_review import Problem, Review, describe_change, instructions_for, review_change, reviewed_until, suggestions
 from .shared import Outcome, Turn, run_agent
 
 ROUNDS = 3  # tries without passing before the manager decides
@@ -145,9 +145,10 @@ async def try_change(turn: Turn, task: Task, repos: list[str], earlier: list[Pro
         return this
     pulls = await turn.rt.records.pulls(turn.me.request_id)
     passed = {p.repo: p.commit for p in pulls if p.branch == turn.me.branch and p.status == "open"}
-    since = {name: await reviewed_until(turn.repos[name], turn.rt.project.repo(name).branch, passed.get(name)) for name in repos}
-    diff = await describe_change(turn.repos, since)
-    this.review = await review_change(turn, task, diff, earlier, "\n".join(c.line() for c in this.checks), reply)
+    mains = {name: turn.rt.project.repo(name).branch for name in repos}
+    since = {name: await reviewed_until(turn.repos[name], main, passed.get(name)) for name, main in mains.items()}
+    diff, rules = await describe_change(turn.repos, since), await instructions_for(turn.repos, since, mains)
+    this.review = await review_change(turn, task, diff, earlier, "\n".join(c.line() for c in this.checks), reply, rules)
     if this.passed:
         this.to_do = await new_conflicts(turn, repos)
     return this

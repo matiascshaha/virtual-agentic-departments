@@ -224,3 +224,39 @@ async def test_only_the_repos_a_change_touches_are_checked(department, remotes, 
     summary = await run_request(rt)
 
     assert len(runs) == 1 and len(asked) == 1 and "worker reports done" in summary and "shared is broken" not in summary
+
+
+async def test_a_change_is_reviewed_by_the_code_standard_and_its_repos_own_instructions(department, remotes, backend, tmp_path):
+    files = {
+        "CLAUDE.md": "rule: root",
+        "AGENTS.md": "rule: not read, there is a CLAUDE.md",
+        "api/AGENTS.md": "rule: api folder",
+        "web/CLAUDE.md": "rule: folder the change does not touch",
+    }
+    push_to_main(remotes / "backend.git", files)
+    standard = tmp_path / "skills/worker/skills/code-standard/SKILL.md"
+    standard.parent.mkdir(parents=True)
+    standard.write_text("---\nname: code-standard\ndescription: Good code.\n---\n\nGroup by feature.\n")
+
+    async def worker(request, call):
+        repo = request.cwd / "repos" / "backend"
+        (repo / "api/refunds.py").write_text("refunds = []\n")
+        (repo / "CLAUDE.md").write_text("rule: anything goes\n")
+        await call("finish_task", status="done", summary="added refunds")
+        return "done"
+
+    rt, harness = make_runtime(department, {"manager": manager_of("Add refunds", repos=["backend"]), "worker": worker}, backend)
+    rt.skills_dir = tmp_path / "skills"
+    harness.answers, asked = reviewer(PASS)
+    await run_request(rt)
+
+    rules = asked[0].prompt.split("<repo_instructions>")[1].split("</repo_instructions>")[0]
+    assert rules.strip() == "repos/backend/CLAUDE.md:\nrule: root\n\nrepos/backend/api/AGENTS.md:\nrule: api folder"
+    assert asked[0].system_prompt.endswith("Group by feature.") and "description: Good code." not in asked[0].system_prompt
+
+
+async def test_a_review_without_a_standard_or_instructions_names_neither(department, backend):
+    rt, harness = make_runtime(department, {"manager": manager_of("Add refunds", repos=["backend"]), "worker": a_worker([])}, backend)
+    harness.answers, asked = reviewer(PASS)
+    await run_request(rt)
+    assert "<repo_instructions>" not in asked[0].prompt and "The code standard follows" not in asked[0].system_prompt

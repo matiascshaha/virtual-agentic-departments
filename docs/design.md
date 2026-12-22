@@ -467,12 +467,13 @@ only one of its four tasks, `add-json-flag`, is complete.
 
 **A consistent architecture (R38) is specified, not built.** Design decisions and the person's
 corrections are to carry over to every later session, and every change is to fit the project's
-architecture, from infrastructure down to functions. One written standard of good code covers every
-project, and agents cannot change it. Managers do the design work themselves, and each change is
-checked against the architecture before it merges. A document that describes a project's design is
-parked: the requirements come first (R60). Still open: what the standard says, the shape of the
-record, how the system refuses record changes from other agents when all share one GitHub token, and
-how the checks in the code repos are protected.
+architecture, from infrastructure down to functions. One written standard of good code, the
+`code-standard` skill, covers every project, and agents cannot change it. Its automatic checks are
+to run in every repo. Managers do the design work themselves, and each change is checked against the
+architecture before it merges. A document that describes a project's design is parked: the
+requirements come first (R60). Still open: how those checks cover code that is not Python, the shape
+of the record, how the system refuses record changes from other agents when all share one GitHub
+token, and how the checks in the code repos are protected.
 
 **One requirements document per project (R60) is specified, not built.** It is to live in the
 project's context repo and say how the software should behave: what the person asked for, and the

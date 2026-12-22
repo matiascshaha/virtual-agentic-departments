@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from itertools import count
 from pathlib import Path
 
 from conftest import git
+
+from vdept.git import HOOK_VARIABLES
 
 BOT = "acme-department"
 OWNED_BY = {BOT: "COLLABORATOR", "ana": "OWNER", "luis": "COLLABORATOR"}
@@ -19,12 +23,16 @@ class FakeGitHub:
         self.remotes = remotes
         self.pulls: dict[int, dict] = {}
         self.threads: dict[int, list[dict]] = {}
-        self.opinions: dict[int, list[dict]] = {}
+        self.comments: dict[int, list[dict]] = {}
+        self.reviews: dict[int, list[dict]] = {}
         self.checks: list[dict] = []
         self.is_private = False
         self.ids = count(1)
 
     async def __call__(self, *args: str, body: dict | None = None) -> str:
+        if args[:2] == ("pr", "ready"):
+            self.pulls[int(args[2])]["draft"] = "--undo" in args
+            return ""
         words = [a for a in args if a not in ("api", "--paginate", "--slurp")]
         if words[0] == "graphql":
             fields = dict(word.split("=", 1) for word in words if "=" in word)
@@ -42,8 +50,8 @@ class FakeGitHub:
                 return self.open(repo, body["head"], body["title"], body["body"], base=body["base"])
             case "GET", ["pulls"]:
                 return self.listed(dict(pair.split("=", 1) for pair in rest.partition("?")[2].split("&")))
-            case "GET", ["pulls", number]:
-                return self.fresh(self.pulls[int(number)])
+            case "POST", ["issues", number, "comments"]:
+                return self.say(int(number), BOT, body["body"])
         raise AssertionError(f"unexpected call: {method} {path}")
 
     def graphql(self, fields: dict) -> dict:
@@ -51,18 +59,21 @@ class FakeGitHub:
         thread = next((t for t in every_thread if t["id"] == fields.get("thread")), None)
         if thread and "addPullRequestReviewThreadReply" in fields["query"]:
             thread["comments"]["nodes"].append(self.comment(BOT, fields["body"], "", None))
-        elif thread:
-            thread["isResolved"] = True
         else:
             number = int(fields["number"])
-            return {"data": {"repository": {"pullRequest": self.activity(self.fresh(self.pulls[number]))}}}
+            return {"data": {"repository": {"isPrivate": self.is_private, "pullRequest": self.activity(self.fresh(self.pulls[number]))}}}
         return {}
 
     def activity(self, pull: dict) -> dict:
         rollup = {"contexts": {"pageInfo": {"hasNextPage": False}, "nodes": self.checks}}
         commit = {"statusCheckRollup": rollup if self.checks else None}
         return {
-            "latestOpinionatedReviews": {"nodes": self.opinions.get(pull["number"], [])},
+            "state": "MERGED" if pull["merged_at"] else pull["state"].upper(),
+            "isDraft": pull["draft"],
+            "headRefOid": pull["head"]["sha"],
+            "mergeable": "CONFLICTING" if pull["state"] == "open" and self.merged_tree(pull) is None else "MERGEABLE",
+            "comments": {"nodes": self.comments.get(pull["number"], [])},
+            "reviews": {"nodes": self.reviews.get(pull["number"], [])},
             "commits": {"nodes": [{"commit": commit}]},
             "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": self.threads.get(pull["number"], [])},
         }
@@ -95,16 +106,44 @@ class FakeGitHub:
         ]
 
     def fresh(self, pull: dict) -> dict:
-        bare = self.remotes / f"{pull['html_url'].split('/')[4]}.git"
+        bare = self.bare(pull)
         if pull["state"] == "open":
             pull["head"]["sha"] = git(bare, "rev-parse", pull["head"]["ref"]).strip()
             git(bare, "update-ref", f"refs/pull/{pull['number']}/head", pull["head"]["sha"])
         return pull
 
-    def add_opinion(self, number: int, login: str, state: str, text: str = "") -> None:
-        others = [opinion for opinion in self.opinions.get(number, []) if opinion["author"]["login"] != login]
-        commit = {"oid": self.fresh(self.pulls[number])["head"]["sha"]}
-        self.opinions[number] = [*others, {"author": who(login), "state": state, "body": text, "commit": commit}]
+    def bare(self, pull: dict) -> Path:
+        return self.remotes / f"{pull['html_url'].split('/')[4]}.git"
+
+    def merged_tree(self, pull: dict) -> str | None:
+        """None when it conflicts."""
+        env = {name: value for name, value in os.environ.items() if name not in HOOK_VARIABLES}
+        command = ["git", "merge-tree", "--write-tree", pull["base"]["ref"], pull["head"]["ref"]]
+        done = subprocess.run(command, cwd=self.bare(pull), capture_output=True, text=True, env=env)
+        return done.stdout.split()[0] if done.returncode == 0 else None
+
+    def merge(self, number: int, squash: bool = False) -> None:
+        """What the person does on GitHub, until there is a bot that does it."""
+        pull = self.fresh(self.pulls[number])
+        assert pull["state"] == "open" and not pull["draft"], pull
+        bare, base, tree = self.bare(pull), pull["base"]["ref"], self.merged_tree(pull)
+        assert tree, "it conflicts"
+        parents = ["-p", base] + ([] if squash else ["-p", pull["head"]["ref"]])
+        who_merges = ["-c", "user.name=ana", "-c", "user.email=ana@x"]
+        commit = git(bare, *who_merges, "commit-tree", tree, *parents, "-m", f"Merge #{number}").strip()
+        git(bare, "update-ref", f"refs/heads/{base}", commit)
+        pull |= {"state": "closed", "merged_at": "now"}
+
+    def close(self, number: int) -> None:
+        self.pulls[number]["state"] = "closed"
+
+    def say(self, number: int, login: str, text: str) -> dict:
+        said = {"id": f"C{next(self.ids)}", **self.comment(login, text, "", None)}
+        self.comments.setdefault(number, []).append(said)
+        return said
+
+    def review(self, number: int, login: str, state: str, text: str = "") -> None:
+        self.reviews.setdefault(number, []).append({"id": f"R{next(self.ids)}", **self.comment(login, text, "", None), "state": state})
 
     def add_thread(self, number: int, author: str, text: str, path: str = "hello.txt", line: int | None = 1) -> dict:
         thread = {"id": f"T{next(self.ids)}", "isResolved": False, "comments": {"nodes": [self.comment(author, text, path, line)]}}

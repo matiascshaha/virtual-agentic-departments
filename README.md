@@ -2,7 +2,7 @@
 
 A department of AI agents that plans, builds, reviews and ships software together.
 **Managers** own a piece of a request, plan it, split it and see it through.
-**Workers** pick up tasks, work on a shared team branch and report back. One general worker
+**Workers** pick up tasks, and each delivers its change through its own pull request. One general worker
 does most jobs; add another when a task needs different tools, access or context. The agents
 talk over a message bus, share work through git, and each runs under a dollar cap.
 
@@ -15,7 +15,7 @@ the cloud infrastructure on GCP or AWS. The Slack channel comes next.
 ## Requirements
 
 - Python 3.12 and [uv](https://docs.astral.sh/uv/)
-- git (and the `gh` CLI if your repos protect their default branch)
+- git 2.38 or newer, and the `gh` CLI, signed in, when your repos are on GitHub
 - Claude credentials for the agents: set `ANTHROPIC_API_KEY`
 
 - Postgres, for the records: `vd dev-server` starts the one installed on your machine (macOS:
@@ -243,7 +243,7 @@ keep them is up to you.
 
 - `ANTHROPIC_API_KEY`, for Claude.
 - `GH_TOKEN`, for GitHub. The images set git up to use it, through `gh`, so agents clone
-  private repos, push branches and open and merge pull requests with it (R23). On your own
+  private repos, push branches and open pull requests with it (R23). On your own
   machine, `vd run` uses your normal git login instead.
 - `VD_DATABASE`, the Postgres URL, such as `postgresql://user:password@host:5432/vd`. **Not safe with
   real data yet:** agents run shell commands in the same container, so they can read this password (R48).
@@ -257,9 +257,9 @@ keep them is up to you.
 - **Expiration:** set one and renew it. A token that expires stops pushes, not the department.
 
 Pushes and pull requests show up as the token's owner; commits keep each agent's name. Any
-agent holding the token can merge, so what keeps unverified work out of `main` is that the
-merge tool merges only once the success criteria pass (R33), plus a branch rule on each repo:
-require a pull request and passing checks on `main`, and block force pushes.
+agent holding the token could merge, though none is asked to. What keeps unverified work out of
+`main` is a branch rule on each repo: require a pull request and passing checks on `main`, and
+block force pushes.
 
 Add a `.pre-commit-config.yaml` to each repo with your formatters and linters, and workers run
 them on the files they change at every commit, whatever model they use. CI still has to run
@@ -324,13 +324,20 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    ```
 3. It assigns tasks to workers (`assign_task`) or hands a sub-scope to another manager
    copy (`delegate_scope`). VD makes each agent's id. Workers clone
-   the repos fresh onto the team branch `<request>/<scope>`, do the work, push and report back. Each agent has its own mailbox.
-   Before a worker's change is reported done, the worker runner runs each changed repo's `scripts/check.sh`
+   the repos fresh, each on a branch of its own from the latest main, do the work and report back. Each agent has its own mailbox.
+   Before a change is reported done, the runner merges the latest main into it and runs each changed repo's `scripts/check.sh`
    itself, as it is on main (R53). Then a fresh Claude, which cannot edit anything, reviews the change against
-   the task and the plan (R50). What fails goes back to the same worker to fix; after 3 tries without a pass,
+   the task and the plan (R50). What fails goes back to the same agent to fix; after 3 tries without a pass,
    the manager decides. A repo without that script is reported as not checked.
-4. When `check_criteria` passes, the manager merges the team branch and reports done: to its parent manager, or to you.
-   If the main branch is protected, it merges through a pull request instead.
+4. A change that passes gets its own pull request, which the runner opens (R51). **VD never merges on GitHub:** you do, until
+   the PR bot, a separate project, does it. `vd status` lists the pull requests that wait. About once a minute, VD looks at each
+   one. The worker that built it is told about failing checks, conflicts with main and comments, and fixes them with its memory,
+   also when it had finished. After 3 fixes in a row that did not help, its manager decides.
+   A repo that is not on GitHub has no pull requests: there, the runner merges a change into main as soon as it passes.
+5. The manager hears when each piece is merged. When all of them are, `check_criteria` runs on main, and the manager reports done:
+   to its parent manager, or to you.
+
+VD looks at pull requests only while a manager is running, which is always, unless you set `always_on: false`.
 
 If a manager copy dies, its lock runs out and another copy takes over. It picks
 up the plan from git and the conversation from the session store. A failed task is
@@ -342,11 +349,12 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | --- | --- |
 | `cli.py` | The `vd` command |
 | `git.py` | Git workspaces: clone, sync and push |
+| `github.py` | Pull requests on GitHub, through `gh` |
 | `files.py` | Writing a file in one step |
 | `department/` | Load and check a department, its environments, routes and relationships, and compile the agent registry |
 | `messages/` | The message envelope and subject names |
-| `runtime/` | Running the agents: worker and manager runners, their tools and plan files |
-| `records/` | Requests, agents, tasks, runs, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
+| `runtime/` | Running the agents: worker and manager runners, their tools and plan files, the checks and the code review, pull requests |
+| `records/` | Requests, agents, tasks, runs, pull requests, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
 | `backends/` | The bus: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
 | `channels/` | The terminal channel and the status view |

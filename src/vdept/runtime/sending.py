@@ -14,7 +14,7 @@ from collections.abc import Collection
 from ..backends.base import Backend
 from ..messages.envelope import Envelope
 from ..messages.naming import Names
-from ..records.base import PERSON, Message, Task
+from ..records.base import GITHUB, PERSON, Message, Task
 
 NOTICE_RETRY_DELAYS = (0.5, 2.0, 5.0)
 
@@ -30,7 +30,7 @@ async def send_task(backend: Backend, names: Names, task: Task) -> None:
         request_id=agent.request_id,
         agent_id=agent.id,
         task_id=task.id,
-        from_=sender.role if sender else "human",
+        from_=sender.role if sender else GITHUB if task.details.get("from") == GITHUB else "human",
         to=agent.role,
         reply_to=sender and sender.id,
     )
@@ -41,7 +41,8 @@ async def send_task(backend: Backend, names: Names, task: Task) -> None:
 async def send_message(backend: Backend, names: Names, managers: Collection[str], message: Message) -> None:
     """Send a saved message to the agent's mailbox or, if it is for the person, to their channel."""
     sender, recipient = [await backend.records.get_agent(who) for who in (message.sender, message.recipient)]
-    common = dict(request_id=message.request_id, message_id=message.id, from_=sender.role if sender else "human")
+    from_ = sender.role if sender else GITHUB if message.sender == GITHUB else "human"
+    common = dict(request_id=message.request_id, message_id=message.id, from_=from_)
     if recipient:
         env = Envelope(type="message.new", agent_id=recipient.id, to=recipient.role, reply_to=sender and sender.id, **common)
         await send_to_agent(backend, names, managers, recipient.id, env)

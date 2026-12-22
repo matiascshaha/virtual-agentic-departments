@@ -8,7 +8,7 @@ the run has succeeded, so a retry, or the copy that takes over after a crash, ge
 from __future__ import annotations
 
 from ..messages.envelope import Envelope
-from ..records.base import PERSON, Message
+from ..records.base import GITHUB, PERSON, Message
 from .shared import Turn, log
 
 CHECK_SECONDS = 0.1  # added to every tool call, so keep it short
@@ -74,6 +74,8 @@ def render(env: Envelope, message: Message | None) -> str:
     text = message.text if message else env.payload.get("summary", "")
     if message and message.sender == PERSON:
         return f"The person wrote:\n{text}"
+    if message and message.sender == GITHUB:
+        return text
     sender = f"{env.from_} (agent {env.reply_to})" if env.reply_to else env.from_
     if env.type in ("task.done", "task.blocked"):
         return f"{sender} reports {env.type.removeprefix('task.')}:\n{text}"

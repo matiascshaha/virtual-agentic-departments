@@ -95,13 +95,10 @@ def manager_script(log: list[str]):
             log.append(await call("assign_task", role="worker", task="Add hello.txt", repos=["backend"], name="hello"))
             return "planned"
         if "reports done" in p and ", hello)" in p.split("\n")[0]:
-            log.append(
-                await call("assign_task", role="worker", task="Review hello.txt on the team branch", repos=["backend"], name="review")
-            )
+            log.append(await call("assign_task", role="worker", task="Review hello.txt on main", repos=["backend"], name="review"))
             return "sent to review"
         if "reports done" in p and ", review)" in p.split("\n")[0]:
             log.append(await call("update_plan", markdown=PLAN.format(dev="done", rev="done", tick="x")))
-            log.append(await call("merge", repo="backend"))
             log.append(await call("finish", status="done", summary="hello.txt is on main"))
             return "finished"
         raise AssertionError(f"unexpected prompt: {p[:200]}")
@@ -113,7 +110,7 @@ async def worker(request, call):
     """One general worker: the task says whether to build or to review."""
     hello = request.cwd / "repos" / "backend" / "hello.txt"
     if "Review hello.txt" in request.prompt:
-        assert hello.exists(), "the reviewing worker sees the team branch"
+        assert hello.exists(), "each worker starts from the latest main"
         return await call("finish_task", status="done", summary="approved")
     hello.write_text("hello\n")
     return await call("finish_task", status="done", summary="added hello.txt")
@@ -141,7 +138,7 @@ async def test_each_agent_is_given_the_text_of_its_file_and_its_skills(departmen
         assert given[name].skills == rt.skills_dir / name
 
 
-async def test_request_planned_built_reviewed_merged(department, remotes):
+async def test_request_planned_built_merged_reviewed(department, remotes):
     log: list[str] = []
     rt, harness = make_runtime(department, {"manager": manager_script(log), "worker": worker})
     harness.answers = lambda question: {"problems": [], "suggestions": []}  # the code review passes (R50)
@@ -156,12 +153,14 @@ async def test_request_planned_built_reviewed_merged(department, remotes):
     assert log[1].startswith("Not all criteria are met"), log[1]
     assert "[FAIL] run backend: test -f hello.txt" in log[1] and "[FAIL] hello.txt is approved" in log[1], log[1]
     assert log[2].startswith("ERROR: You cannot finish as done"), log[2]
-    assert "Merged" in log[-2], log[-2]
 
-    # The code is on main, the team branch exists only where work happened, and the plan is in the context repo.
+    # The code is on main, a branch exists only where work happened, and the plan is in the context repo.
     assert read_remote_file(remotes / "backend.git", "main", "hello.txt") == "hello\n"
-    assert read_remote_file(remotes / "backend.git", f"{req}/main", "hello.txt") == "hello\n"
-    assert read_remote_file(remotes / "shared.git", f"{req}/main", "README.md") is None
+    [hello, _] = await rt.records.team(final.reply_to)
+    assert hello.agent.branch.startswith(f"{req}/hello-")
+    assert read_remote_file(remotes / "backend.git", hello.agent.branch, "hello.txt") == "hello\n"
+    assert read_remote_file(remotes / "backend.git", f"{req}/main", "README.md") is None
+    assert read_remote_file(remotes / "shared.git", hello.agent.branch, "README.md") is None
     plan = read_remote_file(remotes / "context.git", "main", f"{req}/main/plan.md")
     assert plan is not None and "- [x] review" in plan
 
@@ -178,7 +177,8 @@ async def test_request_planned_built_reviewed_merged(department, remotes):
     assert all((run.result, run.cost_usd, run.version) == ("done", 0.01, rt.agents[run.role].version) for run in runs)
     assert [run.task_id for run in members[0].runs] == [members[0].task.id, None, None], "only the first run is about its own task"
     assert [run.about for run in members[1].runs] == ["", "code review"], "the worker that changed a file had its change reviewed"
-    assert members[1].task.result.endswith("The code review passed (try 1 of 3).")
+    assert "The code review passed (try 1 of 3)." in members[1].task.result
+    assert members[1].task.result.endswith("- repos/backend: merged into main (it is not on GitHub, so it has no pull request)")
 
     evs = await events(rt)
     done = [(e.agent, e.type) for e in evs if e.type in ("done", "failed", "blocked")]
@@ -322,7 +322,7 @@ async def test_scope_delegation_respects_max_depth(department):
         req = await send_request(rt.backend, rt.names, "manager", "payments")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
     assert is_final(seen[-1]) and seen[-1].payload["summary"] == "all done"
-    assert f"Its team branch is {req}/payments-" in replies[0]
+    assert f"Its plan is in context/{req}/payments-" in replies[0]
     assert replies[1].startswith("ERROR: that would be 3 levels")
 
 
@@ -350,15 +350,15 @@ async def test_full_flow_over_nats_and_postgres(department, remotes, request):
 
 
 async def test_manager_does_small_work_itself(department, remotes):
-    """Delegation is optional: a manager can change the code on the team branch, check and merge it."""
+    """Delegation is optional: a manager can change the code itself and hand it in."""
     log: list[str] = []
 
     async def manager(request, call):
-        assert "Repos, checked out on the team branch" in request.prompt
+        assert "Repos, checked out on your branch" in request.prompt
         log.append(await call("update_plan", markdown="## Success criteria\n\n- [ ] run backend: grep -q fixed NOTES.md\n"))
         (request.cwd / "repos" / "backend" / "NOTES.md").write_text("fixed\n")  # left uncommitted on purpose
+        log.append(await call("open_pull_request", repo="backend", title="Add notes", summary="Adds NOTES.md"))
         log.append(await call("check_criteria"))
-        log.append(await call("merge", repo="backend"))
         log.append(await call("finish", status="done", summary="fixed it myself"))
         return "done"
 
@@ -366,20 +366,21 @@ async def test_manager_does_small_work_itself(department, remotes):
         raise AssertionError("no worker is needed for this")
 
     rt, harness = make_runtime(department, {"manager": manager, "worker": worker})
+    harness.answers = lambda question: {"problems": [], "suggestions": []}
     async with running(rt):
         req = await send_request(rt.backend, rt.names, "manager", "Add a notes file")
         seen = await asyncio.wait_for(collect_until_final(rt, req), TIMEOUT)
         await wait_closed(rt, seen[-1].reply_to)
     assert is_final(seen[-1]) and seen[-1].payload["summary"] == "fixed it myself", log
-    assert log[1].startswith("All criteria met."), log[1]
-    assert "Merged" in log[2], log[2]
+    assert "merged into main" in log[1] and "The code review passed" in log[1], log[1]
+    assert log[2].startswith("All criteria met."), log[2]
     assert read_remote_file(remotes / "backend.git", "main", "NOTES.md") == "fixed\n"
     assert read_remote_file(remotes / "backend.git", f"{req}/main", "NOTES.md") == "fixed\n"
     assert [a for a, _ in harness.calls] == ["manager"]
 
 
-async def test_manager_picks_up_workers_pushes_on_its_next_turn(department, remotes):
-    """The manager's repos follow the team branch, so a worker's push is there on the next turn."""
+async def test_manager_sees_merged_work_on_its_next_turn(department, remotes):
+    """The manager's repos follow main, so a worker's change is there on the next turn."""
     seen_on_branch = []
 
     async def manager(request, call):
@@ -391,7 +392,7 @@ async def test_manager_picks_up_workers_pushes_on_its_next_turn(department, remo
         seen_on_branch.append((backend / "data.txt").exists())
         (backend / "data.txt").write_text((backend / "data.txt").read_text() + "edited by the manager\n")
         await call("update_plan", markdown="## Success criteria\n\n- [ ] run backend: grep -q manager data.txt\n")
-        await call("merge", repo="backend")
+        await call("open_pull_request", repo="backend", title="Edit data", summary="One more line")
         await call("finish", status="done", summary="worker and manager both changed it")
         return "done"
 

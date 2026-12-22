@@ -49,14 +49,14 @@ async def done(rt, request_id: str) -> None:
 
 
 async def add_file(request, call, name: str) -> str:
-    """Change the code on the team branch, merge it, and finish."""
+    """Change the code, hand it in, and finish."""
     repo = request.cwd / "repos" / "backend"
     (repo / name).write_text("x\n")
-    for command in (["add", "-A"], ["commit", "-qm", name], ["push", "-q", "origin", "HEAD"]):
+    for command in (["add", "-A"], ["commit", "-qm", name]):
         result = await run(["git", *command], repo)
         assert result.ok, result.output
     await call("update_plan", markdown=PLAN.format(file=name))
-    await call("merge", repo="backend")
+    await call("open_pull_request", repo="backend", title=f"Add {name}", summary=name)
     return await call("finish", status="done", summary=f"added {name}")
 
 
@@ -102,7 +102,7 @@ async def test_the_same_manager_goes_on_with_a_finished_request_on_another_machi
     for name in ("payments.txt", "later.txt", "refunds.txt"):
         assert read_remote_file(remotes / "backend.git", "main", name) is not None
     [member] = (await backend.records.overview(request_id)).members
-    assert member.agent.id == agent.id and [r.machine for r in member.runs] == ["copy-aaaaaa", "copy-bbbbbb"]
+    assert member.agent.id == agent.id and [r.machine for r in member.runs if not r.about] == ["copy-aaaaaa", "copy-bbbbbb"]
 
 
 async def test_a_follow_up_while_the_manager_finishes_is_not_lost(department, backend, monkeypatch):
@@ -208,7 +208,7 @@ async def test_a_question_to_a_finished_worker_is_answered_without_its_manager(d
         await reply(rt, "worker-nobody", "Blue")
 
 
-async def test_a_change_by_a_finished_worker_is_merged_by_its_manager(department, remotes, backend, tmp_path):
+async def test_a_change_by_a_finished_worker_reaches_main_and_its_manager_hears(department, remotes, backend, tmp_path):
     """The worker starts from the latest main, in the repo of its earlier task. The manager hears of it and goes on."""
     managing, working = [], []
 
@@ -217,8 +217,7 @@ async def test_a_change_by_a_finished_worker_is_merged_by_its_manager(department
         if is_new(request):
             return await call("assign_task", role="worker", task="Build it", repos=["backend"])
         await call("update_plan", markdown=PLAN.format(file=f"part{len(working)}.txt"))
-        await call("merge", repo="backend")
-        return await call("finish", status="done", summary=f"merged {len(working)}")
+        return await call("finish", status="done", summary=f"checked {len(working)}")
 
     async def worker(request, call):
         working.append(request)
@@ -232,11 +231,11 @@ async def test_a_change_by_a_finished_worker_is_merged_by_its_manager(department
         request_id, worker_id = await finished_request(rt)
         await change_main(department, remotes, tmp_path)
         await reply(rt, worker_id, "Make the button blue")
-        assert await reports(rt, request_id, 2) == ["merged 1", "merged 2"]
+        assert await reports(rt, request_id, 2) == ["checked 1", "checked 2"]
         await done(rt, request_id)
         assert ("worker", "built part 2") in [(who, text.split("\n\n")[0]) for who, text in await told(rt, request_id, 3)]
     assert (
-        f"Agent {worker_id} wrote:" in managing[-1] and "built part 2" in managing[-1] and "is not merged yet, in: backend" in managing[-1]
+        f"Agent {worker_id} wrote:" in managing[-1] and "built part 2" in managing[-1] and "repos/backend: merged into main" in managing[-1]
     )
     for name in ("part1.txt", "later.txt", "part2.txt"):
         assert read_remote_file(remotes / "backend.git", "main", name) is not None

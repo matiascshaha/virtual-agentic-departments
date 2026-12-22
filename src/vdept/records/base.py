@@ -18,6 +18,7 @@ LOCK_SECONDS = 30.0
 RENEW_SECONDS = 10.0
 RESEND_AFTER_SECONDS = 5.0  # a task without sent_at is younger than this while its sender is still at it
 PERSON = "person"  # who sends or gets a message, when it is not an agent
+GITHUB = "github"  # who sends the news about a pull request (R51)
 RECENT_DAYS = 7  # how long the overview shows what is finished
 MAIN = "main"  # the part of a session that is the agent itself
 
@@ -33,7 +34,6 @@ class Agent:
     request_id: str
     role: str
     branch: str
-    base_branch: str | None = None
     manager_id: str | None = None  # the agent that started it; None for the request's first manager
     name: str = ""  # for people to read; nothing looks an agent up by it
     status: Status = "waiting"
@@ -95,6 +95,22 @@ class Message:
 
 
 @dataclass
+class Pull:
+    """A pull request that an agent opened, and what was told about it (R51)."""
+
+    url: str
+    agent_id: str  # who hears about it: the last agent that handed in work on it
+    repo: str  # its name in the project
+    number: int
+    branch: str
+    commit: str  # the last one that passed the checks and the review, or that a manager let through
+    status: Literal["open", "merged", "closed"] = "open"
+    is_held: bool = False  # we made it a draft, because what was pushed last did not pass
+    told: list[str] = field(default_factory=list)  # keys of the news that was told
+    failed_rounds: int = 0  # times in a row that checks or a bot found something wrong
+
+
+@dataclass
 class Member:
     agent: Agent
     task: Task  # its latest
@@ -121,6 +137,7 @@ class Request:
 class Overview:
     requests: list[Request]  # newest first
     members: list[Member]  # every agent on these requests, oldest first
+    open_pulls: list[Pull] = field(default_factory=list)  # their pull requests that wait to be merged, oldest first
 
 
 @dataclass(frozen=True)
@@ -221,6 +238,21 @@ class Records(Protocol):
         is its next task instead, and the task is returned."""
 
     async def set_failed_starts(self, lock: Lock, count: int) -> None: ...
+
+    # Pull requests (R51).
+    async def save_pull(self, pull: Pull, lock: Lock) -> None:
+        """Save a pull request that was opened or changed. What was told about it before stays."""
+
+    async def pulls(self, request_id: str) -> list[Pull]:
+        """Every pull request of a request, oldest first."""
+
+    async def due_pulls(self, every: float) -> list[Pull]:
+        """The open pull requests nobody has looked at for ``every`` seconds. They count as looked at from now on, so
+        however many machines ask, GitHub is asked about each one once."""
+
+    async def update_pull(self, pull: Pull, told_before: list[str], tell: Sequence[Message] = ()) -> list[Task | Message]:
+        """Save the news about a pull request together with the messages that tell it, and return what to send now.
+        When another machine was first, nothing changes and the answer is empty."""
 
     # Runs.
     async def start_run(self, run: Run, lock: Lock) -> None: ...

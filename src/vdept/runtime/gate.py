@@ -1,20 +1,20 @@
 """What a change passes before it is reported done (R50, R53), the same way for every model provider.
 
-After the agent's run ends, for any reason, the runner itself runs each changed repo's own checks
-(scripts/check.sh, as it is on main, so editing it in a change does not change the result), and once they pass,
-asks a fresh reviewer about the change. What fails goes back to the same session, which is resumed, until the
+After the agent's run ends, for any reason, the runner itself commits the work, merges the latest main into it, runs
+each changed repo's own checks (scripts/check.sh, as it is on main, so editing it in a change does not change the
+result), and once they pass, asks a fresh reviewer about the change. What fails goes back to the same session, which is resumed, until the
 change passes or ROUNDS tries have not, and then the manager decides. Nothing here depends on the agent calling a
 tool, or on a provider's hooks: the agent only decides how to fix what failed.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
-from ..git import CommandResult, Git, run
+from ..git import CommandResult, Git, conflicts_with_main, discard_leftovers, merge_main, run
 from ..harness.base import HarnessRequest, HarnessResult
 from ..records.base import Task
-from .code_review import Problem, Review, describe_change, review_change, suggestions
+from .code_review import Problem, Review, describe_change, review_change, reviewed_until, suggestions
 from .shared import Outcome, Turn, run_agent
 
 ROUNDS = 3  # tries without passing before the manager decides
@@ -43,13 +43,53 @@ class Check:
         )
 
 
-async def changed_repos(repos: dict[str, Git], start: dict[str, str]) -> list[str]:
+async def starting_points(repos: dict[str, Git]) -> dict[str, str]:
+    return {name: await git.commit_at("HEAD") for name, git in repos.items()}
+
+
+async def changed_repos(turn: Turn, start: dict[str, str]) -> list[str]:
+    """The repos with new work since the task started. One where the agent only looked at another branch has none."""
     changed = []
-    for name, git in repos.items():
-        moved = (await git("rev-parse", "HEAD")).output.strip() != start[name]
-        if moved or await git.has_changes():
+    for name, git in turn.repos.items():
+        is_new = await git.commit_at("HEAD") != start[name]
+        if is_new and await git.current_branch() != turn.me.branch:
+            unpushed = await git("rev-list", "--count", "HEAD", "--not", "--remotes")
+            is_new = unpushed.output.strip() != "0"
+        if is_new or await git.has_changes():
             changed.append(name)
     return changed
+
+
+async def make_ready(turn: Turn, repos: list[str], message: str) -> list[str]:
+    """Commit each change and merge the latest main into it, so what is checked is what reaches main. Returns what the agent has
+    to do first."""
+    to_do = []
+    for name in repos:
+        git, main, here = turn.repos[name], turn.rt.project.repo(name).branch, await turn.repos[name].current_branch()
+        if here != turn.me.branch:
+            to_do.append(f"- repos/{name}: your work is on {here}, not on your branch {turn.me.branch}. Move it there.")
+            continue
+        await git.commit_all(message)
+        if files := await merge_main(git, main):
+            to_do.append(_conflict(name, main, files))
+    return to_do
+
+
+def _conflict(repo: str, main: str, files: str) -> str:
+    return (
+        f"- repos/{repo}: your change conflicts with {main}, which has moved on. Run `git merge origin/{main}`, fix the "
+        f"files and commit:\n{files}"
+    )
+
+
+async def new_conflicts(turn: Turn, repos: list[str]) -> list[str]:
+    """What went into main during the checks and the review can conflict with the change."""
+    found = []
+    for name in repos:
+        git, main = turn.repos[name], turn.rt.project.repo(name).branch
+        if files := await conflicts_with_main(git, main):
+            found.append(_conflict(name, main, files))
+    return found
 
 
 async def run_script(git: Git, script: str) -> CommandResult:
@@ -66,7 +106,7 @@ async def run_script(git: Git, script: str) -> CommandResult:
 
 
 async def run_checks(turn: Turn, repos: list[str]) -> list[Check]:
-    """Each repo's own checks, run on the work as it is now, committed or not, by the runner and not the agent."""
+    """Each repo's own checks, run on the committed work by the runner and not the agent."""
     checks = []
     for name in repos:
         git, main = turn.repos[name], turn.rt.project.repo(name).branch
@@ -75,100 +115,116 @@ async def run_checks(turn: Turn, repos: list[str]) -> list[Check]:
         if not script and own.is_file():
             script = own.read_text()
         checks.append(Check(name, main, from_main, await run_script(git, script) if script else None))
+        await discard_leftovers(git)  # what the checks made is not part of the change
     return checks
-
-
-def checks_failed_prompt(checks: list[Check], tries: int) -> str:
-    lines = [f"Your change does not pass its repo's checks yet (try {tries} of {ROUNDS}). The runner ran them itself:"]
-    for check in checks:
-        lines.append(check.line())
-        if check.failed:
-            lines.append(f"  Output:\n{check.result.tail}")
-    lines.append(
-        f"Fix your change so they pass. Where {CHECK_SCRIPT} is run as on the main branch, editing it changes nothing. "
-        f"Then call finish_task again. After {ROUNDS} tries without passing, your manager decides."
-    )
-    return "\n".join(lines)
-
-
-def review_failed_prompt(review: Review, tries: int) -> str:
-    assert review.verdict is not None
-    lines = [f"Your change passes its checks, but the code review found problems that block it (try {tries} of {ROUNDS}):"]
-    lines += [f"- {p.kind}: {p.what}\n  Evidence: {p.evidence}" for p in review.verdict.problems]
-    lines.append(
-        "Fix them, then call finish_task again. If you think a problem is wrong, say why in your summary: the next review "
-        f"reads it. After {ROUNDS} tries without passing, your manager decides."
-    )
-    return "\n".join(lines) + suggestions(review)
 
 
 @dataclass
 class Try:
-    """What the last try found."""
+    """What one try found."""
 
-    checks: list[Check]
-    review: Review | None = None  # None when the checks failed, so the review did not run
+    to_do: list[str] = field(default_factory=list)  # what has to happen first, such as fixing a conflict with main
+    checks: list[Check] = field(default_factory=list)
+    review: Review | None = None  # None when something before it failed, so the review did not run
 
     @property
     def passed(self) -> bool:
-        return not any(c.failed for c in self.checks) and (self.review is None or self.review.verdict is None or self.review.passed)
+        return not self.to_do and self.review is not None and (self.review.verdict is None or self.review.passed)
+
+    @property
+    def problems(self) -> list[Problem]:
+        return self.review.verdict.problems if self.review and self.review.verdict else []
 
 
-def for_the_manager(last: Try, tries: int) -> str:
-    """What the worker's report adds: the checks the runner ran, and the review."""
-    lines = ["Checks the runner ran on this change:", *(c.line() for c in last.checks)]
-    review = last.review
-    if any(c.failed for c in last.checks):
+async def try_change(turn: Turn, task: Task, repos: list[str], earlier: list[Problem], reply: str) -> Try:
+    """Merge main in, run the checks, and then the review."""
+    if to_do := await make_ready(turn, repos, f"{turn.me.label}: {task.id} (work left uncommitted)"):
+        return Try(to_do)
+    this = Try(checks=await run_checks(turn, repos))
+    if any(c.failed for c in this.checks):
+        return this
+    pulls = await turn.rt.records.pulls(turn.me.request_id)
+    passed = {p.repo: p.commit for p in pulls if p.branch == turn.me.branch and p.status == "open"}
+    since = {name: await reviewed_until(turn.repos[name], turn.rt.project.repo(name).branch, passed.get(name)) for name in repos}
+    diff = await describe_change(turn.repos, since)
+    this.review = await review_change(turn, task, diff, earlier, "\n".join(c.line() for c in this.checks), reply)
+    if this.passed:
+        this.to_do = await new_conflicts(turn, repos)
+    return this
+
+
+def feedback(this: Try, tries: int, again: str = "call finish_task again", then: str = "your manager decides") -> str:
+    """What the agent that made the change is told, so it can fix it."""
+    limit = f"After {ROUNDS} tries without passing, {then}."
+    if this.to_do:
+        return "\n".join([f"Your change is not ready yet (try {tries} of {ROUNDS}):", *this.to_do, f"Then {again}. {limit}"])
+    if this.review is None:
+        lines = [f"Your change does not pass its repo's checks yet (try {tries} of {ROUNDS}). The runner ran them itself:"]
+        for check in this.checks:
+            lines.append(check.line())
+            if check.failed:
+                lines.append(f"  Output:\n{check.result.tail}")
+        lines.append(
+            f"Fix your change so they pass. Where {CHECK_SCRIPT} is run as on the main branch, editing it changes nothing. "
+            f"Then {again}. {limit}"
+        )
+        return "\n".join(lines)
+    lines = [f"Your change passes its checks, but the code review found problems that block it (try {tries} of {ROUNDS}):"]
+    lines += [f"- {p.kind}: {p.what}\n  Evidence: {p.evidence}" for p in this.problems]
+    lines.append(f"Fix them, then {again}. If you think a problem is wrong, say why in your summary: the next review reads it. {limit}")
+    return "\n".join(lines) + suggestions(this.review)
+
+
+def in_words(last: Try, tries: int) -> str:
+    """What the report and the pull request add: the checks the runner ran, and the review."""
+    review, lines = last.review, []
+    if last.checks:
+        lines = ["Checks the runner ran on this change:", *(c.line() for c in last.checks)]
         lines += [f"  Output:\n{c.result.tail}" for c in last.checks if c.failed]
+    if last.to_do:
+        lines += ["The change is not ready:", *last.to_do]
     elif review is not None and review.verdict is None:
         lines.append(f"The code review could not run ({review.error}), so this change was not reviewed.")
     elif review is not None and review.passed:
         lines.append(f"The code review passed (try {tries} of {ROUNDS}).")
     elif review is not None:
         lines += ["The code review found problems that are not fixed:"]
-        lines += [f"- {p.kind}: {p.what} ({p.evidence})" for p in review.verdict.problems]
-    if not last.passed:
-        lines.append(
-            f"After {ROUNDS} tries without passing, you decide whether this is done."
-            if tries == ROUNDS
-            else "The worker stopped before this was fixed."
-        )
-    return "\n\n" + "\n".join(lines) + (suggestions(review) if review is not None else "")
+        lines += [f"- {p.kind}: {p.what} ({p.evidence})" for p in last.problems]
+    return "\n".join(lines) + (suggestions(review) if review is not None else "")
 
 
 async def until_it_passes(turn: Turn, request: HarnessRequest, task: Task, start: dict[str, str], result: HarnessResult) -> HarnessResult:
     """Check and review a change that is done, and give its agent what fails, until it passes or ROUNDS tries have not.
 
-    Returns the agent's last result, with the cost of all its runs, and sets turn.outcome to what is reported.
+    Returns the agent's last result, with the cost of all its runs. Sets turn.outcome to what is reported, and turn.passed to
+    the repos whose change may go to main.
     """
-    tries, spent, last, earlier = 0, result.cost_usd, None, list[Problem]()
+    tries, spent, last, repos = 0, result.cost_usd, None, []
     while not result.is_error and (turn.outcome is None or turn.outcome.status == "done"):
-        repos = await changed_repos(turn.repos, start)
+        repos = await changed_repos(turn, start)
         if not repos:
             break  # an answer or an investigation: nothing to check
         tries += 1
-        last = Try(await run_checks(turn, repos))
-        if any(c.failed for c in last.checks):
-            feedback = checks_failed_prompt(last.checks, tries)
-        else:
-            diff, new_files = await describe_change(turn.repos, start)
-            reply = turn.outcome.summary if turn.outcome else result.text
-            last.review = await review_change(
-                turn, task, diff, new_files, earlier, "\n".join(c.line() for c in last.checks), reply if tries > 1 else ""
-            )
-            if last.review.verdict is None or last.review.passed:
-                break
-            earlier = last.review.verdict.problems
-            feedback = review_failed_prompt(last.review, tries)
-        if tries == ROUNDS:
+        reply = (turn.outcome.summary if turn.outcome else result.text) if tries > 1 else ""
+        last = await try_change(turn, task, repos, last.problems if last else [], reply)
+        if last.passed or tries == ROUNDS:
             break
         turn.outcome = None
-        request = replace(request, prompt=feedback, resume=True)
+        request = replace(request, prompt=feedback(last, tries), resume=True)
         result = await run_agent(turn, request, task.id)
         spent = None if spent is None or result.cost_usd is None else spent + result.cost_usd
     if result.is_error or last is None:
         return result
     outcome = turn.outcome or Outcome("done", result.text or "(no summary)")
+    turn.passed = repos if last.passed else []
+    end = ""
+    if not last.passed:
+        end = (
+            f"\nAfter {ROUNDS} tries without passing, you decide: give it back with better instructions, or open its pull request "
+            "as it is with open_pull_request."
+            if tries == ROUNDS
+            else "\nThe worker stopped before this was fixed."
+        )
     status = "blocked" if tries == ROUNDS and not last.passed else outcome.status
-    turn.outcome = Outcome(status, outcome.summary + for_the_manager(last, tries))
+    turn.outcome = replace(outcome, status=status, summary=f"{outcome.summary}\n\n{in_words(last, tries)}{end}")
     return replace(result, cost_usd=spent)

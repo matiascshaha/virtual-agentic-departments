@@ -1,7 +1,7 @@
 """The shared workspace (R14, R15, R23).
 
-workspace/repos/ holds the repos an agent needs, cloned fresh for each task, on the team
-branch for the assignment. workspace/context/ is the context repo, which holds each
+workspace/repos/ holds the repos an agent needs, cloned fresh for each task, on the agent's
+own branch (R51). workspace/context/ is the context repo, which holds each
 scope's plan. There is no shared volume: git, on the code host, is how work is shared.
 """
 
@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -102,13 +103,26 @@ class Git:
         result = await self("ls-remote", "--heads", "origin", branch, check=False)
         return bool(result.output.strip())
 
-    async def checkout_team_branch(self, branch: str, base: str) -> None:
-        """Check out the team branch, creating it from ``base`` when it does not exist yet."""
-        if await self.remote_branch_exists(branch):
-            await self("checkout", "-B", branch, f"origin/{branch}")
-        else:
-            start = f"origin/{base}" if await self.remote_branch_exists(base) else "HEAD"
-            await self("checkout", "-B", branch, start)
+    async def checkout_branch(self, branch: str, main: str, merged: Collection[str] = ()) -> None:
+        """Check out an agent's branch. It starts from the latest main when it is new, and again once its work is in main:
+        when its last commit is one of ``merged``, or when merging it would change nothing."""
+        if not await self.remote_branch_exists(branch):
+            start = f"origin/{main}" if await self.remote_branch_exists(main) else "HEAD"
+            await self("checkout", "-q", "-B", branch, start)
+            return
+        await self("checkout", "-q", "-B", branch, f"origin/{branch}")
+        if await self.commit_at("HEAD") in merged or not await has_unmerged_work(self, branch, main):
+            await start_again(self, main)
+
+    async def commit_at(self, name: str) -> str:
+        return (await self("rev-parse", name)).output.strip()
+
+    async def current_branch(self) -> str:
+        return (await self("rev-parse", "--abbrev-ref", "HEAD", check=False)).output.strip()
+
+    async def contains(self, commit: str, other: str = "HEAD") -> bool:
+        """Whether ``other`` was built on ``commit``."""
+        return (await self("merge-base", "--is-ancestor", commit, other, check=False)).ok
 
     async def has_changes(self) -> bool:
         return bool((await self("status", "--porcelain")).output.strip())
@@ -140,54 +154,96 @@ class Git:
         return await self("push", "-q", "-u", "origin", branch, check=False)
 
 
-async def push_work(git: Git, branch: str, base: str, message: str) -> str | None:
-    """Commit anything left on the team branch and push it if the remote lacks it.
-
-    Returns a note when the push failed. A repo the agent did not change gets no team branch,
-    and a repo that is not on the team branch (after a merge, say) is left alone.
-    """
-    current = await git("rev-parse", "--abbrev-ref", "HEAD", check=False)
-    if current.output.strip() != branch:
-        return None
+async def commit_work(git: Git, branch: str, main: str, message: str) -> bool:
+    """Commit anything left on the agent's branch. Returns whether the remote lacks something of it. A repo the agent did not
+    change gets no branch, and a repo that is on another branch is left alone."""
+    if await git.current_branch() != branch:
+        return False
     await git.commit_all(message)
-    upstream = branch if await git.remote_branch_exists(branch) else base
+    upstream = branch if await git.remote_branch_exists(branch) else main
     ahead = await git("rev-list", "--count", f"origin/{upstream}..HEAD", check=False)
     if ahead.ok and ahead.output.strip() in ("", "0"):
+        return False
+    is_main = (await git("diff", "--quiet", f"origin/{main}", "HEAD", check=False)).ok
+    return not is_main or await has_unmerged_work(git, branch, main)
+
+
+async def start_again(git: Git, main: str) -> None:
+    """Make the branch that is checked out the same as the latest main, in a way that can still be pushed."""
+    if await git.contains(f"origin/{main}"):
+        return
+    if await git.contains("HEAD", f"origin/{main}"):
+        await git("reset", "-q", "--hard", f"origin/{main}")
+        return
+    parents = ["-p", "HEAD", "-p", f"origin/{main}"]
+    commit = (await git("commit-tree", f"origin/{main}^{{tree}}", *parents, "-m", f"Start again from {main}")).output.strip()
+    await git("reset", "-q", "--hard", commit)
+
+
+async def merge_main(git: Git, main: str) -> str | None:
+    """Merge the latest main into the branch that is checked out. Returns the files that conflict, and then changes nothing."""
+    await git("fetch", "-q", "origin", check=False)
+    if not await git.remote_branch_exists(main):
         return None
-    pushed = await git.push(branch)
-    return None if pushed.ok else f"could not push to {branch}: {pushed.output.strip()[-500:]}"
+    merged = await git("merge", "-q", "--no-edit", f"origin/{main}", check=False)
+    if merged.ok:
+        return None
+    files = (await git("diff", "--name-only", "--diff-filter=U", check=False)).output.strip()
+    await git("merge", "--abort", check=False)
+    return files or merged.tail
 
 
-async def sync_team_branch(git: Git, branch: str, base: str, message: str) -> str | None:
-    """Push our own work, then put the repo on the team branch as the remote has it, with
-    everyone's pushes. Returns a note, and leaves the repo as it is, when our push failed."""
-    note = await push_work(git, branch, base, message)
-    if note:
-        return note
+async def conflicts_with_main(git: Git, main: str) -> str:
+    """The files in which the committed work conflicts with the latest main; empty when it does not."""
     await git("fetch", "-q", "origin", check=False)
-    await git.checkout_team_branch(branch, base)
-    return None
+    merged = await git("merge-tree", "--write-tree", "--name-only", "--no-messages", f"origin/{main}", "HEAD", check=False)
+    return "\n".join(merged.output.splitlines()[1:]) if merged.code == 1 else ""
 
 
-async def bring_up_to_date(git: Git, branch: str, base: str) -> str | None:
-    """Merge the latest base into a team branch that goes on after it was merged. Returns a note when that failed."""
-    await git("fetch", "-q", "origin", check=False)
-    if not (await git.remote_branch_exists(branch) and await git.remote_branch_exists(base)):
-        return None  # a new branch starts from the latest base anyway
-    merged = await git("merge", "-q", "--no-edit", f"origin/{base}", check=False)
-    if not merged.ok:
-        await git("merge", "--abort", check=False)
-        return f"could not merge the latest {base} into {branch}: {merged.tail}"
-    pushed = await git.push(branch)
-    return None if pushed.ok else f"could not push to {branch}: {pushed.output.strip()[-500:]}"
-
-
-async def has_unmerged_work(git: Git, branch: str, base: str) -> bool:
-    """Whether the branch changes anything that its base does not have yet."""
+async def has_unmerged_work(git: Git, branch: str, main: str) -> bool:
+    """Whether merging the branch would change anything on main. A branch that was squashed into main has nothing left."""
     await git("fetch", "-q", "origin", check=False)
     if not await git.remote_branch_exists(branch):
         return False
-    return not (await git("diff", "--quiet", f"origin/{base}...origin/{branch}", check=False)).ok
+    if not await git.remote_branch_exists(main):
+        return True
+    on_main = (await git("rev-parse", f"origin/{main}^{{tree}}")).output.strip()
+    return await merged_tree(git, f"origin/{main}", f"origin/{branch}") != on_main
+
+
+async def merged_tree(git: Git, one: str, other: str) -> str:
+    """The files as they would be after a merge, without doing it. Files that conflict have git's marks in them.
+    Empty when git cannot say."""
+    first = (await git("merge-tree", "--write-tree", one, other, check=False)).output.split("\n", 1)[0].strip()
+    return first if re.fullmatch(r"[0-9a-f]{40,64}", first) else ""
+
+
+async def merge_into_main(git: Git, branch: str, main: str, message: str) -> None:
+    """For a repo that is not on GitHub, so there is no pull request to merge. The branch is already pushed."""
+    here = await git.current_branch()
+    try:
+        for _ in range(3):  # main can move in between
+            await git("fetch", "-q", "origin")
+            if await git.remote_branch_exists(main):
+                await git("checkout", "-q", "--detach", f"origin/{main}")
+                merged = await git("merge", "-q", "--no-ff", "-m", message, f"origin/{branch}", check=False)
+                if not merged.ok:
+                    await git("merge", "--abort", check=False)
+                    raise GitError(f"{branch} does not merge cleanly into {main}:\n{merged.tail}")
+            else:
+                await git("checkout", "-q", "--detach", f"origin/{branch}")
+            pushed = await git("push", "-q", "origin", f"HEAD:refs/heads/{main}", check=False)
+            if pushed.ok:
+                return
+        raise GitError(f"could not push to {main}:\n{pushed.tail}")
+    finally:
+        await git("checkout", "-q", here, check=False)
+
+
+async def discard_leftovers(git: Git) -> None:
+    """Remove what a command left behind. Only for a repo whose own work is committed."""
+    await git("reset", "-q", "--hard")
+    await git("clean", "-fdq")
 
 
 async def install_commit_checks(git: Git) -> None:

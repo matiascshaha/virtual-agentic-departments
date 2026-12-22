@@ -19,7 +19,6 @@ create table if not exists agents (
     name text not null default '',
     status text not null default 'waiting' check (status in ('waiting', 'working', 'blocked', 'done')),
     branch text not null,
-    base_branch text,
     failed_starts integer not null default 0,
     machine text,
     locked_until timestamptz,
@@ -60,6 +59,23 @@ create table if not exists runs (
 );
 create index if not exists runs_agent_id on runs (agent_id, started_at);
 create index if not exists runs_task_id on runs (task_id);
+
+create table if not exists pull_requests (
+    url text primary key,
+    agent_id text not null references agents,
+    repo text not null,
+    number integer not null,
+    branch text not null,
+    commit text not null,
+    status text not null default 'open' check (status in ('open', 'merged', 'closed')),
+    is_held boolean not null default false,
+    told jsonb not null default '[]',
+    failed_rounds integer not null default 0,
+    looked_at timestamptz,
+    created_at timestamptz not null default now()
+);
+create index if not exists pull_requests_agent_id on pull_requests (agent_id);
+create index if not exists pull_requests_open on pull_requests (created_at) where status = 'open';
 
 create table if not exists messages (
     id text primary key,

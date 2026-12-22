@@ -21,6 +21,7 @@ def render(overview: Overview) -> str:
         "Cost by request: " + ", ".join(costs),
         *(["Cost by role:    " + ", ".join(f"{role} {cost(run for run in runs if run.role == role)}" for role in roles)] if runs else []),
         _total(runs),
+        *_waiting(overview),
         "",
         f"Shown: what is open or finished in the last {RECENT_DAYS} days. `vd status <request id>` shows each run of one request, however old.",
     ]
@@ -40,8 +41,14 @@ def render_request(overview: Overview) -> str:
         _table(["STARTED", "TOOK", "AGENT", "RESULT", "COST", "ERROR"], [_run_row(run, member) for run, member in history]),
         "",
         _total([run for run, _ in history]),
+        *_waiting(overview),
     ]
     return "\n".join(lines)
+
+
+def _waiting(overview: Overview) -> list[str]:
+    pulls = overview.open_pulls
+    return ["", "Waiting to be merged on GitHub:", *(f"  {p.url} ({p.agent_id})" for p in pulls)] if pulls else []
 
 
 def _agent_row(member: Member) -> list[str]:

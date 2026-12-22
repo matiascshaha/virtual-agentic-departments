@@ -19,6 +19,7 @@ from .base import (
     Member,
     Message,
     Overview,
+    Pull,
     Request,
     Run,
     RunResult,
@@ -36,6 +37,8 @@ class MemoryRecords:
         self._conversations: dict[str, str] = {}  # conversation to its newest request id
         self._runs: dict[str, Run] = {}
         self._messages: dict[str, Message] = {}
+        self._pulls: dict[str, Pull] = {}
+        self._looked: dict[str, float] = {}  # a pull request's url to when it was last looked at
         self._agents: dict[str, Agent] = {}
         self._tasks: dict[str, Task] = {}
         self._created: dict[str, float] = {}  # task or message id to time
@@ -114,7 +117,9 @@ class MemoryRecords:
             requests = [r for r in self._requests.values() if r.id == request_id]
         ids = {r.id for r in requests}
         members = [await self._member(agent) for agent in self._agents.values() if agent.request_id in ids]
-        return Overview([replace(r) for r in reversed(requests)], members)
+        return Overview(
+            [replace(r) for r in reversed(requests)], members, [p for r in requests for p in await self.pulls(r.id) if p.status == "open"]
+        )
 
     async def unfinished(self, role: str) -> list[str]:
         return [a.id for a in self._agents.values() if a.role == role and a.status != "done" and not self._is_locked(a.id)]
@@ -261,6 +266,27 @@ class MemoryRecords:
 
     async def set_failed_starts(self, lock: Lock, count: int) -> None:
         self._check(lock).failed_starts = count
+
+    async def save_pull(self, pull: Pull, lock: Lock) -> None:
+        self._check(lock)
+        known = self._pulls.get(pull.url, pull)
+        self._pulls[pull.url] = replace(pull, told=list(known.told), failed_rounds=known.failed_rounds)
+
+    async def pulls(self, request_id: str) -> list[Pull]:
+        return [deepcopy(pull) for pull in self._pulls.values() if self._agents[pull.agent_id].request_id == request_id]
+
+    async def due_pulls(self, every: float) -> list[Pull]:
+        now = time.monotonic()
+        due = [pull for pull in self._pulls.values() if pull.status == "open" and now - self._looked.get(pull.url, -every) >= every]
+        self._looked |= {pull.url: now for pull in due}
+        return deepcopy(due)
+
+    async def update_pull(self, pull: Pull, told_before: list[str], tell: Sequence[Message] = ()) -> list[Task | Message]:
+        known = self._pulls[pull.url]
+        if known.told != told_before or known.status != "open":
+            return []
+        self._pulls[pull.url] = replace(known, status=pull.status, told=list(pull.told), failed_rounds=pull.failed_rounds)
+        return [self._deliver(message) for message in tell]
 
     async def start_run(self, run: Run, lock: Lock) -> None:
         self._check(lock)

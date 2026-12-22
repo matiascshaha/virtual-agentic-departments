@@ -11,6 +11,9 @@ or a review that someone must approve:
 
 A ``run`` item names the repo to run in (``run backend:``) or runs in the first repo.
 A ``review`` item counts as met only once the manager has ticked it.
+
+The conventions that several pieces of work share are in the plan too (R38), so it is pushed as soon as it is saved: a worker reads it
+when it starts, and the code review reads the newest one.
 """
 
 from __future__ import annotations
@@ -19,9 +22,10 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..git import Git
 from ..harness.base import ToolError
 from ..records.base import Agent
-from .shared import Turn
+from .shared import Runtime, Turn
 
 _CRITERIA_HEADING = re.compile(r"^#{2,3}\s+success criteria\s*$", re.IGNORECASE)
 _HEADING = re.compile(r"^#{1,6}\s+")
@@ -47,6 +51,27 @@ def plan_file(turn: Turn) -> Path:
     if turn.context is None:
         raise ToolError("this project has no context_repo in project.yaml, so there is nowhere to keep the plan")
     return plan_path(turn.context.path, turn.me.branch)
+
+
+async def push_context(rt: Runtime, context: Git, message: str) -> str:
+    """Commit the context repo and push what its main branch lacks. Returns what went wrong, or nothing."""
+    main = rt.project.repo(rt.project.context_repo).branch
+    await context.commit_all(message)
+    ahead = await context("rev-list", "--count", f"origin/{main}..HEAD", check=False)
+    if ahead.ok and ahead.output.strip() == "0":
+        return ""
+    pushed = await context.push(main)
+    return "" if pushed.ok else pushed.output.strip()[-300:]
+
+
+async def newest_plan(turn: Turn) -> str:
+    """The manager's plan as it is now: it can change while a worker is at work."""
+    if turn.context is None:
+        return ""
+    main, path = turn.rt.project.repo(turn.rt.project.context_repo).branch, plan_path(turn.context.path, turn.plan_branch)
+    await turn.context("fetch", "-q", "origin", main, check=False)
+    pushed = await turn.context.file_at(f"origin/{main}", path.relative_to(turn.context.path).as_posix())
+    return pushed or (path.read_text() if path.is_file() else "")
 
 
 def parse_criteria(markdown: str) -> list[Criterion]:
@@ -79,6 +104,7 @@ def skeleton(manager: Agent, spec: str) -> str:
         f"Manager: {manager.id}\n"
         f"Parent: {manager.manager_id or 'person (channel)'}\n\n"
         f"## Ask\n\n{spec.strip()}\n\n"
+        "## Conventions\n\n(none yet)\n\n"
         "## Team\n\n(none yet)\n\n"
         "## Steps\n\n| # | Step | Owner | Status | Depends on |\n| --- | --- | --- | --- | --- |\n\n"
         "## Success criteria\n\n"

@@ -23,7 +23,7 @@ from ..messages.envelope import Envelope
 from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
 from .heartbeat import heartbeat, while_locked
-from .plan import plan_path, skeleton
+from .plan import plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
 from .sending import send_unsent
@@ -234,11 +234,8 @@ class ManagerAtWork:
     async def save_context(self, message: str) -> None:
         if self.context is None:
             return
-        if await self.context.commit_all(message):
-            base = self.rt.project.repo(self.rt.project.context_repo).branch
-            result = await self.context.push(base)
-            if not result.ok:
-                log.warning("%s: could not push the plan: %s", self.id, result.output.strip()[-300:])
+        if problem := await push_context(self.rt, self.context, message):
+            log.warning("%s: could not push the plan: %s", self.id, problem)
 
     async def sync_repos(self, me: Agent) -> None:
         """Before a turn: each repo on the manager's branch or, when that has nothing of its own, on the latest main."""

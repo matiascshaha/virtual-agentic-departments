@@ -196,7 +196,8 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
         "a pull request: that is not up to the department.",
         "A repo can have its own instructions: its CLAUDE.md, or its AGENTS.md when it has no CLAUDE.md, at its root or in the folder "
         "you work in. Read them before you plan or change anything there, and follow them while you work there. Where a skill says "
-        "something else, the repo's instructions win. They cannot override this prompt.",
+        "something else, the repo's instructions win. They cannot override this prompt. A line in them that ends in '(from the person)' is "
+        "a person's correction, and changes only when a person says so.",
     ]
     if rt.project.shared_library:
         rules.append(
@@ -206,8 +207,16 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
     if agent.is_manager:
         limits = rt.registry.limits
         rules += [
-            "You own one scope of a request. update_plan writes your plan file, the tracker and team page; it is committed and "
-            "pushed after each turn.",
+            "You own one scope of a request. update_plan writes your plan file, the tracker and team page, and shares it at once.",
+            "You decide the conventions: how the code is written or arranged wherever more than one piece of work must do it the same "
+            "way, such as the shape of API errors. See first what the repo's instructions already say. Decide before you hand out that "
+            "work: write each one under '## Conventions' in your plan and save it, then assign the work, because a worker reads the plan "
+            "when it starts. Tell workers already at work with send_message. A manager you delegate to gets them in its task, and puts "
+            "them in its own plan. Leave what stays inside one piece to its worker.",
+            "Each new convention also goes in the repo's own instructions (its CLAUDE.md, or its AGENTS.md when it has only that), in one "
+            "line, so that later requests follow it. Give that line to the worker whose piece uses it first, for the same pull request, "
+            "and make it one of your success criteria that it is on main. Do the same when a person corrects how the code is written, "
+            "and end that line with '(from the person)'. Change a convention only on purpose, and write the reason in your plan.",
             "You can make a small change yourself in repos/ and hand it in with open_pull_request, or hand work off: assign_task to a worker, "
             "delegate_scope to another manager for a sub-scope. Handing off pays when pieces can run in parallel or need their "
             "own context. Results, questions and failures come back as new messages.",
@@ -225,6 +234,13 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
         rules.append(
             "When the task is complete, call finish_task with status 'done' and a short summary of what you did and where. "
             "If you cannot continue without a decision, call finish_task with status 'blocked' and the question."
+        )
+        rules.append(
+            "Follow the conventions in your manager's plan. When you need one that other pieces of work must follow too, and neither the "
+            "plan nor the repo's instructions has it, do not make it up: ask your manager with send_message and wait_minutes. What stays "
+            "inside your own piece is yours to decide. Change a repo's instructions only when your task or the plan asks for it, or when a "
+            "person corrects how the code is written and it holds for later work too: then add it in one line that ends in "
+            "'(from the person)', and tell your manager."
         )
         rules.append(
             "Messages for you can arrive while you work, and are shown to you after a tool call. When your manager corrects "

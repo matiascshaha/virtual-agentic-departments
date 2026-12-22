@@ -341,6 +341,8 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    Managers and workers follow each repo's own `CLAUDE.md`, or its `AGENTS.md` when it has no `CLAUDE.md`, while they work there (R55).
    A repo's hooks, permissions, MCP servers and skills stay off. If you set `--workdir`, pick a folder with no `CLAUDE.md` in it or
    above it: agents would follow that one too, and miss each repo's `AGENTS.md`.
+   When several pieces of work must do something the same way, such as the shape of API errors, the manager decides it first and
+   writes it in its plan. It is then added to the repo's own instructions, so later requests follow it too (R38).
    Before a change is reported done, the runner merges the latest main into it and runs each changed repo's `scripts/check.sh`
    itself, as it is on main (R53), and the code standard's checks (R38).
    Then a fresh Claude, which cannot edit anything, reviews the change against

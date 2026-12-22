@@ -301,6 +301,15 @@ only listed in the report. The checks read only Python. Checks that cannot run, 
 copy of the skill, let the change through and the report says so. In an image the agent's user
 cannot write to the department, so an agent cannot edit the standard.
 
+**The manager decides what several pieces of work do the same way (R38).** It writes each convention
+under `## Conventions` in its plan before it hands out the work. `update_plan` pushes the plan at
+once, so a worker that starts right after reads it, and the code review reads the newest plan and
+holds the change to it. A worker that misses a convention asks its manager and waits for the answer.
+The worker whose piece uses a convention first adds it to the repo's own instructions in the same
+pull request, so later requests follow it. A person's correction goes there too, on a line that ends
+in `(from the person)`. This is in the agents' prompt: apart from the review, nothing checks that
+they do it.
+
 **Work is not lost at the end of a task.** After a successful run, the runner commits anything left
 uncommitted and pushes it. If hooks still fail after two tries, it commits without them rather than
 lose the work. If a push is rejected because someone pushed first, it rebases once and pushes
@@ -488,14 +497,12 @@ only one of its four tasks, `add-json-flag`, is complete.
 
 **A consistent architecture (R38) is partly built.** Agents, the code review and the standard's
 automatic checks follow the project's written rules (section 4). The rest is not built. The manager
-is to decide the conventions that several pieces of work share before that work starts, and each
-one, like each of the person's corrections, is to be written in the repo's own instructions, so
-later sessions follow it. Every change is to fit the project's architecture, from infrastructure
-down to functions. Managers do the design work themselves, and each change is checked against the
-architecture before it merges. A document that describes a project's design is parked: the
-requirements come first (R60). Still open: how those checks cover code that is not Python, how the
-system refuses changes to the conventions from other agents when all share one GitHub token, and how
-the checks in the code repos are protected.
+decides the conventions that pieces of work share (section 4). Every change is to fit the project's
+architecture, from infrastructure down to functions. Managers do the design work themselves, and
+each change is checked against the architecture before it merges. A document that describes a
+project's design is parked: the requirements come first (R60). Still open: how those checks cover
+code that is not Python, how the system refuses changes to the conventions from other agents when
+all share one GitHub token, and how the checks in the code repos are protected.
 
 **One requirements document per project (R60) is specified, not built.** It is to live in the
 project's context repo and say how the software should behave: what the person asked for, and the

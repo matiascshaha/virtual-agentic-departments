@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from conftest import git
@@ -78,3 +79,17 @@ async def test_what_people_and_bots_say_about_a_pull_request(department, remotes
         ("ana", True, "Rename the flag", False),
         ("reviewer[bot]", False, "The lock leaks", True),
     ], "not strangers, not reports, not approvals, and not what the department wrote itself"
+
+
+async def test_every_page_is_read_without_options_that_an_older_gh_lacks(monkeypatch):
+    """The images hold Debian's gh, which writes the pages one after another and has no --slurp."""
+
+    def found(number: int) -> dict:
+        return {"number": number, "html_url": f"pull/{number}", "head": {"sha": "c1"}, "state": "open", "draft": False}
+
+    async def older_gh(*args: str, body: dict | None = None) -> str:
+        assert "--slurp" not in args
+        return json.dumps([found(1), found(2)]) + "\n" + json.dumps([found(3)]) + "\n"
+
+    monkeypatch.setattr(github, "gh", older_gh)
+    assert [pull.number for pull in await github.find_pulls("acme/backend", "change", "main")] == [1, 2, 3]

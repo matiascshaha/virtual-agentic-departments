@@ -283,6 +283,25 @@ async def test_unfinished_work_on_an_open_pull_request_cannot_be_merged(departme
     assert pull["draft"] and read_remote_file(remotes / "backend.git", pull["head"]["ref"], "half.txt") == "half\n"
 
 
+@pytest.mark.parametrize("status", ["done", "blocked"])
+async def test_work_reaches_its_branch_when_github_does_not_answer(department, remotes, on_github, status):
+    """The workspace is deleted after the task, so what is not pushed is lost."""
+    on_github.is_down = True
+    turns = []
+
+    async def worker(request, call):
+        (request.cwd / "repos" / "backend" / "a.txt").write_text("a\n")
+        return await call("finish_task", status=status, summary="wrote a")
+
+    rt = department_of(department, a_manager(turns, "a"), worker, await make_backend(None, "memory"))
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        await until(lambda: len(turns) == 2)
+        branch = (await member_named(rt, request_id, "a")).agent.branch
+    assert read_remote_file(remotes / "backend.git", branch, "a.txt") == "a\n"
+    assert "blocked" in turns[1] and ("GitHub does not answer" in turns[1]) == (status == "done")
+
+
 async def test_only_what_is_new_since_the_last_pass_is_reviewed(department, remotes, on_github, backend, tmp_path):
     asked = []
 

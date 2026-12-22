@@ -38,9 +38,9 @@ async def _push(git: Git, branch: str) -> None:
 async def hand_in(rt: Runtime, lock: Lock, git: Git, me: Agent, repo: str, title: str, description: str) -> tuple[str, bool]:
     """Open or update the pull request of a change that passed. Returns what to report, and whether it is on main already."""
     on_github, main = github.github_name(rt.project.repo(repo).url), rt.project.repo(repo).branch
-    found, known = await _find(rt, me, repo)
     if await commit_work(git, me.branch, main, f"{me.label}: {title}"):
         await _push(git, me.branch)
+    found, known = await _find(rt, me, repo)
     if not await has_unmerged_work(git, me.branch, main):
         return f"repos/{repo}: nothing to merge, {main} has all of it", False
     if on_github is None:
@@ -59,7 +59,12 @@ async def push_unfinished(rt: Runtime, lock: Lock, git: Git, me: Agent, repo: st
     on_github, main = github.github_name(rt.project.repo(repo).url), rt.project.repo(repo).branch
     if not await commit_work(git, me.branch, main, message):
         return
-    found, known = await _find(rt, me, repo)
+    try:
+        found, known = await _find(rt, me, repo)
+    except github.GitHubError:
+        if any(pull.repo == repo for pull in await open_pulls(rt, me.request_id, me.id)):
+            raise  # somebody could merge what is pushed now
+        found = known = None  # VD opened none, and the work must not be lost
     if found and not found.is_draft:
         pull = known or Pull(found.url, me.id, repo, found.number, me.branch, found.head)
         await rt.records.save_pull(replace(pull, agent_id=me.id, status="open", is_held=True), lock)

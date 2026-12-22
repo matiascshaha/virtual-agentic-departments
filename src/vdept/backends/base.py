@@ -1,4 +1,4 @@
-"""Small pluggable interfaces behind the bus, leases and blob storage.
+"""The small pluggable interface behind the bus.
 
 R11: the bus sits behind a small interface so backends are pluggable. NATS JetStream ships
 first; the in-memory backend is for tests and single-process runs.
@@ -11,8 +11,6 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from ..records.base import Records
-
-LEASE_TTL_SECONDS = 30.0
 
 
 class Delivery(Protocol):
@@ -50,29 +48,9 @@ class Bus(Protocol):
     async def delete_consumer(self, subject: str, durable: str) -> None: ...
 
 
-class LeaseLock(Protocol):
-    """One owner per key: a repo being merged into, or a pull request being reviewed. Leases expire unless renewed."""
-
-    async def acquire(self, key: str, owner: str) -> bool: ...
-
-    async def renew(self, key: str, owner: str) -> bool: ...
-
-    async def release(self, key: str, owner: str) -> None: ...
-
-    async def holder(self, key: str) -> str | None: ...
-
-
-class BlobStore(Protocol):
-    async def put(self, name: str, data: bytes) -> None: ...
-
-    async def get(self, name: str) -> bytes | None: ...
-
-
 @dataclass
 class Backend:
     bus: Bus
-    leases: LeaseLock
-    blobs: BlobStore
     records: Records
 
     async def close(self) -> None:

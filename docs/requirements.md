@@ -221,6 +221,7 @@ Open points for each requirement are in section 8. **Status \[placeholder\]:** D
 | R19 | Who maintains the samples as cloud services change? |
 | R38 | The design is in [Design](design.md), under Not built yet. Still open: what the standard says (to be drafted with the person, then fixed); the exact shape of the record; how the system refuses record changes from other agents, since all agents share one GitHub token today; how the automatic checks, which live in the code repos, are protected the same way. |
 | R39 | How often does the job run, and what starts it? The rest of the design is in [Design](design.md), under Not built yet. |
+| R40 | The PR bot is not built yet. The first version, a reviewer that was part of VD, was removed on Dec 21, and the bot can reuse its code from the last version that has it, [`85d5ce1`](https://github.com/matiascshaha/virtual-agentic-departments/tree/85d5ce1). |
 | R42 | How is network access limited? |
 | R43 | When is this worth adding, and which keys does it cover? Until then, an agent can see the keys it is given. |
 | R44 | When is this worth adding, and how long is history kept by default? ~~Should the history live in a database such as Postgres?~~ Decided Dec 18: yes (R48), as [self-hosted Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/self-hosted) does for its agents, sessions and session history. What each request did, said and cost, and every agent's session, stays in Postgres until someone deletes it, and backing that up is up to whoever runs it. |

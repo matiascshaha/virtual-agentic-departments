@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from ..git import CommandResult, Git, run, sync_team_branch
-from ..github import find_pulls
 from .plan import Criterion, parse_criteria, plan_file
 from .shared import Turn
 
@@ -42,16 +41,6 @@ async def discard_leftovers(git: Git) -> None:
     await git("clean", "-fdq")
 
 
-async def is_already_merged(turn: Turn, repo: str, branch: str) -> bool:
-    github_repo = turn.rt.reviewed_github_name(repo)
-    if github_repo is None or turn.me.base_branch:
-        return False
-    found = await turn.repos[repo]("ls-remote", "--heads", "origin", f"refs/heads/{branch}")
-    tip = found.output.split()[0] if found.output.strip() else None
-    merged = [pull for pull in await find_pulls(github_repo, branch, turn.rt.project.repo(repo).branch) if pull.is_merged]
-    return any(tip in (None, pull.head) for pull in merged)
-
-
 def repo_of(turn: Turn, criterion: Criterion) -> str | None:
     return criterion.repo or next((name for name in turn.repos if name != turn.rt.project.context_repo), None)
 
@@ -70,9 +59,6 @@ async def _check_one(turn: Turn, c: Criterion, branch: str, prepared: dict[str, 
     if repo_name not in prepared:
         base = turn.me.base_branch or turn.rt.project.repo(repo_name).branch
         prepared[repo_name] = await prepare_repo(git, branch, base, turn.agent.name)
-        if prepared[repo_name] and await is_already_merged(turn, repo_name, branch):
-            await git("checkout", "-q", "--detach", f"origin/{base}")
-            prepared[repo_name] = None
     if prepared[repo_name]:
         return False, prepared[repo_name]
     result = await run_criterion(c, git)

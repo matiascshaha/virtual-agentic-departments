@@ -101,7 +101,6 @@ def test_build_makes_the_base_then_one_image_per_agent(department):
 
     assert [(i.agent, i.local, i.remote) for i in built] == [
         ("manager", "demo-manager:abc123", "ghcr.io/me/demo-manager:abc123"),
-        ("reviewer", "demo-reviewer:abc123", "ghcr.io/me/demo-reviewer:abc123"),
         ("worker", "demo-worker:abc123", "ghcr.io/me/demo-worker:abc123"),
     ]
     base_call, *agent_calls = docker.calls
@@ -149,11 +148,10 @@ def test_agents_that_share_an_environment_build_on_one_image(department):
     edit_header(department, "worker", "environment: tools")
     docker = Recorder()
     images.build(load(department), "v1", docker=docker, log=lambda _: None)
-    base_call, environment_call, manager, reviewer, worker = docker.calls
+    base_call, environment_call, manager, worker = docker.calls
     tag = "vdept-environment/demo/tools:v1"
     assert environment_call == ["build", "--build-arg", f"BASE={base_call[2]}", "--tag", tag, "."]
     assert manager[2] == worker[2] == f"BASE={tag}"
-    assert reviewer[2] == f"BASE={base_call[2]}"
 
 
 def test_an_environments_packages_install_as_root_and_the_agent_does_not_run_as_root(department):

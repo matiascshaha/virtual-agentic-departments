@@ -1,5 +1,9 @@
 # How the reviewer works
 
+> This describes the first reviewer, which was part of VD and was removed on Dec 21. The PR bot (R40), a separate
+> project, replaces it and can reuse its code: the last version that has it is
+> [`85d5ce1`](https://github.com/matiascshaha/virtual-agentic-departments/tree/85d5ce1).
+
 A department writes code faster than one person can read it. If every change waits for that person,
 the department is only as fast as they are. If no change waits, bugs reach main. The reviewer sits
 between the two: AI reviews every pull request, and a person is asked only when the change is
@@ -237,7 +241,7 @@ each, how long they waited on people, how many rounds it took, how people answer
 wrong, intentional, didn't matter), and reverts and incidents as a share of merges. If incidents rise,
 the time saved doesn't count.
 
-**The eval.** [evals/reviewer/](../../evals/reviewer) is an Inspect task that runs the reviewer on
+**The eval.** [evals/reviewer/](https://github.com/matiascshaha/virtual-agentic-departments/tree/85d5ce1/evals/reviewer) is an Inspect task that runs the reviewer on
 past changes: some that shipped a bug, and some clean. Each runs three times, because one run of a
 model is noisy. It reports bugs caught, false alarms on clean changes, how often it asked too few
 people, and the cost per review, each against a saved baseline. Run it by hand, from the "Reviewer

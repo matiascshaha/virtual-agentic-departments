@@ -6,8 +6,6 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel
-
 GITHUB_URL = re.compile(r"^(?:(?:https?|ssh)://)?(?:[^@/]+@)?(?:www\.)?github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.IGNORECASE)
 TIMEOUT_SECONDS = 120
 WRITERS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -20,12 +18,11 @@ query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
       latestOpinionatedReviews(first: 100, writersOnly: true) {
         nodes { author { login __typename } state body commit { oid } }
       }
-      everyCommit: commits(first: 100) { totalCount nodes { commit { author { user { login } } } } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
         pageInfo { hasNextPage }
         nodes {
           ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event workflow { name } } } }
-          ... on StatusContext { context state description }
+          ... on StatusContext { context state }
         }
       } } } } }
       reviewThreads(first: 50, after: $endCursor) {
@@ -43,10 +40,6 @@ RESOLVE = "mutation($thread: ID!) { resolveReviewThread(input: {threadId: $threa
 
 
 class GitHubError(Exception):
-    pass
-
-
-class InvalidForGitHub(GitHubError):
     pass
 
 
@@ -102,35 +95,11 @@ class Opinion:
 
 
 @dataclass(frozen=True)
-class Status:
-    state: str
-    description: str
-
-
-@dataclass(frozen=True)
 class PullActivity:
     threads: list[Thread]
     opinions: list[Opinion]
     failing: list[str]
     running: list[str]
-    statuses: dict[str, Status]
-    commit_authors: set[str]
-
-
-@dataclass(frozen=True)
-class SubmittedReview:
-    author: str
-    is_person: bool
-    state: str
-    text: str
-    at: str
-
-
-class NewComment(BaseModel):
-    path: str
-    line: int | None
-    side: str
-    text: str
 
 
 def github_name(url: str) -> str | None:
@@ -152,26 +121,8 @@ async def gh(*args: str, body: dict[str, Any] | None = None) -> str:
         raise GitHubError(f"gh {' '.join(args[:3])} did not answer within {TIMEOUT_SECONDS} seconds") from e
     if process.returncode:
         problem = (err or out).decode(errors="replace").strip()[-800:]
-        kind = InvalidForGitHub if "HTTP 422" in problem else GitHubError
-        raise kind(f"gh {' '.join(args[:3])} failed: {problem}")
+        raise GitHubError(f"gh {' '.join(args[:3])} failed: {problem}")
     return out.decode(errors="replace")
-
-
-async def my_login() -> str:
-    return json.loads(await gh("api", "user"))["login"]
-
-
-async def is_public(repo: str) -> bool:
-    return not json.loads(await gh("api", f"repos/{repo}"))["private"]
-
-
-async def read_open_pulls(repo: str) -> list[PullRequest]:
-    return [_pull(repo, found) for found in await _every_page(f"repos/{repo}/pulls?state=open&per_page=100")]
-
-
-async def read_merged_pulls(repo: str, last: int) -> list[PullRequest]:
-    path = f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page={last}"
-    return [pull for found in json.loads(await gh("api", path)) if (pull := _pull(repo, found)).is_merged]
 
 
 async def read_pull(repo: str, number: int) -> PullRequest:
@@ -186,23 +137,6 @@ async def find_pulls(repo: str, branch: str, base: str) -> list[PullRequest]:
 async def open_pull(repo: str, branch: str, base: str, title: str, description: str) -> PullRequest:
     asked = {"title": title, "head": branch, "base": base, "body": description}
     return _pull(repo, json.loads(await gh("api", "-X", "POST", f"repos/{repo}/pulls", body=asked)))
-
-
-async def read_issues(repo: str, label: str) -> list[dict[str, Any]]:
-    found = await _every_page(f"repos/{repo}/issues?labels={label}&state=all&per_page=100")
-    return [issue for issue in found if "pull_request" not in issue]
-
-
-async def read_issue(repo: str, number: int) -> dict[str, Any]:
-    return json.loads(await gh("api", f"repos/{repo}/issues/{number}"))
-
-
-async def read_pull_fields(repo: str, number: int) -> dict[str, Any]:
-    return json.loads(await gh("api", f"repos/{repo}/pulls/{number}"))
-
-
-async def read_history(repo: str, sha: str, count: int) -> list[dict[str, Any]]:
-    return json.loads(await gh("api", f"repos/{repo}/commits?sha={sha}&per_page={count}"))
 
 
 async def read_activity(pull: PullRequest) -> PullActivity:
@@ -220,76 +154,12 @@ async def read_activity(pull: PullRequest) -> PullActivity:
         opinions=[_opinion(node) for node in pages[0]["latestOpinionatedReviews"]["nodes"]],
         failing=sorted(name for name, state in checks.items() if state not in PASSING | WAITING),
         running=sorted(name for name, state in checks.items() if state in WAITING) + unread,
-        statuses={node["context"]: Status(node["state"], node["description"] or "") for node in contexts["nodes"] if "context" in node},
-        commit_authors=_commit_authors(pages[0]["everyCommit"]),
     )
-
-
-async def read_submitted_reviews(pull: PullRequest) -> list[SubmittedReview]:
-    return [
-        SubmittedReview(
-            author=(found["user"] or {}).get("login", ""),
-            is_person=(found["user"] or {}).get("type") == "User",
-            state=found["state"],
-            text=found["body"] or "",
-            at=found.get("submitted_at") or "",
-        )
-        for found in await _every_page(f"repos/{pull.repo}/pulls/{pull.number}/reviews?per_page=100")
-    ]
-
-
-async def set_status(pull: PullRequest, name: str, status: Status) -> None:
-    body = {"state": status.state.lower(), "context": name, "description": status.description}
-    await gh("api", "-X", "POST", f"repos/{pull.repo}/statuses/{pull.head}", body=body)
-
-
-async def post_review(pull: PullRequest, text: str, comments: list[NewComment]) -> None:
-    on_lines = [{"path": c.path, "line": c.line, "side": c.side, "body": c.text} for c in comments if c.line is not None]
-    rest = [comment for comment in comments if comment.line is None]
-    review = {"commit_id": pull.head, "event": "COMMENT", "body": text}
-    path = f"repos/{pull.repo}/pulls/{pull.number}/reviews"
-    try:
-        await gh("api", "-X", "POST", path, body={**review, "comments": on_lines})
-    except InvalidForGitHub:
-        if not on_lines:
-            raise
-        rest = comments
-        await gh("api", "-X", "POST", path, body={**review, "comments": []})
-    for comment in rest:
-        await _post_comment(pull, comment)
 
 
 async def close_thread(thread_id: str, reason: str) -> None:
     await gh("api", "graphql", "-f", f"query={REPLY}", "-f", f"thread={thread_id}", "-f", f"body={reason}")
     await gh("api", "graphql", "-f", f"query={RESOLVE}", "-f", f"thread={thread_id}")
-
-
-async def merge_pull(pull: PullRequest) -> None:
-    repo = json.loads(await gh("api", f"repos/{pull.repo}"))
-    allowed = {"merge": "allow_merge_commit", "squash": "allow_squash_merge", "rebase": "allow_rebase_merge"}
-    method = next((method for method, setting in allowed.items() if repo.get(setting, True)), "merge")
-    await gh("api", "-X", "PUT", f"repos/{pull.repo}/pulls/{pull.number}/merge", body={"sha": pull.head, "merge_method": method})
-
-
-async def read_issue_texts(repo: str, author: str) -> list[str]:
-    found = await _every_page(f"repos/{repo}/issues?state=all&creator={author}&per_page=100")
-    return [issue["body"] or "" for issue in found if "pull_request" not in issue]
-
-
-async def open_issue(repo: str, title: str, text: str) -> None:
-    await gh("api", "-X", "POST", f"repos/{repo}/issues", body={"title": title, "body": text})
-
-
-async def _post_comment(pull: PullRequest, comment: NewComment) -> None:
-    path = f"repos/{pull.repo}/pulls/{pull.number}/comments"
-    about = {"commit_id": pull.head, "path": comment.path, "body": comment.text}
-    if comment.line is not None:
-        try:
-            await gh("api", "-X", "POST", path, body={**about, "line": comment.line, "side": comment.side})
-            return
-        except InvalidForGitHub:
-            pass
-    await gh("api", "-X", "POST", path, body={**about, "subject_type": "file"})
 
 
 async def _every_page(path: str) -> list[dict[str, Any]]:
@@ -315,11 +185,6 @@ def _pull(repo: str, found: dict[str, Any]) -> PullRequest:
         is_merged=bool(found["merged_at"]),
         url=found["html_url"],
     )
-
-
-def _commit_authors(commits: dict[str, Any]) -> set[str]:
-    authors = {((node["commit"]["author"] or {}).get("user") or {}).get("login", "") for node in commits["nodes"]}
-    return authors | {""} if commits["totalCount"] > len(commits["nodes"]) else authors
 
 
 def _thread(node: dict[str, Any], is_public: bool) -> Thread | None:

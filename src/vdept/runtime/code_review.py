@@ -155,7 +155,7 @@ async def review_change(
             review = Review(None, f"the reviewer answered in the wrong shape: {e}")
     if review.verdict is None:
         review.error = review.error or "the reviewer ended without an answer"
-        await rt.end_run(run, "failed", answer.cost_usd, review.error, turn.lock)
+        await rt.end_run(run, "failed", answer.cost_usd, review.error, lock=turn.lock)
     else:
         await rt.end_run(run, "done" if review.passed else "blocked", answer.cost_usd, lock=turn.lock)
     return review

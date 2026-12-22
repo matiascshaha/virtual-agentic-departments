@@ -103,17 +103,6 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
     if not managers:
         issues.append(Issue("project.yaml", "the department has no manager role (an agent with kind: manager is required)"))
 
-    if len([a for a in active.values() if a.is_reviewer]) > 1:
-        issues.append(Issue("project.yaml", "only one agent can have kind: reviewer, because it covers every repo"))
-
-    for name, agent in active.items():
-        ignored = [setting for setting in ("skills", "mcp_servers", "web", "effort", "repos") if getattr(agent.header, setting)]
-        if agent.is_reviewer and ignored:
-            issues.append(Issue(f"agents/{name}.md", f"the reviewer does not use {', '.join(ignored)}; remove it"))
-        if agent.is_reviewer and not agent.is_always_on:
-            issues.append(
-                Issue(f"agents/{name}.md", "the reviewer must stay always on: it looks at GitHub itself, so nothing would wake it")
-            )
     for repo in project.repos:
         if "github.com" in repo.url.lower() and github_name(repo.url) is None:
             issues.append(Issue("project.yaml", f"{repo.url!r} is not a GitHub repo address such as github.com/owner/name"))

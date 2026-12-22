@@ -90,7 +90,7 @@ def remotes(department: Path) -> Path:
 
 
 def make_runtime(root: Path, scripts: dict, backend=None, **kwargs):
-    backend = backend or memory_backend(lease_ttl=kwargs.pop("lease_ttl", 30.0))
+    backend = backend or memory_backend(lock_seconds=kwargs.pop("lock_seconds", 30.0))
     harness = ScriptedHarness(scripts)
     defaults = dict(renew_every=0.2, poll_timeout=0.1, retry_base=0.05)
     defaults.update(kwargs)
@@ -163,18 +163,18 @@ def database(postgres):
     _run(drop())
 
 
-async def make_backend(request, kind: str, lease_ttl: float = 30.0, ack_wait: float = 60.0):
+async def make_backend(request, kind: str, lock_seconds: float = 30.0, ack_wait: float = 60.0):
     """In memory, or "real": NATS and Postgres."""
     if kind == "memory":
-        return memory_backend(lease_ttl=lease_ttl, ack_wait=ack_wait)
+        return memory_backend(lock_seconds=lock_seconds, ack_wait=ack_wait)
     names = Names("demo")
-    records = await open_records(request.getfixturevalue("database"), names.schema, lease_ttl)
-    return await nats_backend(request.getfixturevalue("nats_url"), names, records, lease_ttl=lease_ttl, ack_wait=ack_wait)
+    records = await open_records(request.getfixturevalue("database"), names.schema, lock_seconds)
+    return await nats_backend(request.getfixturevalue("nats_url"), names, records, ack_wait=ack_wait)
 
 
 @pytest.fixture
 def on_github(department: Path, remotes: Path, monkeypatch):
-    from fake_github import BOT, FakeGitHub
+    from fake_github import FakeGitHub
 
     from vdept import github
 
@@ -183,7 +183,6 @@ def on_github(department: Path, remotes: Path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/")
     project = yaml.safe_load((department / "project.yaml").read_text())
     project["repos"][0]["url"] = "github.com/acme/backend"
-    project["review"] = {"trusted_authors": [BOT, "ana"]}
     (department / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
     fake = FakeGitHub(remotes)
     monkeypatch.setattr(github, "gh", fake)

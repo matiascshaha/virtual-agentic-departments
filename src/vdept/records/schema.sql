@@ -60,7 +60,6 @@ create table if not exists runs (
 );
 create index if not exists runs_agent_id on runs (agent_id, started_at);
 create index if not exists runs_task_id on runs (task_id);
-create index if not exists runs_reviews on runs (started_at) where agent_id is null;
 
 create table if not exists messages (
     id text primary key,

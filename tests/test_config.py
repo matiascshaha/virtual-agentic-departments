@@ -23,15 +23,15 @@ def errors(root: Path) -> str:
     return "\n".join(str(i) for i in issues)
 
 
-def test_the_reviewer_cannot_scale_to_zero(department):
-    edit_header(department, "reviewer", "always_on: false")
-    assert "agents/reviewer.md: the reviewer must stay always on" in errors(department)
+def test_a_github_address_without_a_repo_is_caught(department):
+    edit_project(department, repos=[{"name": "backend", "url": "https://github.com/acme"}])
+    assert "is not a GitHub repo address" in errors(department)
 
 
 def test_template_department_is_valid(department):
     dept, issues = validate(department)
     assert issues == []
-    assert set(dept.agents) == {"manager", "reviewer", "worker"}
+    assert set(dept.agents) == {"manager", "worker"}
     assert dept.agents["manager"].is_manager
     assert dept.agents["manager"].header.skills == []
 

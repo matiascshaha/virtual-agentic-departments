@@ -66,7 +66,7 @@ class Event(BaseModel):
 
     type: EventType
     agent: str  # the role
-    job: str  # the agent's id, or what a reviewer looks at
+    job: str  # the agent's id
     name: str = ""
     request_id: str
     task_id: str | None = None

@@ -177,8 +177,8 @@ async def test_unfinished_lists_what_a_machine_could_take_over(records):
     assert await records.unfinished("manager") == []
 
 
-def a_run(agent_id: str | None = BOSS.id, **more) -> Run:
-    return Run("manager", "abc123", "a", agent_id, **more)
+def a_run(**more) -> Run:
+    return Run("manager", "abc123", "a", BOSS.id, **more)
 
 
 async def test_a_run_keeps_how_it_went_and_what_it_cost(records):
@@ -187,7 +187,7 @@ async def test_a_run_keeps_how_it_went_and_what_it_cost(records):
     [member] = (await records.overview()).members
     [going] = member.runs
     assert (going.result, going.cost_usd) == (None, None) and 0 <= going.seconds < 5 and going.started_at
-    await records.end_run(run.id, "failed", 0.25, "overloaded", lock)
+    await records.end_run(run.id, "failed", 0.25, "overloaded", lock=lock)
     second = a_run()
     await records.start_run(second, lock)
     await records.end_run(second.id, "done", None, lock=lock)
@@ -224,21 +224,16 @@ async def test_a_run_that_did_not_end_has_crashed_once_the_lock_changes_hands(re
     assert [r.result for r in member.runs[2:]] == ([] if stops_cleanly else [None])
 
 
-async def test_the_overview_has_every_agent_of_a_request_and_the_reviews(records):
+async def test_the_overview_has_every_agent_of_a_request(records):
     other = Agent(id="manager-2", request_id="req-2", role="manager", branch="req-2/main")
     await records.create_request("Build more", other, Task(other.id, "Build more"))
     lock = await records.take(BOSS.id, "a")
     await records.start(lock, worker(), Task("worker-1", "one"))
-    first, second, elsewhere = (a_run(None, about=about) for about in ("acme/api#1", "acme/api#1", "acme/api#2"))
-    for run in (first, elsewhere, second):  # the first review of #1 was cut off
-        await records.start_run(run)
-    await records.end_run(second.id, "done", 0.1)
     everything, one = await records.overview(), await records.overview("req-1")
     assert [(r.id, r.text, r.status) for r in everything.requests] == [("req-2", "Build more", "working"), ("req-1", "Build it", "working")]
     assert {m.agent.id for m in everything.members} == {"manager-1", "manager-2", "worker-1"}
-    assert {r.id: r.result for r in everything.reviews} == {first.id: "crashed", elsewhere.id: None, second.id: "done"}
     assert [r.id for r in one.requests] == ["req-1"] and [m.agent.id for m in one.members] == ["manager-1", "worker-1"]
-    assert one.reviews == [] and (await records.overview("nothing")).requests == []
+    assert (await records.overview("nothing")).requests == []
 
 
 async def test_the_state_says_who_is_stuck(records):
@@ -266,11 +261,9 @@ async def test_the_state_says_who_is_stuck(records):
 async def test_the_overview_leaves_out_what_finished_long_ago(database):
     records = await open_records(database, "vd_demo")
     await records.create_request("old", BOSS, Task(BOSS.id, "x"))
-    await records.start_run(a_run(None, about="acme/api#1"))
     await records.pool.execute("update requests set status = 'done', finished_at = now() - interval '8 days'")
-    await records.pool.execute("update runs set started_at = now() - interval '8 days'")
     lately = await records.overview()
-    assert (lately.requests, lately.members, lately.reviews) == ([], [], [])
+    assert (lately.requests, lately.members) == ([], [])
     assert [r.text for r in (await records.overview("req-1")).requests] == ["old"]
     await records.aclose()
 

@@ -474,7 +474,7 @@ parked: the requirements come first (R60). Still open: what the standard says, t
 record, how the system refuses record changes from other agents when all share one GitHub token, and
 how the checks in the code repos are protected.
 
-**One requirements document per project (R60) is proposed, not built.** It is to live in the
+**One requirements document per project (R60) is specified, not built.** It is to live in the
 project's context repo and say how the software should behave: what the person asked for, and the
 rules agents settled while they built it. A manager reads it before it plans any request, to see
 whether the request builds on it, agrees with it or contradicts it.

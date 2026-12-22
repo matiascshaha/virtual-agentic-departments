@@ -94,13 +94,13 @@ class ClaudeHarness:
             cwd=str(request.cwd),
             mcp_servers={SERVER: server, **{name: _sdk_server(s) for name, s in header.mcp_servers.items()}},
             allowed_tools=allowed_tools(request),
-            skills=_skill_names(request.skills) if request.skills else None,
+            skills=_skill_names(request.skills) if request.skills else [],  # never a repo's own
             permission_mode="dontAsk",
             max_budget_usd=request.max_budget_usd,
             session_store=request.session,
             resume=request.session_id if request.resume else None,
             session_id=None if request.resume else request.session_id,
-            setting_sources=[],
+            setting_sources=["project"],  # each repo's CLAUDE.md or AGENTS.md, once the agent opens a file there (R55)
             env=request.env,
             hooks=_mail_hooks(request),
             plugins=[{"type": "local", "path": str(request.skills)}] if request.skills else [],

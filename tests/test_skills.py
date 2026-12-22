@@ -275,7 +275,7 @@ async def test_claude_code_gets_the_agents_skills_and_servers(department, monkey
     request = HarnessRequest(load_agent(department / "agents/worker.md"), "", "", department, "s", False, [], 1.0, 1.0)
 
     without = await options_for(request, monkeypatch)
-    assert without.plugins == [] and without.skills is None
+    assert without.plugins == [] and without.skills == []
     request.skills = department / "out/worker"
     options = await options_for(request, monkeypatch)
     assert options.plugins == [{"type": "local", "path": str(department / "out/worker")}]

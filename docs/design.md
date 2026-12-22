@@ -263,6 +263,13 @@ also get `list_agents`, `describe_agent`, `send_message`, `message_human`, `answ
 agent never stops to ask permission, and no user settings are loaded. Each run is capped at $5 and
 30 minutes, both set per agent.
 
+**An agent follows each repo's own instructions (R55).** The first time it opens a file in a repo,
+Claude Code gives it that repo's CLAUDE.md, or its AGENTS.md when it has no CLAUDE.md, and does the
+same for a subfolder that has its own. A repo it never opens adds nothing to its context. A shell
+command does not always count as opening a file, so the prompt also tells the agent to read these
+files first. Only instructions are read: a repo's hooks, permissions, MCP servers and skills stay
+off. The code review does not read these files yet.
+
 **A change is checked before it is reported done (R53).** When the run ends with the task done and
 files changed since it started, the runner itself commits the work, merges the latest main into it, and runs `scripts/check.sh` in each changed repo
 (`runtime/gate.py`), whatever the model provider and whether or not the agent ran anything. The script
@@ -494,8 +501,7 @@ agents' containers; which part of VD holds it is still open. Before each task, V
 does not know yet, so a repo the manager forgot to report is not missed. Projects' code repos are to be public, so VD is
 to scan each change for secrets before it pushes it (R58).
 
-**Repo instructions (R55) and many projects per department (R56, R57) are specified, not built.** Agents are to
-follow each repo's CLAUDE.md or AGENTS.md while they work in it, Claude first. One department is to work on several
+**Many projects per department (R56, R57) are specified, not built.** One department is to work on several
 projects, each with its own repos, requests and records, and each channel maps its places, such as a Slack workspace,
 to a project, kept in the records. `project.yaml` is then to become `department.yaml`, which holds only the team (R13).
 

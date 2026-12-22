@@ -325,6 +325,9 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
 3. It assigns tasks to workers (`assign_task`) or hands a sub-scope to another manager
    copy (`delegate_scope`). VD makes each agent's id. Workers clone
    the repos fresh, each on a branch of its own from the latest main, do the work and report back. Each agent has its own mailbox.
+   Managers and workers follow each repo's own `CLAUDE.md`, or its `AGENTS.md` when it has no `CLAUDE.md`, while they work there (R55).
+   A repo's hooks, permissions, MCP servers and skills stay off. If you set `--workdir`, pick a folder with no `CLAUDE.md` in it or
+   above it: agents would follow that one too, and miss each repo's `AGENTS.md`.
    Before a change is reported done, the runner merges the latest main into it and runs each changed repo's `scripts/check.sh`
    itself, as it is on main (R53). Then a fresh Claude, which cannot edit anything, reviews the change against
    the task and the plan (R50). What fails goes back to the same agent to fix; after 3 tries without a pass,

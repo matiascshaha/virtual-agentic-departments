@@ -111,10 +111,15 @@ async def instructions_for(repos: dict[str, Git], since: dict[str, str], mains: 
     return "\n\n".join(found)
 
 
+def standard_file(skills: Path | None, name: str) -> Path | None:
+    path = skills / "skills" / STANDARD / name if skills else None
+    return path if path and path.is_file() else None
+
+
 def system_prompt(skills: Path | None) -> str:
     """With the code standard, when the agent that wrote the change has it."""
-    path = skills / "skills" / STANDARD / "SKILL.md" if skills else None
-    if path is None or not path.is_file():
+    path = standard_file(skills, "SKILL.md")
+    if path is None:
         return SYSTEM_PROMPT
     _, standard = split_header(path.read_text(), path)
     return f"{SYSTEM_PROMPT}\n\nThe code standard follows. The files it links to are not here.\n\n{standard.strip()}"

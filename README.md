@@ -114,10 +114,13 @@ mcp_servers:
 sees the name and description, and reads the rest when it needs it. Your own skills go in `skills/`.
 To link one, open its folder on GitHub and copy the address.
 
-A new department's manager and worker start with the `code-standard` skill: where code goes, what it is called,
-and when to add a file or a class (R38). The code review holds each change to it, and to the repo's own `CLAUDE.md` or
-`AGENTS.md`, which wins where they differ. For another standard, link your own skill named `code-standard`. A department made
-before this has to add the link itself:
+A new department's manager and worker start with the `code-standard` skill: where code goes, what it is called, and
+when to add a file or a class (R38). The code review holds each change to it, and to the repo's own `CLAUDE.md` or
+`AGENTS.md`, which wins where they differ. The runner also runs the skill's own checks (`checks/check.py`) on each
+changed repo. They read only Python, and block only problems the change adds; old ones are listed in the report. They
+do not read the repo's `CLAUDE.md`, so a name it allows can still be blocked, and after 3 tries the manager decides.
+For another standard, link your own skill named `code-standard`. A department made before this has to add the link
+itself, and one that has the link runs `vd upgrade` to get the newest checks:
 
 ```yaml
 skills:
@@ -339,7 +342,8 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    A repo's hooks, permissions, MCP servers and skills stay off. If you set `--workdir`, pick a folder with no `CLAUDE.md` in it or
    above it: agents would follow that one too, and miss each repo's `AGENTS.md`.
    Before a change is reported done, the runner merges the latest main into it and runs each changed repo's `scripts/check.sh`
-   itself, as it is on main (R53). Then a fresh Claude, which cannot edit anything, reviews the change against
+   itself, as it is on main (R53), and the code standard's checks (R38).
+   Then a fresh Claude, which cannot edit anything, reviews the change against
    the task and the plan (R50). What fails goes back to the same agent to fix; after 3 tries without a pass,
    the manager decides. A repo without that script is reported as not checked.
 4. A change that passes gets its own pull request, which the runner opens (R51). **VD never merges on GitHub:** you do, until

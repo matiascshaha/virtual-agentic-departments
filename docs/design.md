@@ -469,11 +469,12 @@ only one of its four tasks, `add-json-flag`, is complete.
 corrections are to carry over to every later session, and every change is to fit the project's
 architecture, from infrastructure down to functions. One written standard of good code covers every
 project, and agents cannot change it. Only managers can write a project's record, which holds its
-requirements and its system design, one manager at a time. They read it before they plan and add to
-it, with the system-design skill, only when it has a gap, and each change is checked against the
-architecture before it merges. Still open: what the standard says, the shape of the record, how the
-system refuses record changes from other agents when all share one GitHub token, and how the checks
-in the code repos are protected.
+requirements and its system design. Git refuses a change made on an old version, so whoever saves
+second first reads what changed. They read it before they plan and add to it, with the system-design
+skill, only when it has a gap, and each change is checked against the architecture before it merges.
+Still open: what the standard says, the shape of the record, how the system refuses record changes
+from other agents when all share one GitHub token, and how the checks in the code repos are
+protected.
 
 **A test plan before the code (R59) is specified, not built.** The manager is to list in its plan,
 with a skill, the cases that must be tested, for each piece and for the whole, before it assigns the

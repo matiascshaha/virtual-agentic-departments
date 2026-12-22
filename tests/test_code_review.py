@@ -260,3 +260,55 @@ async def test_a_review_without_a_standard_or_instructions_names_neither(departm
     harness.answers, asked = reviewer(PASS)
     await run_request(rt)
     assert "<repo_instructions>" not in asked[0].prompt and "The code standard follows" not in asked[0].system_prompt
+
+
+def standard_checks(tmp_path: Path, rt, script: str) -> None:
+    """Gives the worker a code standard with these checks."""
+    folder = tmp_path / "skills/worker/skills/code-standard"
+    (folder / "checks").mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: code-standard\ndescription: Good code.\n---\n\nGroup by feature.\n")
+    (folder / "checks/check.py").write_text(script)
+    rt.skills_dir = tmp_path / "skills"
+
+
+# Like the real ones: told which commit to compare with, they exit 1 when the change adds a file with a vague name.
+NO_NEW_UTILS = """import subprocess, sys
+_, since, commit, repo = sys.argv
+assert since == "--since"
+added = subprocess.run(["git", "diff", "--name-only", commit, "HEAD"], cwd=repo, capture_output=True, text=True, check=True).stdout.split()
+print("old: old/utils.py")
+bad = [name for name in added if name.endswith("utils.py")]
+print(*bad, f"{len(bad)} new problem(s), 1 old", sep="\\n")
+sys.exit(1 if bad else 0)
+"""
+
+
+async def test_a_change_that_adds_a_problem_by_the_code_standard_goes_back_before_it_is_reviewed(department, remotes, backend, tmp_path):
+    push_to_main(remotes / "backend.git", {"old/utils.py": "", "scripts/check.sh": "exit 0\n"})
+    runs: list = []
+
+    async def worker(request, call):
+        runs.append(request)
+        repo = request.cwd / "repos" / "backend"
+        (repo / "utils.py").write_text("refunds = []\n") if len(runs) == 1 else (repo / "utils.py").rename(repo / "refunds.py")
+        await call("finish_task", status="done", summary=f"run {len(runs)}")
+        return "done"
+
+    rt, harness = make_runtime(department, {"manager": manager_of("Add refunds", repos=["backend"]), "worker": worker}, backend)
+    standard_checks(tmp_path, rt, NO_NEW_UTILS)
+    harness.answers, asked = reviewer(PASS)
+    summary = await run_request(rt)
+
+    assert len(runs) == 2 and len(asked) == 1, "no review is paid for while the standard's checks fail"
+    assert "the code standard's checks failed (1 new problem(s), 1 old)" in runs[1].prompt and "\nutils.py\n" in runs[1].prompt
+    assert "worker reports done" in summary and "the code standard's checks passed (0 new problem(s), 1 old)" in summary
+
+
+async def test_standard_checks_that_cannot_run_do_not_hold_up_a_change(department, backend, tmp_path):
+    runs: list = []
+    rt, harness = make_runtime(department, {"manager": manager_of("Add refunds", repos=["backend"]), "worker": a_worker(runs)}, backend)
+    standard_checks(tmp_path, rt, "import sys\nprint('unknown option')\nsys.exit(2)\n")
+    harness.answers, _ = reviewer(PASS)
+    summary = await run_request(rt)
+    assert len(runs) == 1 and "worker reports done" in summary
+    assert "the code standard's checks could not run (unknown option)" in summary

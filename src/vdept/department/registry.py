@@ -69,8 +69,11 @@ def compile_registry(project: Project, agents: dict[str, AgentSpec]) -> Registry
 
 def write_registry(root: Path, registry: Registry) -> Path:
     path = root / REGISTRY_PATH
+    text = json.dumps(registry.model_dump(by_alias=True), indent=2) + "\n"
+    if path.is_file() and path.read_text() == text:
+        return path  # as in an agent's image, where the department cannot be written to
     path.parent.mkdir(parents=True, exist_ok=True)
-    replace_file(path, json.dumps(registry.model_dump(by_alias=True), indent=2) + "\n", mode=0o444)
+    replace_file(path, text, mode=0o444)
     return path
 
 

@@ -104,7 +104,11 @@ AGENT_DOCKERFILE = """\
 ARG BASE
 FROM ${{BASE}}
 USER agent
-{installs}COPY --chown=agent dept/ {dept}/
+{installs}# The agent's user can read the department but not change it: its code standard decides what passes (R38).
+USER root
+COPY dept/ {dept}/
+RUN chmod -R a+rX,go-w {dept}
+USER agent
 ENV VD_AGENT={agent}
 WORKDIR {dept}
 CMD ["vd", "run", "--path", "{dept}", "--role", "{agent}", "--workdir", "{work}"]

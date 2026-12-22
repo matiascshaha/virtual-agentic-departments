@@ -173,7 +173,8 @@ def test_an_environments_packages_install_as_root_and_the_agent_does_not_run_as_
     ]
     places = [environment.index(step) for step in steps]
     assert places == sorted(places)
-    assert agent.index("FROM ${BASE}") < agent.index("USER agent") < agent.index("RUN uvx") < agent.index("CMD")
+    order = ["FROM ${BASE}", "USER agent", "RUN uvx", "USER root\nCOPY dept/", "RUN chmod -R a+rX,go-w", "USER agent\nENV", "CMD"]
+    assert [agent.index(step) for step in order] == sorted(agent.index(step) for step in order), "the agent cannot change its department"
 
 
 def test_an_environment_installs_only_the_package_managers_it_lists(department):
@@ -277,8 +278,19 @@ def test_real_build(department):
         ["docker", "run", "--rm", "--network", "none", "demo-worker:test", "sh", "-c", script], capture_output=True, text=True, check=False
     )
     assert out.returncode == 0, out.stdout + out.stderr
-    assert "OK: 3 agents" in out.stdout
+    assert "OK: 2 agents" in out.stdout
     assert out.stdout.endswith("\nagent\n")
+
+
+def test_an_image_starts_without_writing_to_its_department(department):
+    load(department)
+    folder = (department / REGISTRY_PATH).parent
+    folder.chmod(0o555)
+    try:
+        result = CliRunner().invoke(app, ["validate", "-p", str(department)])
+    finally:
+        folder.chmod(0o755)
+    assert result.exit_code == 0, result.output
 
 
 # Each agent's own skills and MCP servers (R10)

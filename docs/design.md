@@ -294,6 +294,13 @@ from main, so a change cannot edit the rules it is held to. A change that breaks
 also when the code around it breaks the rule too. A new department's manager and worker have the
 skill from the start, linked from agent-commons and pinned in `vd.lock` (R10).
 
+**The standard's automatic checks run before the review (R38).** After a repo's `scripts/check.sh`,
+the runner runs the `checks/check.py` of the agent's `code-standard` skill on that repo, compared
+with its main. A problem the change adds goes back to the worker like a failing check; an old one is
+only listed in the report. The checks read only Python. Checks that cannot run, such as an older
+copy of the skill, let the change through and the report says so. In an image the agent's user
+cannot write to the department, so an agent cannot edit the standard.
+
 **Work is not lost at the end of a task.** After a successful run, the runner commits anything left
 uncommitted and pushes it. If hooks still fail after two tries, it commits without them rather than
 lose the work. If a push is rejected because someone pushed first, it rebases once and pushes
@@ -479,15 +486,15 @@ only one of its four tasks, `add-json-flag`, is complete.
 
 ## 9. Not built yet
 
-**A consistent architecture (R38) is partly built.** Agents and the code review follow the project's
-written rules (section 4). The rest is not built. Design decisions and the person's corrections are
-to carry over to every later session, and every change is to fit the project's architecture, from
-infrastructure down to functions. The automatic checks of the `code-standard` skill are to run in
-every repo. Managers do the design work themselves, and each change is checked against the
-architecture before it merges. A document that describes a project's design is parked: the
-requirements come first (R60). Still open: how those checks cover code that is not Python, the shape
-of the record, how the system refuses record changes from other agents when all share one GitHub
-token, and how the checks in the code repos are protected.
+**A consistent architecture (R38) is partly built.** Agents, the code review and the standard's
+automatic checks follow the project's written rules (section 4). The rest is not built. Design
+decisions and the person's corrections are to carry over to every later session, and every change is
+to fit the project's architecture, from infrastructure down to functions. Managers do the design
+work themselves, and each change is checked against the architecture before it merges. A document
+that describes a project's design is parked: the requirements come first (R60). Still open: how
+those checks cover code that is not Python, the shape of the record, how the system refuses record
+changes from other agents when all share one GitHub token, and how the checks in the code repos are
+protected.
 
 **One requirements document per project (R60) is specified, not built.** It is to live in the
 project's context repo and say how the software should behave: what the person asked for, and the

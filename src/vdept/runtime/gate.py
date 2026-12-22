@@ -2,25 +2,28 @@
 
 After the agent's run ends, for any reason, the runner itself commits the work, merges the latest main into it, runs
 each changed repo's own checks (scripts/check.sh, as it is on main, so editing it in a change does not change the
-result), and once they pass, asks a fresh reviewer about the change. What fails goes back to the same session, which is resumed, until the
+result) and the code standard's checks, and once they pass, asks a fresh reviewer about the change. What fails goes back to the same session, which is resumed, until the
 change passes or ROUNDS tries have not, and then the manager decides. Nothing here depends on the agent calling a
 tool, or on a provider's hooks: the agent only decides how to fix what failed.
 """
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field, replace
 
 from ..git import CommandResult, Git, conflicts_with_main, discard_leftovers, merge_main, run
 from ..harness.base import HarnessRequest, HarnessResult
 from ..records.base import Task
-from .code_review import Problem, Review, describe_change, instructions_for, review_change, reviewed_until, suggestions
+from .code_review import Problem, Review, describe_change, instructions_for, review_change, reviewed_until, standard_file, suggestions
 from .shared import Outcome, Turn, run_agent
 
 ROUNDS = 3  # tries without passing before the manager decides
 CHECK_SCRIPT = "scripts/check.sh"
 COPY_THAT_RUNS = "scripts/.check-run-by-vd"  # next to the original, so a script that finds its repo from its own path works
 CHECK_MINUTES = 30
+STANDARD_CHECK = "checks/check.py"  # in the code-standard skill. It exits 1 when the change adds a problem
+STANDARD_MINUTES = 5
 
 
 @dataclass
@@ -41,6 +44,23 @@ class Check:
         return (
             f"- repos/{self.repo}: {CHECK_SCRIPT} ({source}) {'passed' if self.result.ok else f'failed with exit code {self.result.code}'}"
         )
+
+
+@dataclass
+class StandardCheck:
+    """The code standard's own checks, on what a change adds to a repo (R38)."""
+
+    repo: str
+    result: CommandResult
+
+    @property
+    def failed(self) -> bool:
+        return self.result.code == 1
+
+    def line(self) -> str:
+        said = (self.result.output.strip().splitlines() or ["no output"])[-1]
+        ended = "passed" if self.result.ok else "failed" if self.failed else "could not run"
+        return f"- repos/{self.repo}: the code standard's checks {ended} ({said})"
 
 
 async def starting_points(repos: dict[str, Git]) -> dict[str, str]:
@@ -105,9 +125,10 @@ async def run_script(git: Git, script: str) -> CommandResult:
         path.unlink(missing_ok=True)
 
 
-async def run_checks(turn: Turn, repos: list[str]) -> list[Check]:
-    """Each repo's own checks, run on the committed work by the runner and not the agent."""
-    checks = []
+async def run_checks(turn: Turn, repos: list[str]) -> list[Check | StandardCheck]:
+    """Each repo's own checks and the code standard's, run on the committed work by the runner and not the agent."""
+    checks: list[Check | StandardCheck] = []
+    standard = standard_file(turn.rt.skills_of(turn.agent.name), STANDARD_CHECK)
     for name in repos:
         git, main = turn.repos[name], turn.rt.project.repo(name).branch
         script, own = await git.file_at(f"origin/{main}", CHECK_SCRIPT), git.path / CHECK_SCRIPT
@@ -116,6 +137,9 @@ async def run_checks(turn: Turn, repos: list[str]) -> list[Check]:
             script = own.read_text()
         checks.append(Check(name, main, from_main, await run_script(git, script) if script else None))
         await discard_leftovers(git)  # what the checks made is not part of the change
+        if standard:
+            command = [sys.executable, str(standard), "--since", f"origin/{main}", str(git.path)]
+            checks.append(StandardCheck(name, await run(command, git.path, timeout=STANDARD_MINUTES * 60)))
     return checks
 
 
@@ -124,7 +148,7 @@ class Try:
     """What one try found."""
 
     to_do: list[str] = field(default_factory=list)  # what has to happen first, such as fixing a conflict with main
-    checks: list[Check] = field(default_factory=list)
+    checks: list[Check | StandardCheck] = field(default_factory=list)
     review: Review | None = None  # None when something before it failed, so the review did not run
 
     @property
@@ -160,13 +184,14 @@ def feedback(this: Try, tries: int, again: str = "call finish_task again", then:
     if this.to_do:
         return "\n".join([f"Your change is not ready yet (try {tries} of {ROUNDS}):", *this.to_do, f"Then {again}. {limit}"])
     if this.review is None:
-        lines = [f"Your change does not pass its repo's checks yet (try {tries} of {ROUNDS}). The runner ran them itself:"]
+        lines = [f"Your change does not pass its checks yet (try {tries} of {ROUNDS}). The runner ran them itself:"]
         for check in this.checks:
             lines.append(check.line())
             if check.failed:
                 lines.append(f"  Output:\n{check.result.tail}")
         lines.append(
             f"Fix your change so they pass. Where {CHECK_SCRIPT} is run as on the main branch, editing it changes nothing. "
+            "The code standard's checks block only what your change adds: leave the problems marked old. "
             f"Then {again}. {limit}"
         )
         return "\n".join(lines)

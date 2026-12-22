@@ -468,14 +468,16 @@ only one of its four tasks, `add-json-flag`, is complete.
 **A consistent architecture (R38) is specified, not built.** Design decisions and the person's
 corrections are to carry over to every later session, and every change is to fit the project's
 architecture, from infrastructure down to functions. One written standard of good code covers every
-project, and agents cannot change it. Each project's context repo is to hold its requirements and
-its system design, which cover all its repos and which only managers can change. They read both
-before they plan. When something is missing, they design it with the system-design skill, as a draft
-in the request's own folder, and look at the drafts of other open requests. The project's own
-documents change only when a request ends, to say what was really built. Each change is checked
-against the design and the draft before it merges. Still open: what the standard says, the shape of
-the record, how the system refuses record changes from other agents when all share one GitHub token,
-and how the checks in the code repos are protected.
+project, and agents cannot change it. Managers do the design work themselves, and each change is
+checked against the architecture before it merges. A document that describes a project's design is
+parked: the requirements come first (R60). Still open: what the standard says, the shape of the
+record, how the system refuses record changes from other agents when all share one GitHub token, and
+how the checks in the code repos are protected.
+
+**One requirements document per project (R60) is proposed, not built.** It is to live in the
+project's context repo and say how the software should behave: what the person asked for, and the
+rules agents settled while they built it. A manager reads it before it plans any request, to see
+whether the request builds on it, agrees with it or contradicts it.
 
 **A test plan before the code (R59) is specified, not built.** The manager is to list in its plan,
 with a skill, the cases that must be tested, for each piece and for the whole, before it assigns the

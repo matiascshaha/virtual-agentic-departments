@@ -18,7 +18,7 @@ from ..department.config import split_header
 from ..git import Git, merged_tree
 from ..harness.base import Question
 from ..records.base import Run, Task
-from .plan import plan_path
+from .plan import newest_plan
 from .shared import Turn
 
 BUDGET_SHARE = 0.25  # of the worker's budget, for each review
@@ -36,10 +36,11 @@ Report a problem only for one of two reasons:
 - quality: a real problem in the code, such as a bug, an edge case it gets wrong, a test that cannot fail, code that copies
   logic the shared library already has, or code that breaks one of the project's written rules.
 
-The written rules are the code standard, when there is one below, and each repo's own instructions, in <repo_instructions>. Where
-they differ, the repo's own instructions win in that repo. A change that breaks a rule is a problem even when the code works or
+The written rules are the code standard, when there is one below, each repo's own instructions, in <repo_instructions>, and the
+conventions in the manager's plan. Where they differ, the repo's own instructions win over the code standard in that repo, and a
+convention wins over both when the plan says that it replaces the rule. A change that breaks a rule is a problem even when the code works or
 the code around it breaks the rule too: that is how a repo loses its structure. Name the rule in your evidence. What a rule
-leaves to judgment is a suggestion.
+leaves to judgment is a suggestion. A change to a repo's instructions that neither the task nor the plan asks for is a problem.
 
 Report only what this change brings in or leaves unfinished. A problem in code the change did not touch is not one,
 unless the change depends on it. The repo's own checks already passed; do not report what they check.
@@ -160,8 +161,7 @@ async def review_change(
 ) -> Review:
     """The review is a run of its own, with its own cost, in the agent's records."""
     rt, header = turn.rt, turn.agent.header
-    path = plan_path(turn.workspace / "context", turn.plan_branch)
-    plan = path.read_text() if turn.context is not None and path.is_file() else ""
+    plan = await newest_plan(turn)
     run = Run(turn.agent.name, turn.agent.version, rt.copy_id, turn.me.id, task.id, about="code review")
     await rt.records.start_run(run, turn.lock)
     answer = await rt.harness.ask(

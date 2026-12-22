@@ -20,7 +20,7 @@ from ..records.base import PERSON, Agent, LockLost, Message, Pull, Task, TooMany
 from .criteria import check_criteria
 from .gate import ROUNDS, feedback, in_words, try_change
 from .mail import next_message
-from .plan import plan_file
+from .plan import plan_file, push_context
 from .pull_news import look
 from .pull_requests import hand_in, open_pulls
 from .shared import Outcome, Turn
@@ -316,11 +316,17 @@ def _update_plan(turn: Turn) -> ToolSpec:
         path = plan_file(turn)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(args["markdown"].rstrip() + "\n")
-        return f"Plan saved to {path.relative_to(turn.context.path)}; it is committed and pushed at the end of this turn."
+        saved = f"Plan saved to {path.relative_to(turn.context.path)}"
+        if problem := await push_context(turn.rt, turn.context, f"{turn.me.label}: plan update"):
+            return (
+                f"{saved}, but workers cannot read it yet, because the push failed: {problem}\nIt is tried again at the end of this turn."
+            )
+        return f"{saved} and pushed: a worker that starts now reads it."
 
     return ToolSpec(
         "update_plan",
-        "Replace your plan file with this markdown. Keep the '## Success criteria' checklist in it.",
+        "Replace your plan file with this markdown. Keep the '## Conventions' and the '## Success criteria' checklist in it. "
+        "A worker reads the plan when it starts, so save it before you assign the work.",
         schema({"markdown": {"type": "string"}}),
         handler,
     )

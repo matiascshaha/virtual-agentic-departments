@@ -467,12 +467,23 @@ only one of its four tasks, `add-json-flag`, is complete.
 
 **A consistent architecture (R38) is specified, not built.** Design decisions and the person's
 corrections are to carry over to every later session, and every change is to fit the project's
-architecture, from infrastructure down to functions. One written standard of good code covers every
-project, and agents cannot change it. A separate architect agent is the only one that can write a
-project's architecture record, and it never runs twice at once. Managers call it only when the
-record has a gap, and each change is checked against the architecture before it merges. Still open:
-what the standard says, the shape of the record, how the system refuses record changes from other
-agents when all share one GitHub token, and how the checks in the code repos are protected.
+architecture, from infrastructure down to functions. One written standard of good code, the
+`code-standard` skill, covers every project, and agents cannot change it. Its automatic checks are
+to run in every repo. Managers do the design work themselves, and each change is checked against the
+architecture before it merges. A document that describes a project's design is parked: the
+requirements come first (R60). Still open: how those checks cover code that is not Python, the shape
+of the record, how the system refuses record changes from other agents when all share one GitHub
+token, and how the checks in the code repos are protected.
+
+**One requirements document per project (R60) is specified, not built.** It is to live in the
+project's context repo and say how the software should behave: what the person asked for, and the
+rules agents settled while they built it. A manager reads it before it plans any request, to see
+whether the request builds on it, agrees with it or contradicts it.
+
+**A test plan before the code (R59) is specified, not built.** The manager is to list in its plan,
+with a skill, the cases that must be tested, for each piece and for the whole, before it assigns the
+work. The worker writes the tests, and the code review blocks a change that leaves a case without
+one. Today the worker decides what to test.
 
 **Repos that agents create (R52), and their limited access (R54), are specified, not built.** The manager that
 plans the work is to create a repo it needs through the GitHub plugin, without asking a person, and tell VD, which keeps

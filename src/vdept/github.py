@@ -136,7 +136,7 @@ async def open_pull(repo: str, branch: str, base: str, title: str, description: 
 async def read_activity(repo: str, number: int) -> PullActivity:
     owner, name = repo.split("/")
     variables = ["-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}"]
-    answers = json.loads(await gh("api", "graphql", "--paginate", "--slurp", "-f", f"query={ACTIVITY}", *variables))
+    answers = _pages(await gh("api", "graphql", "--paginate", "-f", f"query={ACTIVITY}", *variables))
     pages = [answer["data"]["repository"]["pullRequest"] for answer in answers]
     is_public = not answers[0]["data"]["repository"]["isPrivate"]
     commit = pages[0]["commits"]["nodes"][0]["commit"]
@@ -170,7 +170,17 @@ async def set_draft(repo: str, number: int, is_draft: bool) -> None:
 
 
 async def _every_page(path: str) -> list[dict[str, Any]]:
-    return [found for page in json.loads(await gh("api", "--paginate", "--slurp", path)) for found in page]
+    return [found for page in _pages(await gh("api", "--paginate", path)) for found in page]
+
+
+def _pages(output: str) -> list[Any]:
+    """gh writes one JSON document after another. Its --slurp would join them, but Debian's gh, in our images, is too old for it."""
+    pages, decoder, rest = [], json.JSONDecoder(), output.strip()
+    while rest:
+        page, end = decoder.raw_decode(rest)
+        pages.append(page)
+        rest = rest[end:].lstrip()
+    return pages
 
 
 def _pull(found: dict[str, Any]) -> PullRequest:

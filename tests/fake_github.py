@@ -9,6 +9,7 @@ from pathlib import Path
 from conftest import git
 
 from vdept.git import HOOK_VARIABLES
+from vdept.github import GitHubError
 
 BOT = "acme-department"
 OWNED_BY = {BOT: "COLLABORATOR", "ana": "OWNER", "luis": "COLLABORATOR"}
@@ -26,21 +27,23 @@ class FakeGitHub:
         self.comments: dict[int, list[dict]] = {}
         self.reviews: dict[int, list[dict]] = {}
         self.checks: list[dict] = []
-        self.is_private = False
+        self.is_private = self.is_down = False
         self.ids = count(1)
 
     async def __call__(self, *args: str, body: dict | None = None) -> str:
+        if self.is_down:
+            raise GitHubError("GitHub does not answer")
         if args[:2] == ("pr", "ready"):
             self.pulls[int(args[2])]["draft"] = "--undo" in args
             return ""
-        words = [a for a in args if a not in ("api", "--paginate", "--slurp")]
+        words = [a for a in args if a not in ("api", "--paginate")]
         if words[0] == "graphql":
             fields = dict(word.split("=", 1) for word in words if "=" in word)
             answer = self.graphql(fields)
         else:
             method, path = ("GET", words[0]) if words[0] != "-X" else (words[1], words[2])
             answer = self.rest(method, path, body or {})
-        return json.dumps([answer] if "--slurp" in args else answer)
+        return json.dumps(answer)
 
     def rest(self, method: str, path: str, body: dict):
         repo, _, rest = path.removeprefix("repos/acme/").partition("/")

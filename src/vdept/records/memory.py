@@ -110,12 +110,11 @@ class MemoryRecords:
         since = datetime.now(UTC) - timedelta(days=RECENT_DAYS)
         if request_id is None:
             requests = [r for r in self._requests.values() if self._finished.get(r.id, datetime.now(UTC)) > since]
-            reviews = [self._seen_now(run) for run in self._runs.values() if run.agent_id is None and run.started_at > since]
         else:
-            requests, reviews = [r for r in self._requests.values() if r.id == request_id], []
+            requests = [r for r in self._requests.values() if r.id == request_id]
         ids = {r.id for r in requests}
         members = [await self._member(agent) for agent in self._agents.values() if agent.request_id in ids]
-        return Overview([replace(r) for r in reversed(requests)], members, reviews)
+        return Overview([replace(r) for r in reversed(requests)], members)
 
     async def unfinished(self, role: str) -> list[str]:
         return [a.id for a in self._agents.values() if a.role == role and a.status != "done" and not self._is_locked(a.id)]
@@ -263,18 +262,12 @@ class MemoryRecords:
     async def set_failed_starts(self, lock: Lock, count: int) -> None:
         self._check(lock).failed_starts = count
 
-    async def start_run(self, run: Run, lock: Lock | None = None) -> None:
-        if lock:
-            self._check(lock)
-        else:
-            for earlier in self._runs.values():
-                if (earlier.agent_id, earlier.role, earlier.about, earlier.result) == (None, run.role, run.about, None):
-                    earlier.result = "crashed"
+    async def start_run(self, run: Run, lock: Lock) -> None:
+        self._check(lock)
         self._runs[run.id] = replace(run, started_at=datetime.now(UTC))
 
-    async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", lock: Lock | None = None) -> None:
-        if lock:
-            self._check(lock)
+    async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", *, lock: Lock) -> None:
+        self._check(lock)
         run = self._runs[run_id]
         run.seconds = (datetime.now(UTC) - run.started_at).total_seconds()
         run.result, run.cost_usd, run.error = result, cost_usd, error

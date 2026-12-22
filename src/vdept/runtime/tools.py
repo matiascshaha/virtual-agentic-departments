@@ -2,8 +2,7 @@
 
 Every agent: list_agents, describe_agent, send_message, message_human.
 Workers: finish_task.
-Managers: check_agents, assign_task, delegate_scope, update_plan, check_criteria, merge, finish, and with a reviewer
-in the department (R40) open_pull_request and close_finding.
+Managers: check_agents, assign_task, delegate_scope, update_plan, check_criteria, merge, finish.
 """
 
 from __future__ import annotations
@@ -20,7 +19,6 @@ from ..records.base import PERSON, Agent, LockLost, Message, Task, TooManyOpen
 from .criteria import check_criteria
 from .mail import next_message
 from .plan import plan_file
-from .pull_request_tools import close_finding, merge_reviewed, open_pull_request
 from .shared import Outcome, Turn
 from .team import describe
 
@@ -108,8 +106,6 @@ def _send_message(turn: Turn) -> ToolSpec:
         if target is None:
             if rt.registry.is_manager(role):
                 raise ToolError("a manager is reached by its agent id, not by its role; use the id you were given")
-            if rt.reviewer and role == rt.reviewer.name:
-                raise ToolError("the reviewer only reviews pull requests")
             agent = replace(me, id=new_id(role), role=role, manager_id=me.id, name="question")
             await _start(turn, agent, Task(agent.id, text, {"kind": "question"}))  # a new agent, so it never waits for another task
         else:
@@ -223,8 +219,6 @@ def _assign_task(turn: Turn) -> ToolSpec:
             raise ToolError(f"no agent named {role!r}; deployed agents: {', '.join(rt.registry.agents)}")
         if rt.registry.is_manager(role):
             raise ToolError("use delegate_scope to hand a scope to a manager")
-        if rt.reviewer and role == rt.reviewer.name:
-            raise ToolError("the reviewer reviews pull requests; use open_pull_request")
         if not can_message(rt.registry, turn.agent.name, role):
             raise ToolError(f"you may not assign work to {role} (relationships in project.yaml)")
         repos = list(args.get("repos") or [])
@@ -349,8 +343,6 @@ def _merge(turn: Turn) -> ToolSpec:
             raise ToolError("criteria are not met, so nothing was merged:\n" + report)
         base = me.base_branch or rt.project.repo(name).branch
         branch = me.branch
-        if rt.reviewed_github_name(name) and not me.base_branch:
-            return await merge_reviewed(turn, name, git)
         if not await git.remote_branch_exists(branch):
             raise ToolError(f"team branch {branch} does not exist on the remote")
         await git("checkout", "-q", "-B", base, f"origin/{base}")
@@ -372,8 +364,7 @@ def _merge(turn: Turn) -> ToolSpec:
 
     return ToolSpec(
         "merge",
-        "Merge your team branch into its base in one repo, once check_criteria passes. Into the main branch of a repo "
-        "the reviewer covers, it merges your pull request once the review, the approvals and the checks are clear.",
+        "Merge your team branch into its base in one repo, once check_criteria passes.",
         schema({"repo": {"type": "string"}}),
         handler,
     )
@@ -406,9 +397,7 @@ def worker_tools(turn: Turn) -> list[ToolSpec]:
 
 
 def manager_tools(turn: Turn) -> list[ToolSpec]:
-    for_review = [open_pull_request(turn), close_finding(turn)] if turn.rt.reviewer else []
     return [
-        *for_review,
         _list_agents(turn),
         _describe_agent(turn),
         _send_message(turn),

@@ -101,13 +101,7 @@ class PostgresRecords:
                 RECENT_DAYS,
             )
             members = await _members(db, "request_id = any($1::text[])", [row["id"] for row in requests])
-            reviews = await db.fetch(
-                f"""select {RUN} from runs where agent_id is null and $1::text is null and started_at > now() - make_interval(days => $2)
-                    order by started_at, id""",
-                request_id,
-                RECENT_DAYS,
-            )
-        return Overview([Request(**dict(row)) for row in requests], members, [Run(**dict(row)) for row in reviews])
+        return Overview([Request(**dict(row)) for row in requests], members)
 
     @contextlib.asynccontextmanager
     async def _reading(self) -> AsyncIterator[asyncpg.Connection]:
@@ -265,14 +259,8 @@ class PostgresRecords:
         async with self._holding(lock) as db:
             await db.execute("update agents set failed_starts = $2 where id = $1", lock.agent_id, count)
 
-    async def start_run(self, run: Run, lock: Lock | None = None) -> None:
-        async with self._holding(lock) if lock else self._changing() as db:
-            if lock is None:
-                await db.execute(
-                    "update runs set result = 'crashed' where agent_id is null and role = $1 and about = $2 and result is null",
-                    run.role,
-                    run.about,
-                )
+    async def start_run(self, run: Run, lock: Lock) -> None:
+        async with self._holding(lock) as db:
             await db.execute(
                 "insert into runs (id, agent_id, task_id, role, version, about, machine) values ($1, $2, $3, $4, $5, $6, $7)",
                 run.id,
@@ -284,8 +272,8 @@ class PostgresRecords:
                 run.machine,
             )
 
-    async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", lock: Lock | None = None) -> None:
-        async with self._holding(lock) if lock else self._changing() as db:
+    async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", *, lock: Lock) -> None:
+        async with self._holding(lock) as db:
             await db.execute(
                 "update runs set ended_at = now(), result = $2, cost_usd = $3::float8, error = $4 where id = $1",
                 run_id,

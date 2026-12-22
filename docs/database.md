@@ -99,7 +99,7 @@ manager is also a task, and so is the person's request, for its first manager.
 | `id` | `run-2` | One row each time Claude is started, so a failed try and its retry are two |
 | `agent_id`, `task_id` | | `task_id` is empty when a manager reads a message or a report |
 | `role`, `version` | `worker`, `a1b36bc4d5e6` | The role file, and which version of it. The version is git's own name for the content, so `git log --find-object=a1b36bc4d5e6` finds the commit |
-| `about` | `acme/api#7` | Only for a review: the pull request |
+| `about` | `code review` | Only when the run reviewed the agent's change (R50) |
 | `machine` | `pod-c` | |
 | `started_at`, `ended_at` | | No `ended_at` means that it is still running, or that it crashed |
 | `result` | `done` | Empty while it runs, then `done`, `blocked`, `failed` or `crashed` |
@@ -115,8 +115,7 @@ unfinished run as `crashed`. A machine that is told to stop in the middle of a r
 The version is on the run and not on the agent, because the role file can change between two runs
 of the same agent.
 
-**The reviewer has runs too, one for each review,** so that its cost is counted. It belongs to no request,
-so those rows have no agent. A review asks Claude several questions, and the row has their total cost.
+**A code review is a run too,** of the agent whose change it reviews, so that its cost is counted.
 
 ### `messages`: who said what to whom?
 
@@ -129,8 +128,7 @@ so those rows have no agent. A review asks Claude several questions, and the row
 | `created_at`, `sent_at`, `read_at` | | `sent_at` works as in `tasks`. `read_at` stops the same message from being shown twice. It stays empty for a message to the person, since VD cannot know |
 
 This covers messages between agents, questions to the person, and the person's answers and
-follow-ups. A finished task's report is not repeated here: it is in `tasks.result`. What the reviewer
-tells a manager about a pull request is not here yet. It moves with the reviewer's notes (section 6).
+follow-ups. A finished task's report is not repeated here: it is in `tasks.result`.
 
 A NATS message to an agent holds only the message's id. One to the person also holds the text, because the
 program that shows it may not have the database.
@@ -250,17 +248,10 @@ the request is finished again.
 **A message can come just as the agent finishes.** Both change the agent's row, so one goes first. Either way the message
 becomes the next task, and none is lost.
 
-## 6. What stays in NATS at first
+## 6. What stays in NATS
 
-Two things do not belong to an agent, so the tables above do not cover them:
-
-- **Two other locks:** one lets a single agent at a time merge into a repo, and one lets a single
-  reviewer at a time look at a pull request.
-- **The reviewer's notes** on each pull request.
-
-They work today and stay where they are. They belong to the way managers merge through VD's own
-reviewer today, which R40 and R51 replace with the PR bot, a separate project (decided Dec 19), so moving
-them would be work on code that is going away.
+Only messages. Two locks and the notes of the reviewer that used to be part of VD were there too, and went
+with it on Dec 21.
 
 ## 7. Order of work
 

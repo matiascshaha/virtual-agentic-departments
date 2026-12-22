@@ -298,3 +298,18 @@ async def test_a_manager_that_cannot_start_is_reported_once_and_finishes_when_it
     assert blocked.type == "task.blocked" and "cloning backend" in blocked.payload["summary"]
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(anext(stream), 0.5)
+
+
+async def test_one_failed_renewal_does_not_lose_the_lock(department):
+    rt, _ = make_runtime(department, {}, renew_every=0.01)
+    calls = []
+
+    async def renew() -> bool:
+        calls.append(1)
+        if len(calls) == 1:
+            raise TimeoutError
+        return True
+
+    async with heartbeat(rt, None, renew) as lost:
+        await asyncio.sleep(0.1)
+    assert len(calls) > 2 and not lost.is_set()

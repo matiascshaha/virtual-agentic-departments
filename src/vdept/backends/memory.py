@@ -13,8 +13,9 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
+from ..records.base import LOCK_SECONDS
 from ..records.memory import MemoryRecords
-from .base import LEASE_TTL_SECONDS, Backend
+from .base import Backend
 
 
 def subject_matches(pattern: str, subject: str) -> bool:
@@ -147,52 +148,5 @@ class MemoryBus:
             self._settled |= consumer.acked
 
 
-class MemoryLeases:
-    def __init__(self, ttl: float = LEASE_TTL_SECONDS):
-        self.ttl = ttl
-        self._leases: dict[str, tuple[str, float]] = {}
-
-    def _live(self, key: str) -> tuple[str, float] | None:
-        lease = self._leases.get(key)
-        if lease and lease[1] > time.monotonic():
-            return lease
-        self._leases.pop(key, None)
-        return None
-
-    async def acquire(self, key: str, owner: str) -> bool:
-        lease = self._live(key)
-        if lease and lease[0] != owner:
-            return False
-        self._leases[key] = (owner, time.monotonic() + self.ttl)
-        return True
-
-    async def renew(self, key: str, owner: str) -> bool:
-        lease = self._live(key)
-        if not lease or lease[0] != owner:
-            return False
-        self._leases[key] = (owner, time.monotonic() + self.ttl)
-        return True
-
-    async def release(self, key: str, owner: str) -> None:
-        lease = self._live(key)
-        if lease and lease[0] == owner:
-            del self._leases[key]
-
-    async def holder(self, key: str) -> str | None:
-        lease = self._live(key)
-        return lease[0] if lease else None
-
-
-class MemoryBlobs:
-    def __init__(self) -> None:
-        self._data: dict[str, bytes] = {}
-
-    async def put(self, name: str, data: bytes) -> None:
-        self._data[name] = data
-
-    async def get(self, name: str) -> bytes | None:
-        return self._data.get(name)
-
-
-def memory_backend(lease_ttl: float = LEASE_TTL_SECONDS, ack_wait: float = 60.0) -> Backend:
-    return Backend(bus=MemoryBus(ack_wait=ack_wait), leases=MemoryLeases(lease_ttl), blobs=MemoryBlobs(), records=MemoryRecords(lease_ttl))
+def memory_backend(lock_seconds: float = LOCK_SECONDS, ack_wait: float = 60.0) -> Backend:
+    return Backend(bus=MemoryBus(ack_wait=ack_wait), records=MemoryRecords(lock_seconds))

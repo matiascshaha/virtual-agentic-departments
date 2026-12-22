@@ -74,17 +74,9 @@ class Names:
         return f"{self.stream_prefix}_EVENTS"
 
     @property
-    def lease_bucket(self) -> str:
-        return f"{self.stream_prefix}_LEASES"
-
-    @property
     def schema(self) -> str:
         """The project's own schema in the database (R48)."""
         return f"vd_{token(self.project).lower()}"
-
-    @property
-    def session_bucket(self) -> str:  # it held sessions before they moved to Postgres; now the reviewer's notes
-        return f"{self.stream_prefix}_SESSIONS"
 
     # Consumers
     def role_consumer(self, role: str) -> str:

@@ -27,7 +27,7 @@ The NATS server comes with the dev dependencies (`nats-server-bin`).
 
 ```sh
 uv sync                                 # install vd and the dev tools
-uv run vd init my-dept                  # a department with a manager, a general worker and a reviewer
+uv run vd init my-dept                  # a department with a manager and a general worker
 cd my-dept
 # edit project.yaml: add your repos, the shared library and the context repo
 uv run vd validate                      # check every agent and reference
@@ -214,7 +214,7 @@ it too. Channel adapters (Slack) are not in the chart yet.
 **Always on or not** is your choice for each agent, with `always_on` in its file. An always-on agent
 starts at `minReplicas: 1`, any other at 0: KEDA starts a copy when a message arrives, which takes
 seconds to a minute, and stops it after `cooldownSeconds` without one. Managers are always on by
-default and workers are not; the reviewer has to be. Changing `always_on` resets that agent's
+default and workers are not. Changing `always_on` resets that agent's
 `minReplicas` the next time you run `vd generate`, which prints the change. Until then, a `minReplicas`
 you set yourself is kept. `maxReplicas` starts at 3 for workers and 1 for the others.
 
@@ -329,8 +329,8 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    itself, as it is on main (R53). Then a fresh Claude, which cannot edit anything, reviews the change against
    the task and the plan (R50). What fails goes back to the same worker to fix; after 3 tries without a pass,
    the manager decides. A repo without that script is reported as not checked.
-4. When `check_criteria` passes, the manager opens a pull request, merges it and reports done: to its parent manager, or to you. A repo that is not on
-   GitHub has no pull request, so there it merges the team branch directly.
+4. When `check_criteria` passes, the manager merges the team branch and reports done: to its parent manager, or to you.
+   If the main branch is protected, it merges through a pull request instead.
 
 If a manager copy dies, its lock runs out and another copy takes over. It picks
 up the plan from git and the conversation from the session store. A failed task is
@@ -347,7 +347,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `messages/` | The message envelope and subject names |
 | `runtime/` | Running the agents: worker and manager runners, their tools and plan files |
 | `records/` | Requests, agents, tasks, runs, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
-| `backends/` | The bus, the merge and review leases, and the reviewer's notes: NATS, or in memory for tests |
+| `backends/` | The bus: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
 | `channels/` | The terminal channel and the status view |
 | `deploy/` | The base image, one image per environment and one per agent; the Helm chart; deploy and ship |

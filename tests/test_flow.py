@@ -236,7 +236,7 @@ async def test_budget_errors_are_not_retried(department):
 @pytest.mark.parametrize("kind", ["memory", "real"])
 async def test_manager_taken_over_after_its_copy_dies(department, kind, request):
     """Copy A hangs mid-turn without renewing; its lock runs out and copy B becomes that manager, resuming the session."""
-    backend = await make_backend(request, kind, lease_ttl=1.0, ack_wait=1.5)
+    backend = await make_backend(request, kind, lock_seconds=1.0, ack_wait=1.5)
     hung = asyncio.Event()
     resumed = []
 
@@ -329,7 +329,7 @@ async def test_scope_delegation_respects_max_depth(department):
 def test_registry_written_read_only(department: Path):
     make_runtime(department, {})
     path = department / ".vdept" / "registry.json"
-    assert set(json.loads(path.read_text())["agents"]) == {"manager", "reviewer", "worker"}
+    assert set(json.loads(path.read_text())["agents"]) == {"manager", "worker"}
     assert path.stat().st_mode & 0o222 == 0
 
 

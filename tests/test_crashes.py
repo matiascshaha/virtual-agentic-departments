@@ -19,7 +19,7 @@ from vdept.messages.envelope import Envelope
 
 @pytest.fixture(params=["memory", "real"])
 async def backend(request):
-    b = await make_backend(request, request.param, lease_ttl=1.0, ack_wait=1.5)
+    b = await make_backend(request, request.param, lock_seconds=1.0, ack_wait=1.5)
     yield b
     await b.close()
 

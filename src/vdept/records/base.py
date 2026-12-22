@@ -59,14 +59,14 @@ class Task:
 
 @dataclass
 class Run:
-    """One time that Claude was started for an agent, or one review of a pull request."""
+    """One time that Claude was started for an agent."""
 
     role: str
     version: str  # of the role's file
     machine: str
-    agent_id: str | None = None  # None for a review: a reviewer belongs to no request
+    agent_id: str
     task_id: str | None = None  # None when a manager reads a message or a report
-    about: str = ""  # what a review looks at
+    about: str = ""  # "code review" when it reviews the agent's change (R50)
     id: str = field(default_factory=lambda: new_id("run"))
     started_at: datetime | None = None
     seconds: float | None = None  # so far, or until it ended; None when it crashed, since nobody saw when
@@ -121,7 +121,6 @@ class Request:
 class Overview:
     requests: list[Request]  # newest first
     members: list[Member]  # every agent on these requests, oldest first
-    reviews: list[Run]  # oldest first
 
 
 @dataclass(frozen=True)
@@ -162,7 +161,7 @@ class Records(Protocol):
         """The agents this one started, oldest first."""
 
     async def overview(self, request_id: str | None = None) -> Overview:
-        """One request; or the open ones, what finished in the last RECENT_DAYS days, and the reviews of those days."""
+        """One request; or the open ones, what finished in the last RECENT_DAYS days."""
 
     async def unfinished(self, role: str) -> list[str]:
         """Agents of a role that are not done and that no machine holds."""
@@ -223,10 +222,10 @@ class Records(Protocol):
 
     async def set_failed_starts(self, lock: Lock, count: int) -> None: ...
 
-    # Runs. Only a review has no lock here: the reviewer's own lease keeps others from the same pull request.
-    async def start_run(self, run: Run, lock: Lock | None = None) -> None: ...
+    # Runs.
+    async def start_run(self, run: Run, lock: Lock) -> None: ...
 
-    async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", lock: Lock | None = None) -> None: ...
+    async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", *, lock: Lock) -> None: ...
 
     # Sessions (R32): what an agent and Claude said and did, entry by entry. ``part`` is MAIN, or a helper agent that
     # Claude started itself. Saving adds only entries it does not have yet: an entry with a ``uuid`` is saved once.

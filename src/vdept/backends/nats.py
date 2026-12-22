@@ -1,6 +1,4 @@
-"""NATS JetStream backend: streams for tasks and mailboxes, KV with expiry for the merge and
-review leases, and the object store for the reviewer's notes. The records and sessions are in Postgres (R48).
-"""
+"""NATS JetStream backend: streams for tasks and mailboxes. The records and sessions are in Postgres (R48)."""
 
 from __future__ import annotations
 
@@ -17,25 +15,16 @@ from nats.js.api import (
     AckPolicy,
     ConsumerConfig,
     DeliverPolicy,
-    KeyValueConfig,
     RetentionPolicy,
     StreamConfig,
 )
-from nats.js.errors import (
-    BadRequestError,
-    DigestMismatchError,
-    KeyNotFoundError,
-    KeyWrongLastSequenceError,
-    NotFoundError,
-    ObjectNotFoundError,
-)
+from nats.js.errors import BadRequestError, NotFoundError
 
 from ..messages.naming import Names
 from ..records.base import Records
-from .base import LEASE_TTL_SECONDS, Backend
+from .base import Backend
 
 ACK_WAIT_SECONDS = 60.0
-OVERWRITE_CHECK_SECONDS = 1.0
 log = logging.getLogger("vdept")
 DAY = 24 * 3600
 
@@ -155,91 +144,6 @@ class NatsBus:
         await self.nc.drain()
 
 
-class NatsLeases:
-    """Leases on a KV bucket whose entries expire after the lease TTL."""
-
-    def __init__(self, kv):
-        self.kv = kv
-
-    async def _get(self, key: str):
-        try:
-            return await self.kv.get(key)
-        except KeyNotFoundError:
-            return None
-
-    async def acquire(self, key: str, owner: str) -> bool:
-        try:
-            await self.kv.create(key, owner.encode())
-            return True
-        except KeyWrongLastSequenceError:
-            entry = await self._get(key)
-            if entry is None or entry.value is None:
-                return await self._create_quiet(key, owner)
-            if entry.value.decode() == owner:
-                return await self._update_quiet(key, owner, entry.revision)
-            return False
-
-    async def _create_quiet(self, key: str, owner: str) -> bool:
-        try:
-            await self.kv.create(key, owner.encode())
-            return True
-        except KeyWrongLastSequenceError:
-            return False
-
-    async def _update_quiet(self, key: str, owner: str, revision: int) -> bool:
-        try:
-            await self.kv.update(key, owner.encode(), last=revision)
-            return True
-        except KeyWrongLastSequenceError:
-            return False
-
-    async def renew(self, key: str, owner: str) -> bool:
-        entry = await self._get(key)
-        if entry is None or entry.value is None or entry.value.decode() != owner:
-            return False
-        return await self._update_quiet(key, owner, entry.revision)
-
-    async def release(self, key: str, owner: str) -> None:
-        entry = await self._get(key)
-        if entry is not None and entry.value is not None and entry.value.decode() == owner:
-            try:
-                await self.kv.delete(key, last=entry.revision)
-            except KeyWrongLastSequenceError:
-                pass
-
-    async def holder(self, key: str) -> str | None:
-        entry = await self._get(key)
-        return entry.value.decode() if entry is not None and entry.value else None
-
-
-class NatsBlobs:
-    def __init__(self, obs):
-        self.obs = obs
-
-    async def put(self, name: str, data: bytes) -> None:
-        await self.obs.put(name, data)
-
-    async def get(self, name: str) -> bytes | None:
-        """Overwriting a value deletes its old data, and a read of that data would wait forever. So read again when that happens."""
-        try:
-            while True:
-                version = (await self.obs.get_info(name)).nuid
-                reading = asyncio.create_task(self.obs.get(name))
-                try:
-                    while not (await asyncio.wait({reading}, timeout=OVERWRITE_CHECK_SECONDS))[0]:
-                        if (await self.obs.get_info(name)).nuid != version:
-                            break
-                    else:
-                        return reading.result().data
-                except DigestMismatchError:
-                    if (await self.obs.get_info(name)).nuid == version:
-                        raise
-                finally:
-                    reading.cancel()
-        except (ObjectNotFoundError, NotFoundError):
-            return None
-
-
 class BackendUnavailable(Exception):
     """The NATS server cannot be reached."""
 
@@ -261,10 +165,8 @@ async def _log_error(e: Exception) -> None:
     log.warning("nats: %s", e or type(e).__name__)
 
 
-async def nats_backend(
-    url: str, names: Names, records: Records, lease_ttl: float = LEASE_TTL_SECONDS, ack_wait: float = ACK_WAIT_SECONDS
-) -> Backend:
-    """Connect, create every stream and bucket (the one-time setup step), and return the backend."""
+async def nats_backend(url: str, names: Names, records: Records, ack_wait: float = ACK_WAIT_SECONDS) -> Backend:
+    """Connect, create every stream (the one-time setup step), and return the backend."""
     if not await _reachable(url):
         raise BackendUnavailable(f"Cannot reach NATS at {url}. Start one with `vd dev-server`, or pass --nats / set VD_NATS.")
     # Once connected, keep reconnecting for as long as it takes: runners are long-lived.
@@ -272,6 +174,4 @@ async def nats_backend(
     js = nc.jetstream()
     bus = NatsBus(nc, js, names, ack_wait=ack_wait)
     await bus.setup()
-    leases = await js.create_key_value(KeyValueConfig(bucket=names.lease_bucket, ttl=lease_ttl))
-    sessions = await js.create_object_store(names.session_bucket)
-    return Backend(bus=bus, leases=NatsLeases(leases), blobs=NatsBlobs(sessions), records=records)
+    return Backend(bus=bus, records=records)

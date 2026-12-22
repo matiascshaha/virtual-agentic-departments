@@ -19,13 +19,7 @@ from ..harness.base import Harness, HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, Event, EventType
 from ..messages.naming import Names
 from ..records.base import PERSON, RENEW_SECONDS, Agent, Lock, LockLost, Message, Records, Run, RunResult, Task
-from ..review.reviewed_repos import reviewed_repos
 from .sending import send_message, send_saved, send_task, send_to_agent
-
-REVIEW_RULE = (
-    "Changes reach the main branch of a GitHub repo only through a pull request: open_pull_request, then the reviewer's result, "
-    "then merge. Every finding is fixed or closed with a reason, and only people on GitHub can give the approvals a change needs."
-)
 
 log = logging.getLogger("vdept")
 
@@ -54,19 +48,10 @@ class Runtime:
     renew_every: float = RENEW_SECONDS
     poll_timeout: float = 1.0
     retry_base: float = 5.0  # first retry delay in seconds; doubles each attempt, capped at 60
-    review_every: float = 60.0  # seconds between looks at the open pull requests (R40)
 
     @property
     def names(self) -> Names:
         return Names(self.project.project)
-
-    @property
-    def reviewer(self) -> AgentSpec | None:
-        return next((agent for agent in self.agents.values() if agent.is_reviewer), None)
-
-    def reviewed_github_name(self, name: str) -> str | None:
-        covered = {repo.name: github_name for repo, github_name in reviewed_repos(self.project)}
-        return covered.get(name) if self.reviewer else None
 
     def skills_of(self, agent: str) -> Path | None:
         folder = self.skills_dir and self.skills_dir / agent
@@ -129,14 +114,14 @@ class Runtime:
                 told.append(Message(me.request_id, me.id, manager.id, result))
         return told
 
-    async def end_run(self, run: Run, result: RunResult, cost_usd: float | None, error: str = "", lock: Lock | None = None) -> None:
+    async def end_run(self, run: Run, result: RunResult, cost_usd: float | None, error: str = "", *, lock: Lock) -> None:
         """If the database cannot be reached, the work that the run did still goes on."""
         try:
-            await self.records.end_run(run.id, result, cost_usd, error, lock)
+            await self.records.end_run(run.id, result, cost_usd, error, lock=lock)
         except LockLost:
             raise
         except Exception:
-            log.exception("could not save how %s of %s ended: %s, cost %s", run.id, run.agent_id or run.about, result, cost_usd)
+            log.exception("could not save how %s of %s ended: %s, cost %s", run.id, run.agent_id, result, cost_usd)
 
     async def event(self, event: Event) -> None:
         try:
@@ -186,7 +171,7 @@ async def run_agent(turn: Turn, request: HarnessRequest, task_id: str | None) ->
     await rt.records.start_run(run, turn.lock)
     result = await rt.harness.run(request)
     if result.is_error:
-        await rt.end_run(run, "failed", result.cost_usd, result.error or "unknown error", turn.lock)
+        await rt.end_run(run, "failed", result.cost_usd, result.error or "unknown error", lock=turn.lock)
     else:
         await rt.end_run(run, turn.outcome.status if turn.outcome else "done", result.cost_usd, lock=turn.lock)
     return result
@@ -227,7 +212,6 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "Success criteria go in the plan's '## Success criteria' checklist: '- [ ] run <repo>: <command>' for a command that "
             "must pass, '- [ ] review: <what>' for a review, which you tick once it approves.",
             "merge and finish(status='done') work only once check_criteria passes, so the evidence, not a report, decides done.",
-            *([REVIEW_RULE] if rt.reviewer else []),
             "The system makes each agent's id; you only name the work. Copy ids exactly as the tools, reports and your list of agents "
             "give them, and put them in your plan, so that workers can reach each other.",
             f"Limits: at most {limits.max_depth} levels of managers, and {limits.max_reports} agents per manager that have not reported back.",

@@ -10,11 +10,10 @@ from ..department.registry import compile_registry, write_registry
 from ..department.validate import Issue, validate
 from ..harness.base import Harness
 from .manager import ManagerRunner
-from .reviewer import ReviewerRunner
 from .shared import Runtime
 from .worker import WorkerRunner
 
-RUNNERS = {"manager": ManagerRunner, "worker": WorkerRunner, "reviewer": ReviewerRunner}
+RUNNERS = {"manager": ManagerRunner, "worker": WorkerRunner}
 
 
 class InvalidDepartment(Exception):
@@ -40,7 +39,7 @@ def start(rt: Runtime, stop: asyncio.Event, roles: list[str] | None = None, copi
     tasks = []
     for name in roles or list(rt.agents):
         agent = rt.agents[name]
-        for _ in range(1 if agent.is_reviewer else copies):
+        for _ in range(copies):
             runner = RUNNERS[agent.header.kind](rt, agent)
             tasks.append(asyncio.create_task(runner.run_forever(stop), name=f"{name}-runner"))
     return tasks

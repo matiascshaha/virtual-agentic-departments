@@ -14,7 +14,7 @@ NAMES = Names("demo")
 
 @pytest.fixture(params=["memory", "real"])
 async def backend(request):
-    b = await make_backend(request, request.param, lease_ttl=1.0, ack_wait=1.0)
+    b = await make_backend(request, request.param, lock_seconds=1.0, ack_wait=1.0)
     yield b
     await b.close()
 
@@ -50,11 +50,11 @@ async def test_nak_redelivers_and_counts_attempts(backend):
 
 
 async def test_unacked_message_comes_back_after_ack_wait(backend):
-    subject = NAMES.tasks("reviewer")
+    subject = NAMES.tasks("tester")
     await backend.bus.publish(subject, b"y")
-    first = await backend.bus.pull(subject, "role-reviewer", 2)
+    first = await backend.bus.pull(subject, "role-tester", 2)
     assert first is not None  # never acked: a crashed copy
-    again = await backend.bus.pull(subject, "role-reviewer", 5)
+    again = await backend.bus.pull(subject, "role-tester", 5)
     assert again is not None and again.data == b"y" and again.num_delivered == 2
     await again.ack()
 
@@ -84,40 +84,6 @@ async def test_mailbox_per_agent(backend):
     await d.ack()
     assert await backend.bus.pull(NAMES.mailbox(job), NAMES.mailbox_consumer(job), 0.3) is None
     await backend.bus.delete_consumer(NAMES.mailbox(job), NAMES.mailbox_consumer(job))
-
-
-async def test_lease_is_exclusive_renewable_and_expires(backend):
-    leases, key = backend.leases, "merge/acme/backend"
-    assert await leases.acquire(key, "copy-a")
-    assert await leases.acquire(key, "copy-a")  # re-entrant for the holder
-    assert not await leases.acquire(key, "copy-b")
-    assert await leases.holder(key) == "copy-a"
-    assert await leases.renew(key, "copy-a")
-    assert not await leases.renew(key, "copy-b")
-    await asyncio.sleep(1.6)  # copy-a dies: no renewal
-    assert await leases.holder(key) is None
-    assert await leases.acquire(key, "copy-b")
-    await leases.release(key, "copy-a")  # not the holder: no effect
-    assert await leases.holder(key) == "copy-b"
-    await leases.release(key, "copy-b")
-    assert await leases.acquire(key, "copy-c")
-
-
-async def test_reading_while_another_task_overwrites_gets_a_whole_value(backend):
-    values = {bytes([i]) * 200_000 for i in range(30)}
-    await backend.blobs.put("state", bytes([0]) * 200_000)
-
-    async def overwrite() -> None:
-        for value in sorted(values):
-            await backend.blobs.put("state", value)
-
-    async def read() -> None:
-        while not writing.done():
-            assert await backend.blobs.get("state") in values
-
-    writing = asyncio.create_task(overwrite())
-    async with asyncio.timeout(20):
-        await asyncio.gather(writing, *(read() for _ in range(5)))
 
 
 async def test_acknowledged_mail_is_gone_after_its_reader_is_deleted(backend):

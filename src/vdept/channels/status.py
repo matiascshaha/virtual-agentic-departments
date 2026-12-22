@@ -2,23 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-
 from ..records.base import RECENT_DAYS, Member, Overview, Run
 from ..records.describe import cost, duration, first_line, without_cost
 
 
 def render(overview: Overview) -> str:
     """The open requests and what finished lately."""
-    runs = [run for member in overview.members for run in member.runs] + overview.reviews
-    if not overview.members and not runs:
+    runs = [run for member in overview.members for run in member.runs]
+    if not overview.members:
         return f"Nothing is open, and nothing finished in the last {RECENT_DAYS} days."
     by_request = {r.id: [m for m in overview.members if m.agent.request_id == r.id] for r in overview.requests}
     rows = [_agent_row(member) for members in by_request.values() for member in members]
-    rows += [_review_row(about, [run for run in overview.reviews if run.about == about]) for about in _abouts(overview.reviews)]
     costs = [f"{request_id} {cost(run for m in members for run in m.runs)}" for request_id, members in by_request.items()]
-    if overview.reviews:
-        costs.append(f"reviews {cost(overview.reviews)}")
     roles = sorted({run.role for run in runs})
     lines = [
         _table(["AGENT", "NAME", "REQUEST", "STATE", "RUNS", "COST", "LAST"], rows),
@@ -55,20 +50,12 @@ def _agent_row(member: Member) -> list[str]:
     return [agent.id, agent.name, agent.request_id, member.state, str(len(runs)), cost(runs), first_line(last, 60)]
 
 
-def _review_row(about: str, runs: list[Run]) -> list[str]:
-    return [about, runs[-1].role, "", runs[-1].result or "working", str(len(runs)), cost(runs), first_line(runs[-1].error, 60)]
-
-
 def _run_row(run: Run, member: Member) -> list[str]:
     cut_off = run.result is None and member.agent.machine is None  # no machine has taken the agent on since
     result = run.result or ("crashed" if cut_off else "working")
     took = "?" if run.seconds is None or cut_off else duration(run.seconds)
     started = run.started_at.astimezone().strftime("%b %d %H:%M:%S")
     return [started, took, member.agent.label, result, cost([run]), first_line(run.error, 60)]
-
-
-def _abouts(reviews: Iterable[Run]) -> list[str]:
-    return list(dict.fromkeys(run.about for run in reviews))
 
 
 def _total(runs: list[Run]) -> str:

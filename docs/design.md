@@ -383,8 +383,7 @@ one version.
 **Kubernetes runs it with Helm and KEDA.** `vd generate` writes a Helm chart with one deployment
 per agent and an in-cluster NATS (R16, R18). A setup job creates the queues after each install or upgrade, so
 KEDA can watch them before any agent starts. By default KEDA scales workers from 0 to 3 copies as
-tasks wait, and managers stay at 1; a manager with `always_on: false` scales between 0 and 1. The
-reviewer has to stay on, because it finds pull requests by looking at GitHub every minute. `vd deploy`
+tasks wait, and managers stay at 1; a manager with `always_on: false` scales between 0 and 1. `vd deploy`
 stops if KEDA is missing, or if it is off and an agent would never start.
 
 **Stopping a pod cuts its work short.** A copy that is asked to stop cancels its model run at once; it
@@ -482,18 +481,18 @@ the person's corrections. How often it runs, and what starts it, is not decided.
 worker's change (`runtime/gate.py`, `runtime/code_review.py`); the manager runner is to do the same for a small piece a manager builds itself.
 
 **One pull request per worker (R51) is specified, not built.** Today a team shares one branch, and its
-manager opens the pull request and merges it. Instead, once the checks and the code review pass, the worker is to
+manager merges it. Instead, once the checks and the code review pass, the worker is to
 open its own pull request, and the PR bot (R40), a separate project, reviews and merges it. Changes
 reach main one by one. Still open: how VD hears back from the PR bot, and what merges in a repo that
-is not on GitHub.
+is not on GitHub. The reviewer that used to be part of VD was removed on Dec 21, and the last version with
+its code is [`85d5ce1`](https://github.com/matiascshaha/virtual-agentic-departments/tree/85d5ce1).
 
 **The Slack channel comes next.** `project.yaml` already accepts channels, and the starter
 department names a Slack channel (R31), but no adapter exists yet. People use `vd ask`, `vd reply`
 and `vd status`.
 
 **The central database (R48) is built, apart from its password.** Postgres keeps the requests, agents,
-tasks, runs, messages, locks and sessions; [Database design](database.md) has the tables. The PR
-reviewer's notes and its two locks stay in NATS, since R51 replaces them. How to keep the database
+tasks, runs, messages, locks and sessions; [Database design](database.md) has the tables. How to keep the database
 password from the agents is not decided, so do not use a cloud deployment with real data yet.
 
 **Some planned backends and protections are missing.** NATS is the only bus, though R11 allows
@@ -514,7 +513,7 @@ holds up.
 | `messages/` | The message format and every derived name: subjects, mailboxes, branches, images |
 | `runtime/` | The manager and worker runners, their tools, plans and success criteria |
 | `records/` | Requests, agents, tasks, runs, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
-| `backends/` | The bus, the merge and review leases, and the reviewer's notes: NATS, or in memory for tests |
+| `backends/` | The bus: NATS, or in memory for tests |
 | `harness/` | The model loop: the Claude Agent SDK, or scripted agents for tests |
 | `git.py` | Clones, team branches, commits and pushes |
 | `files.py` | Writing a file in one step |

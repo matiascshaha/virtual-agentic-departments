@@ -27,7 +27,7 @@ START = datetime(2026, 12, 18, 12, tzinfo=UTC)
 
 
 def a_run(role: str, result=None, cost=None, seconds: float | None = 90.0, **more) -> Run:
-    return Run(role, "abc", "a", started_at=START, seconds=seconds, result=result, cost_usd=cost, **more)
+    return Run(role, "abc", "a", "agent-1", started_at=START, seconds=seconds, result=result, cost_usd=cost, **more)
 
 
 def a_member(agent_id: str, status: str, runs: list[Run], result: str = "", machine: str | None = "a", **more) -> Member:
@@ -39,8 +39,7 @@ BOSS = a_member("manager-1", "working", [a_run("manager", "done", 0.5), a_run("m
 API = a_member(
     "worker-1", "done", [a_run("worker", "failed", 0.25, error="overloaded"), a_run("worker", "done", 0.1)], "Added it", name="api"
 )
-REVIEWS = [a_run("reviewer", "done", 0.2, about="acme/api#7")]
-OVERVIEW = Overview([Request("req-1", "Build it", "working")], [BOSS, API], REVIEWS)
+OVERVIEW = Overview([Request("req-1", "Build it", "working")], [BOSS, API])
 
 
 def test_status_shows_each_agent_and_never_counts_an_unknown_cost_as_zero():
@@ -48,16 +47,15 @@ def test_status_shows_each_agent_and_never_counts_an_unknown_cost_as_zero():
     assert lines[0].split() == ["AGENT", "NAME", "REQUEST", "STATE", "RUNS", "COST", "LAST"]
     assert re.split(r"  +", lines[1]) == ["manager-1", "req-1", "working", "3", "$0.50", "Build the API"]
     assert re.split(r"  +", lines[2]) == ["worker-1", "api", "req-1", "done", "2", "$0.35", "Added it"]
-    assert re.split(r"  +", lines[3]) == ["acme/api#7", "reviewer", "done", "1", "$0.20"]
-    assert "Cost by request: req-1 $0.85, reviews $0.20" in lines
-    assert "Cost by role:    manager $0.50, reviewer $0.20, worker $0.35" in lines
+    assert "Cost by request: req-1 $0.85" in lines
+    assert "Cost by role:    manager $0.50, worker $0.35" in lines
     [total] = [line for line in lines if line.startswith("Total")]
-    assert total.startswith("Total: $1.05") and "2 runs still going or cut off" in total
-    assert render(Overview([], [], [])) == "Nothing is open, and nothing finished in the last 7 days."
+    assert total.startswith("Total: $0.85") and "2 runs still going or cut off" in total
+    assert render(Overview([], [])) == "Nothing is open, and nothing finished in the last 7 days."
 
 
 def test_status_of_one_request_shows_every_run():
-    text = render_request(Overview(OVERVIEW.requests, [BOSS, API], []))
+    text = render_request(Overview(OVERVIEW.requests, [BOSS, API]))
     rows = [re.split(r"  +", line) for line in text.splitlines()]
     assert text.startswith("req-1 (working): Build it\n")
     assert [row[1:] for row in rows if row[0].startswith("Dec 18")] == [
@@ -68,7 +66,7 @@ def test_status_of_one_request_shows_every_run():
         ["1 min", "worker-1 (api)", "done", "$0.10"],
     ]
     cut_off = a_member("worker-2", "working", [a_run("worker")], machine=None)
-    text = render_request(Overview(OVERVIEW.requests, [cut_off], []))
+    text = render_request(Overview(OVERVIEW.requests, [cut_off]))
     assert "no machine" in text and "crashed" in text, "no machine has it, so that run is not going on"
 
 
@@ -156,11 +154,11 @@ async def test_a_lost_lock_stops_the_work_after_a_run_but_a_lost_connection_does
     with pytest.raises(LockLost):
         await rt.end_run(run, "done", 0.5, lock=old)
 
-    async def no_connection(*args):
+    async def no_connection(*args, **more):
         raise OSError("connection refused")
 
     monkeypatch.setattr(rt.records, "end_run", no_connection)
-    await rt.end_run(run, "done", 0.5)
+    await rt.end_run(run, "done", 0.5, lock=old)
     assert "cost 0.5" in caplog.text and "connection refused" in caplog.text
 
 

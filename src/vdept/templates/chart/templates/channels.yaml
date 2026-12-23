@@ -1,0 +1,50 @@
+{{- /* One pod per channel adapter (R31). It gets the channel's tokens and the database, and no other key of the agents. */}}
+{{- range $name, $c := .Values.channels }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $.Values.project }}-channel-{{ $name }}
+  labels:
+    {{- include "vd.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $.Values.project }}-channel-{{ $name }}
+spec:
+  # One copy at a time: two could each start a request for a message that Slack sends twice.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $.Values.project }}-channel-{{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "vd.labels" $ | nindent 8 }}
+        app.kubernetes.io/name: {{ $.Values.project }}-channel-{{ $name }}
+    spec:
+      {{- with $.Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      containers:
+        - name: channel
+          image: {{ include "vd.image" (list $ $c.target) | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["vd", {{ $name | quote }}, "--path", "/dept"]
+          env:
+            {{- include "vd.env" $ | nindent 12 }}
+            - name: VD_DATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.secrets.name }}
+                  key: VD_DATABASE
+          envFrom:
+            - secretRef:
+                name: {{ $c.secret }}
+          {{- with $c.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

@@ -73,6 +73,9 @@ class PostgresRecords:
     async def latest_request(self, conversation: str) -> str | None:
         return await self.pool.fetchval("select id from requests where conversation = $1 order by created_at desc limit 1", conversation)
 
+    async def conversation(self, request_id: str) -> str | None:
+        return await self.pool.fetchval("select conversation from requests where id = $1", request_id)
+
     async def first_manager(self, request_id: str) -> Agent | None:
         row = await self.pool.fetchrow(f"select {AGENT} from agents where request_id = $1 and manager_id is null", request_id)
         return row and _agent(row)

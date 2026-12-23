@@ -90,6 +90,7 @@ def default_values(dept: Department, version: str, registry: str | None) -> dict
         },
         "keda": {"enabled": True, "pollingInterval": 15, "lagThreshold": 1},
         "agents": agents,
+        "channels": {c.adapter: {"target": c.target, "secret": c.credentials, "resources": {}} for c in dept.project.channels},
     }
 
 
@@ -119,6 +120,12 @@ def merge_values(generated: dict[str, Any], existing: dict[str, Any] | None, reg
         if existing_agents.get(name) and spec["alwaysOn"] != _was_always_on(existing_agents[name]):
             agent["minReplicas"] = spec["minReplicas"]
         agent.update({key: spec[key] for key in ("kind", "alwaysOn", "queues")})
+    # The same goes for its channels.
+    existing_channels = existing.get("channels") or {}
+    values["channels"] = {
+        name: _merge(spec, existing_channels.get(name) or {}) | {key: spec[key] for key in ("target", "secret")}
+        for name, spec in generated["channels"].items()
+    }
     return values
 
 

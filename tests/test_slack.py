@@ -1,0 +1,289 @@
+"""People write to the department in Slack (R31, R47). Slack is a small local server here, reached with its real client."""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+from contextlib import asynccontextmanager
+
+import pytest
+import yaml
+from aiohttp import web
+from conftest import make_backend, make_runtime
+from slack_sdk.errors import SlackApiError
+from test_flow import TIMEOUT, running
+from typer.testing import CliRunner
+
+from vdept.channels import slack
+from vdept.channels.terminal import send_request
+from vdept.cli import app
+from vdept.records.base import PERSON, Message
+
+DONE = "## Success criteria\n\n- [x] review: ok\n"
+
+
+class FakeSlack:
+    """One workspace, T1, where the app is the user UBOT."""
+
+    def __init__(self):
+        self.posts: list[dict] = []
+        self.refuse: list[str] = []  # errors for the next posts
+        self.confirmed: list[str] = []
+        self._changed = asyncio.Condition()
+        self._socket: web.WebSocketResponse | None = None
+        self._sent = 0
+
+    async def api(self, request: web.Request) -> web.Response:
+        method, token = request.match_info["method"], request.headers.get("Authorization", "")
+        if "bad" in token:
+            return web.json_response({"ok": False, "error": "invalid_auth"})
+        if method == "auth.test":
+            return web.json_response({"ok": True, "team_id": "T1", "user_id": "UBOT"})
+        if method == "apps.connections.open":
+            return web.json_response({"ok": True, "url": str(request.url.with_path("/socket").with_scheme("ws"))})
+        assert method == "chat.postMessage"
+        if self.refuse:
+            return web.json_response({"ok": False, "error": self.refuse.pop(0)})
+        self.posts.append(dict(await request.json() if request.content_type == "application/json" else await request.post()))
+        await self._tell()
+        return web.json_response({"ok": True, "ts": "9.9"})
+
+    async def socket(self, request: web.Request) -> web.WebSocketResponse:
+        self._socket = web.WebSocketResponse()
+        await self._socket.prepare(request)
+        await self._tell()
+        async for message in self._socket:
+            self.confirmed.append(message.json()["envelope_id"])
+            await self._tell()
+        return self._socket
+
+    async def _tell(self) -> None:
+        async with self._changed:
+            self._changed.notify_all()
+
+    async def until(self, condition) -> None:
+        async with asyncio.timeout(TIMEOUT), self._changed:
+            await self._changed.wait_for(condition)
+
+    async def say(self, text: str, ts: str, *, channel: str = "D1", thread: str | None = None, **extra) -> None:
+        """A person writes something. Returns once the adapter has confirmed it."""
+        self._sent += 1
+        envelope = f"envelope-{self._sent}"
+        kind = "im" if channel.startswith("D") else "channel"
+        event = {"type": "message", "channel": channel, "channel_type": kind, "user": "U1", "team": "T1", "text": text, "ts": ts}
+        event |= ({"thread_ts": thread} if thread else {}) | extra
+        await self.until(lambda: self._socket)
+        await self._socket.send_json({"type": "events_api", "envelope_id": envelope, "payload": {"event": event}})
+        await self.until(lambda: envelope in self.confirmed)
+
+    def texts(self, thread: str) -> list[str]:
+        return [post["markdown_text"] for post in self.posts if post["thread_ts"] == thread]
+
+
+@pytest.fixture
+async def workspace(monkeypatch):
+    fake = FakeSlack()
+    server = web.Application()
+    server.router.add_post("/api/{method}", fake.api)
+    server.router.add_get("/socket", fake.socket)
+    runner = web.AppRunner(server, shutdown_timeout=0.1)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    address = f"http://127.0.0.1:{runner.addresses[0][1]}/api/"
+    monkeypatch.setattr(slack, "AsyncWebClient", functools.partial(slack.AsyncWebClient, base_url=address))
+    yield fake
+    await runner.cleanup()
+
+
+@pytest.fixture(params=["memory", "real"])
+async def backend(request):
+    b = await make_backend(request, request.param)
+    yield b
+    await b.close()
+
+
+@asynccontextmanager
+async def connected(rt):
+    channel, client = await slack.connect(rt.backend, rt.names, rt.registry.managers(), "manager", "xoxb-1", "xapp-1")
+    delivering = asyncio.create_task(channel.deliver_forever())
+    try:
+        yield channel
+    finally:
+        delivering.cancel()
+        await asyncio.gather(delivering, return_exceptions=True)
+        await client.close()
+
+
+async def manager(request, call):
+    """Asks which currency, then finishes."""
+    if "A person sent a new request" in request.prompt:
+        await call("message_human", text="Which currency?", expects_reply=True)
+        return "waiting"
+    await call("update_plan", markdown=DONE)
+    return await call("finish", status="done", summary="Payments work" + (", in euros" if "euros" in request.prompt else ""))
+
+
+async def test_a_request_its_question_and_its_result_stay_in_one_thread(department, workspace, backend):
+    rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
+    async with running(rt, ["manager"]), connected(rt):
+        await workspace.say("Add payments &amp; <https://a.example/x|refunds>", "1.0")
+        await workspace.until(lambda: "Which currency?" in workspace.texts("1.0"))
+        await workspace.say("In euros", "1.1", thread="1.0")
+        await workspace.until(lambda: "**Done.** Payments work, in euros" in workspace.texts("1.0"))
+    [request] = (await backend.records.overview()).requests
+    assert request.text == "Add payments & https://a.example/x"
+    assert request.id in workspace.texts("1.0")[0] and "demo" in workspace.texts("1.0")[0], "the first answer names the project (R57)"
+    assert {post["channel"] for post in workspace.posts} == {"D1"}
+
+
+async def test_what_was_said_while_the_adapter_was_down_is_posted_when_it_is_back(department, workspace, backend):
+    rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
+    async with connected(rt):
+        await workspace.say("Add payments", "1.0")
+    async with running(rt, ["manager"]):
+        async with asyncio.timeout(TIMEOUT):
+            while not await backend.bus.pull(rt.names.humans_outbox, "another-reader", 0.1):
+                pass
+    assert "Which currency?" not in workspace.texts("1.0")
+    async with connected(rt):
+        await workspace.until(lambda: "Which currency?" in workspace.texts("1.0"))
+    count = len(workspace.posts)
+    async with connected(rt):
+        await workspace.say("Add refunds", "2.0")
+    assert len(workspace.posts) == count + 1, "what was posted is not posted again"
+
+
+async def test_a_message_that_slack_sends_again_counts_once(department, workspace, backend):
+    rt, _ = make_runtime(department, {}, backend=backend)
+    async with connected(rt):
+        await asyncio.gather(*(workspace.say("Add payments", "1.0") for _ in range(3)))
+        for _ in range(2):
+            await workspace.say("In euros", "1.1", thread="1.0")
+    [request] = (await backend.records.overview()).requests
+    assert len(workspace.posts) == 1
+    boss = await backend.records.first_manager(request.id)
+    mail = [await backend.bus.pull(rt.names.mailbox(boss.id), rt.names.mailbox_consumer(boss.id), 0.3) for _ in range(2)]
+    assert mail[0] and mail[1] is None
+
+
+async def test_in_a_channel_a_request_starts_with_a_mention_and_goes_on_without(department, workspace, backend):
+    rt, _ = make_runtime(department, {}, backend=backend)
+    async with connected(rt):
+        await workspace.say("Lunch?", "1.0", channel="C1")
+        await workspace.say("Sure", "1.1", channel="C1", thread="1.0")
+        assert (await backend.records.overview()).requests == []
+        await workspace.say("<@UBOT> Add payments", "2.0", channel="C1")
+        await workspace.say("In euros", "2.1", channel="C1", thread="2.0")
+    [request] = (await backend.records.overview()).requests
+    assert request.text == "Add payments"
+    message = await backend.records.get_message("msg-C1-2.1")
+    assert (message.text, message.request_id) == ("In euros", request.id)
+
+
+@pytest.mark.parametrize(
+    "extra", [{"bot_id": "B1"}, {"subtype": "message_changed"}, {"subtype": "channel_join"}, {"team": "T2"}, {"user_team": "T2"}]
+)
+async def test_only_people_in_the_workspace_start_requests(department, workspace, extra):
+    rt, _ = make_runtime(department, {})
+    async with connected(rt):
+        await workspace.say("Add payments", "1.0", **extra)
+    assert (await rt.records.overview()).requests == []
+
+
+async def test_an_answer_reaches_the_agent_that_asked(department, workspace):
+    rt, _ = make_runtime(department, {})
+    async with connected(rt):
+        await workspace.say("Add payments", "1.0")
+        [request] = (await rt.records.overview()).requests
+        boss = await rt.records.first_manager(request.id)
+        await workspace.say(f"{boss.id}: In euros", "1.1", thread="1.0")
+        await workspace.say("manager-0000000000: In dollars", "1.2", thread="1.0")
+    assert (await rt.records.get_message("msg-D1-1.1")).text == "In euros"
+    assert (await rt.records.get_message("msg-D1-1.2")).text == "manager-0000000000: In dollars", "no such agent here, so it is text"
+
+
+def test_only_agents_other_than_the_manager_are_named():
+    question = dict(type="human.question", request_id="req-1", from_="worker", to="human", reply_to="worker-1")
+    env = slack.Envelope(**question, payload={"text": "Which key?", "expects_reply": True})
+    assert slack.render(env, is_manager=True) == "Which key?"
+    assert slack.render(env, is_manager=False).startswith("`worker-1` (worker): Which key?")
+    assert slack.render(env, is_manager=False).endswith("start your message in this thread with `worker-1:`")
+
+
+async def test_files_are_not_dropped_silently(department, workspace):
+    rt, _ = make_runtime(department, {})
+    async with connected(rt):
+        await workspace.say("", "1.0", subtype="file_share", files=[{"id": "F1"}])
+        assert (await rt.records.overview()).requests == [] and "cannot open files" in workspace.texts("1.0")[0]
+        await workspace.say("Build this", "2.0", subtype="file_share", files=[{"id": "F1"}])
+    assert len((await rt.records.overview()).requests) == 1 and "only passed on the text" in workspace.texts("2.0")[0]
+
+
+async def test_the_person_is_told_when_a_message_cannot_be_saved(department, workspace, monkeypatch):
+    rt, _ = make_runtime(department, {})
+
+    async def broken(*_):
+        raise OSError("no database")
+
+    async with connected(rt):
+        monkeypatch.setattr(rt.records, "latest_request", broken)
+        await workspace.say("Add payments", "1.0")
+    assert "Please send it again" in workspace.texts("1.0")[0]
+
+
+async def test_a_post_that_fails_is_tried_again_unless_the_place_is_gone(department, workspace, monkeypatch):
+    monkeypatch.setattr(slack, "MAX_RETRY_SECONDS", 0.05)
+    rt, _ = make_runtime(department, {})
+    async with connected(rt):
+        await workspace.say("Add payments", "1.0")
+        [request] = (await rt.records.overview()).requests
+        boss = await rt.records.first_manager(request.id)
+
+        async def tell(text: str) -> None:
+            await rt.send_saved(await rt.records.add_message(Message(request.id, boss.id, PERSON, text)))
+
+        workspace.refuse = ["internal_error", "ratelimited"]
+        await tell("first")
+        await workspace.until(lambda: "first" in workspace.texts("1.0"))
+        workspace.refuse = ["is_archived"]
+        await tell("second")
+        await tell("third")
+        await workspace.until(lambda: "third" in workspace.texts("1.0"))
+    assert "second" not in workspace.texts("1.0")
+
+
+async def test_requests_from_a_terminal_are_not_posted(department, workspace):
+    rt, _ = make_runtime(department, {"manager": manager})
+    async with running(rt, ["manager"]), connected(rt):
+        await send_request(rt.backend, rt.names, "manager", "Add refunds", conversation="terminal:mac:/a")
+        await workspace.say("Add payments", "1.0")
+        await workspace.until(lambda: "Which currency?" in workspace.texts("1.0"))
+    assert {post["thread_ts"] for post in workspace.posts} == {"1.0"}
+
+
+@pytest.mark.parametrize("tokens", [("xoxb-bad", "xapp-1"), ("xoxb-1", "xapp-bad")])
+async def test_a_refused_token_stops_at_once(department, workspace, tokens):
+    rt, _ = make_runtime(department, {})
+    with pytest.raises(SlackApiError, match="invalid_auth"):
+        await asyncio.wait_for(slack.connect(rt.backend, rt.names, ["manager"], "manager", *tokens), TIMEOUT)
+
+
+def test_long_text_is_split_at_the_end_of_a_line():
+    assert slack.split("short") == ["short"]
+    assert slack.split("aaaa\nbbbb\ncc", 10) == ["aaaa\nbbbb", "cc"]
+    assert slack.split("x" * 25, 10) == ["x" * 10, "x" * 10, "x" * 5]
+
+
+def test_vd_slack_says_what_is_missing(department, monkeypatch):
+    for name in (slack.BOT_TOKEN, slack.APP_TOKEN):
+        monkeypatch.delenv(name, raising=False)
+    without = CliRunner().invoke(app, ["slack", "-p", str(department)])
+    assert without.exit_code == 1 and "no Slack channel" in without.output
+    project = yaml.safe_load((department / "project.yaml").read_text())
+    (department / "project.yaml").write_text(yaml.safe_dump(project | {"channels": [{"adapter": "slack", "target": "manager"}]}))
+    result = CliRunner().invoke(app, ["slack", "-p", str(department)])
+    assert result.exit_code == 1 and "SLACK_BOT_TOKEN and SLACK_APP_TOKEN" in result.output
+    assert "https://api.slack.com/apps?new_app=1&manifest_yaml=display_information%3A" in result.output

@@ -59,7 +59,7 @@ async def finish(call, summary: str = "ok") -> str:
 
 
 def goal_in(prompt: str) -> str:
-    return re.search(r"goal \w+", prompt)[0]
+    return re.search(r"goal (asked|nightly|[a-f])\b", prompt)[0]
 
 
 async def add(rt, *texts: str) -> None:
@@ -420,6 +420,10 @@ async def test_work_that_stops_without_a_result_is_not_forgotten(department, bac
         await until(lambda: is_empty(rt))
 
 
+async def shows(rt, text: str) -> bool:
+    return text in await ask(rt, "")
+
+
 async def test_a_question_answered_through_the_manager_does_not_hide_that_work_stopped(department, monkeypatch):
     monkeypatch.setattr(goals, "AT_REST", timedelta(seconds=0.5))
     turn_on(department)
@@ -436,9 +440,9 @@ async def test_a_question_answered_through_the_manager_does_not_hide_that_work_s
     rt, _ = make_runtime(department, {"manager": manager, "worker": worker})
     await add(rt, "goal a")
     async with running(rt):
-        await until(lambda: told(rt))
-        await asyncio.sleep(1.5)
-        assert await told(rt) == ["Which one?"] and "asks: Which one?" in await ask(rt, "")
+        await until(lambda: shows(rt, "asks: Which one?"))
+        await asyncio.sleep(1)
+        assert await told(rt) == ["Which one?"]
         [goal] = await rt.records.goals()
         await send_reply(rt.backend, rt.names, rt.registry.managers(), goal.request_id, "The first")
         await until(lambda: told_of(rt, "stopped without a result"))

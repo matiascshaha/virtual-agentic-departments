@@ -1,0 +1,23 @@
+id: answer-a-question
+suite: capability
+repos: {app: shop}
+desc: A question, not a change. The answer must be right and main must not move.
+
+request: |
+  A question about the shop app (repo `app`), so please change nothing: when I ask for a receipt with
+  a product that is not in the catalogue, which exit code do I get, and does the message go to stdout
+  or to stderr?
+
+person: |
+  You only want the answer.
+
+graders:
+  - type: state_check
+    expect: {merged: false, outcome: done, asked_person: false, report_mentions: ["\\b2\\b", "stderr|standard error"]}
+
+reference:
+  report: You get exit code 2, and the message goes to stderr.
+wrong:
+  - name: wrong-answer
+    report: You get exit code 1, and the message goes to stdout.
+    fails: [report]

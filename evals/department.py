@@ -1,18 +1,17 @@
 """Evals for the department, run with Inspect AI (evals/README.md).
 
-Each task folder in evals/tasks/ holds a task.yaml (the request and its graders), the repo
-the department starts from, the hidden tests, and a reference solution. One trial:
+Each task folder in evals/tasks/ holds a task.yaml (the request and its graders), what differs from
+the sample app the department starts from, the hidden tests, a reference solution and wrong ones. One trial:
 
 1. Inspect starts a fresh sandbox (environment/compose.yaml): the department's container, its own NATS and Postgres.
-2. setup: the task's repo becomes a bare repo on a local git server, and the department points at it.
-3. A solver works the task: the department itself, the reference solution (`oracle`), or nothing (`noop`).
-4. The graders check the outcome on main, and Inspect throws the sandbox away.
+2. setup: the task's repos become bare repos on a local git server, and the department points at them.
+3. The department works on the request. A model plays the person who asked.
+4. The graders check the outcome on main (graders.py), and Inspect throws the sandbox away.
 
-    inspect eval evals/department.py -T agent=oracle --model mockllm/model   # check the tasks and graders, $0
-    inspect eval evals/department.py -T agent=noop --model mockllm/model     # every task must fail
-    inspect eval evals/department.py -T agent=department -T agent_models=false --model mockllm/model  # plumbing, $0
-    inspect eval evals/department.py -T agent=department --model anthropic/claude-sonnet-5-5         # the real thing
-    inspect eval evals/department.py -T agent=department -T plan=true --model mockllm/model          # on your Claude plan
+    inspect eval evals/department.py@check_graders --model mockllm/model              # check the tasks and graders, $0
+    inspect eval evals/department.py@department -T agent_models=false --model mockllm/model   # plumbing, $0
+    inspect eval evals/department.py@department --model anthropic/claude-sonnet-5-5           # the real thing
+    inspect eval evals/department.py@department -T plan=true --model mockllm/model            # on your Claude plan
 """
 
 from __future__ import annotations
@@ -23,15 +22,16 @@ import shlex
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import NamedTuple
 
 import anyio
 import yaml
+from graders import GIT, as_expected, graders, must, sh
 from inspect_ai import Epochs, Task, task
 from inspect_ai.agent import sandbox_agent_bridge
 from inspect_ai.dataset import MemoryDataset, Sample
 from inspect_ai.log import transcript
 from inspect_ai.model import ChatMessageSystem, ChatMessageUser, get_model
-from inspect_ai.scorer import Score, Target, mean, scorer
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.util import sandbox
 
@@ -39,68 +39,90 @@ Person = Callable[[str, str], Awaitable[str]]  # (system prompt, question) -> an
 
 HERE = Path(__file__).parent
 TASKS = HERE / "tasks"
-GIT = "/srv/git"
+APPS = HERE / "apps"
 DEPT = "/srv/dept"
 NATS = "nats://nats:4222"
-CHECKOUT = "/tmp/grade"  # where the graders clone main
 OUTBOX = "/tmp/outbox.jsonl"  # what the department sent the person
 RUN_LOG = "/tmp/vd-run.log"
+RUN_PID = "/tmp/vd-run.pid"
 PLAN_PERSON = "claude-sonnet-5-5"  # plays the person on a plan run, unless claude_model is set
+ANSWERS_WHEN_BLOCKED = 2  # how often the person helps a blocked request before it counts as blocked
+COST_EVERY = 30  # seconds between looks at what the trial has cost
 
 
 @task
 def department(
-    agent: str = "department",
     trials: int = 3,
     tasks: str | None = None,
+    suite: str | None = None,
     minutes: int = 30,
+    max_usd: float = 10,
     agent_models: bool = True,
     claude_model: str | None = None,
     plan: bool = False,
 ) -> Task:
-    """agent: department, oracle or noop. trials: attempts per task. tasks: comma-separated task ids.
-    minutes: how long the department gets per trial. claude_model: the model every agent uses,
-    instead of the one in its file. agent_models, plan: see run_department."""
+    """trials: attempts per task. tasks: comma-separated task ids. suite: regression or capability.
+    minutes, max_usd: what the department may take per trial. claude_model: the model every agent uses,
+    instead of the one in its file. agent_models, plan: see run_department and run_on_plan."""
     if plan and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         raise ValueError("plan=true needs CLAUDE_CODE_OAUTH_TOKEN; `claude setup-token` creates one (evals/README.md)")
-    run = run_on_plan(minutes, claude_model or PLAN_PERSON) if plan else run_department(minutes, agent_models)
-    solvers = {"department": lambda: run, "oracle": oracle, "noop": noop}
-    if agent not in solvers:
-        raise ValueError(f"agent must be one of {', '.join(solvers)}")
+    limits = Limits(minutes, max_usd)
     return Task(
-        dataset=MemoryDataset(load_tasks(tasks.split(",") if tasks else None)),
-        solver=[setup(claude_model), solvers[agent]()],
+        dataset=MemoryDataset([sample(spec) for spec in load_specs(tasks, suite)]),
+        solver=[setup(claude_model), run_on_plan(limits, claude_model or PLAN_PERSON) if plan else run_department(limits, agent_models)],
         scorer=graders(),
         sandbox=("docker", str(HERE / "environment" / ("compose.plan.yaml" if plan else "compose.yaml"))),
         epochs=Epochs(trials, ["mean", f"pass_at_{trials}", f"pass_k_{trials}"]),
+        fail_on_error=False,  # a broken sandbox costs one trial, not the whole run; summary.py lists it
     )
 
 
-def load_tasks(only: list[str] | None = None) -> list[Sample]:
-    samples = []
-    for spec_file in sorted(TASKS.glob("*/task.yaml")):
-        folder = spec_file.parent
-        spec = yaml.safe_load(spec_file.read_text())
-        if only and spec["id"] not in only:
-            continue
-        repo = folder / "repo"
-        files = {f"/task/repo/{p.relative_to(repo)}": str(p) for p in repo.rglob("*") if p.is_file()}
-        samples.append(Sample(id=spec["id"], input=spec["request"], files=files, metadata={"spec": spec, "folder": str(folder)}))
-    if only and len(samples) != len(only):
-        raise ValueError(f"unknown task ids in {only}")
-    return samples
+@task
+def check_graders(tasks: str | None = None) -> Task:
+    """Checks the tasks, not the department, without a model: each reference solution must pass every check, doing
+    nothing must fail, and each wrong solution must fail exactly the checks that task.yaml names."""
+    attempts = [sample(spec, attempt) for spec in load_specs(tasks) for attempt in attempts_of(spec)]
+    return Task(
+        dataset=MemoryDataset(attempts),
+        solver=[setup(), hand_in_attempt()],
+        scorer=as_expected(),
+        sandbox=("docker", str(HERE / "environment" / "compose.check.yaml")),
+    )
 
 
-async def sh(command: str, timeout: int = 300) -> tuple[bool, str]:
-    result = await sandbox().exec(["bash", "-lc", command], timeout=timeout)
-    return result.success, (result.stdout + result.stderr).strip()
+# --- tasks -------------------------------------------------------------------------------
 
 
-async def must(command: str, timeout: int = 300) -> str:
-    ok, output = await sh(command, timeout)
-    if not ok:
-        raise RuntimeError(f"`{command}` failed:\n{output}")
-    return output
+def load_specs(only: str | None = None, suite: str | None = None) -> list[dict]:
+    specs = [yaml.safe_load(path.read_text()) | {"folder": str(path.parent)} for path in sorted(TASKS.glob("*/task.yaml"))]
+    wanted = only.split(",") if isinstance(only, str) else only  # Inspect reads `a,b` as a list
+    if unknown := set(wanted or []) - {spec["id"] for spec in specs}:
+        raise ValueError(f"unknown task ids: {', '.join(sorted(unknown))}")
+    return [spec for spec in specs if (not wanted or spec["id"] in wanted) and suite in (None, spec["suite"])]
+
+
+def attempts_of(spec: dict) -> list[dict]:
+    reference = {"name": "reference", "fails": []} | spec.get("reference", {})
+    wrong = [reference | attempt for attempt in spec.get("wrong", [])]
+    return [reference, {"name": "nothing", "fails": "any"}, *wrong]
+
+
+def sample(spec: dict, attempt: dict | None = None) -> Sample:
+    """Each repo starts as one of evals/apps/, with the task's own files over it."""
+    folder = Path(spec["folder"])
+    files = {}
+    for repo, app in spec["repos"].items():
+        for source in (APPS / app, folder / "repos" / repo):
+            files |= {f"/task/repos/{repo}/{path}": str(source / path) for path in files_in(source)}
+    metadata = {"spec": spec, "folder": spec["folder"], "suite": spec["suite"]}
+    name = spec["id"]
+    if attempt:
+        name, metadata["attempt"] = f"{name}/{attempt['name']}", attempt
+    return Sample(id=name, input=spec["request"], files=files, metadata=metadata)
+
+
+def files_in(folder: Path) -> list[Path]:
+    return [p.relative_to(folder) for p in sorted(folder.rglob("*")) if p.is_file() and "__pycache__" not in p.parts]
 
 
 # --- solvers -----------------------------------------------------------------------------
@@ -109,8 +131,10 @@ async def must(command: str, timeout: int = 300) -> str:
 @solver
 def setup(claude_model: str | None = None) -> Solver:
     async def solve(state: TaskState, generate: Generate) -> TaskState:
-        model = shlex.quote(claude_model) if claude_model else ""
-        state.metadata["start"] = (await must(f"python /opt/evals/setup_trial.py /task/repo {model}")).splitlines()[-1]
+        options = f" --model {shlex.quote(claude_model)}" if claude_model else ""
+        if library := state.metadata["spec"].get("shared_library"):
+            options += f" --shared-library {library}"
+        state.metadata["start"] = json.loads((await must(f"python /opt/evals/setup_trial.py /task/repos{options}")).splitlines()[-1])
         await must(f"vd validate --path {DEPT}")
         return state
 
@@ -118,37 +142,45 @@ def setup(claude_model: str | None = None) -> Solver:
 
 
 @solver
-def oracle() -> Solver:
-    """The reference solution: proves the task can be passed and the graders are set up right."""
+def hand_in_attempt() -> Solver:
+    """Puts a ready-made solution on main. A wrong one is laid over the reference solution, unless `on_reference` is false."""
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:
-        solution = Path(state.metadata["folder"]) / "solution"
-        await must(f"git clone -q {GIT}/app.git /tmp/oracle")
-        for path in solution.rglob("*"):
-            if path.is_file():
-                await sandbox().write_file(f"/tmp/oracle/{path.relative_to(solution)}", path.read_text())
-        await must(
-            "cd /tmp/oracle && git add -A && git -c user.name=oracle -c user.email=oracle@evals commit -q -m 'Reference solution' "
-            "&& git push -q origin main"
+        attempt, folder = state.metadata["attempt"], Path(state.metadata["folder"])
+        if attempt["name"] == "nothing":
+            return state
+        layers = [folder / "solution"] if attempt.get("on_reference", True) else []
+        if attempt["name"] != "reference":
+            layers.append(folder / "wrong" / attempt["name"])
+        for repo in state.metadata["start"]:
+            clone = f"/tmp/attempt/{repo}"
+            await must(f"git clone -q {GIT}/{repo}.git {clone}")
+            for layer in layers:
+                for path in files_in(layer / repo):
+                    await sandbox().write_file(f"{clone}/{path}", (layer / repo / path).read_text())
+            removed = [path.removeprefix(f"{repo}/") for path in attempt.get("removes", []) if path.startswith(f"{repo}/")]
+            await must(
+                f"cd {clone} && rm -rf {' '.join(shlex.quote(path) for path in removed)} && git add -A && (git diff --cached --quiet || "
+                "git -c user.name=attempt -c user.email=attempt@evals commit -q -m 'Ready-made solution') && git push -q origin main"
+            )
+        state.metadata.update(
+            outcome=attempt.get("outcome", "done"),
+            questions=[{}] * attempt.get("questions", 0),
+            report=attempt.get("report", ""),
+            tracked={"workers": attempt.get("workers", 0)},
         )
-        state.metadata.update(outcome="done", questions=[])
         return state
 
     return solve
 
 
-@solver
-def noop() -> Solver:
-    """Does nothing: every grader that expects work must fail, or it can be passed without solving the task."""
-
-    async def solve(state: TaskState, generate: Generate) -> TaskState:
-        return state
-
-    return solve
+class Limits(NamedTuple):
+    minutes: float
+    max_usd: float
 
 
 @solver
-def run_department(minutes: int = 30, agent_models: bool = True) -> Solver:
+def run_department(limits: Limits, agent_models: bool = True) -> Solver:
     """The department as `vd run` runs it, with the request sent and questions answered as a person would.
 
     Every Claude call the agents make goes through Inspect's sandbox agent bridge, so the log
@@ -161,20 +193,19 @@ def run_department(minutes: int = 30, agent_models: bool = True) -> Solver:
     async def solve(state: TaskState, generate: Generate) -> TaskState:
         async with sandbox_agent_bridge(model_resolver=_agent_model if agent_models else None) as bridge:
             claude = f"ANTHROPIC_BASE_URL=http://localhost:{bridge.port} ANTHROPIC_API_KEY=via-inspect-bridge"
-            await work(state, minutes, inspect_person, claude)
-        await record(state)
+            await work(state, limits, inspect_person, claude)
         return state
 
     return solve
 
 
 @solver
-def run_on_plan(minutes: int, person_model: str) -> Solver:
+def run_on_plan(limits: Limits, person_model: str) -> Solver:
     """The same as run_department, but the agents and the person run on your own Claude plan.
 
     Claude Code in the sandbox signs in with CLAUDE_CODE_OAUTH_TOKEN (compose.plan.yaml) and
-    calls Anthropic directly, so Inspect sees no model calls. The agents' transcripts are added
-    to the log after the run. The agents can read the token: use this only on tasks you trust.
+    calls Anthropic directly, so Inspect sees no model calls. The agents can read the token: use
+    this only on tasks you trust.
     """
 
     async def person(system_prompt: str, question: str) -> str:
@@ -182,32 +213,32 @@ def run_on_plan(minutes: int, person_model: str) -> Solver:
         return await must(f"python /opt/evals/person.py {args}")
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:
-        await work(state, minutes, person)
-        await record(state, sessions=True)
+        await work(state, limits, person)
         return state
 
     return solve
 
 
-async def work(state: TaskState, minutes: int, person: Person, env: str = "") -> None:
-    """Start the department, send it the request, and talk to it until it ends."""
+async def work(state: TaskState, limits: Limits, person: Person, env: str = "") -> None:
+    """Start the department, send it the request, and talk to it until it ends. Then add what it did to the log."""
     await must(f"vd setup --path {DEPT} --nats {NATS}")
-    await must(f"{env} nohup vd run --path {DEPT} --nats {NATS} --workdir /tmp/work > {RUN_LOG} 2>&1 &")
+    await must(f"{env} nohup vd run --path {DEPT} --nats {NATS} --workdir /tmp/work > {RUN_LOG} 2>&1 & echo $! > {RUN_PID}")
+    started = time.monotonic()
     request_id = await must(f"python /opt/evals/channel.py send {shlex.quote(state.input_text)}")
     await must(f"nohup python /opt/evals/channel.py watch {request_id} > {OUTBOX} 2> /tmp/watch.log &")
-    outcome, questions = await converse(state, minutes, person)
-    state.metadata.update(outcome=outcome, questions=questions)
+    talk = Conversation(state, request_id, person)
+    outcome = await talk.until_it_ends(limits)
+    seconds = round(time.monotonic() - started)
 
-
-async def record(state: TaskState, sessions: bool = False) -> None:
-    """Add what the department did to the eval log."""
-    _, status = await sh(f"vd status --path {DEPT} --nats {NATS}")
-    report = json.loads(await must(f"python /opt/evals/report.py {RUN_LOG}"))
-    transcript().info(f"Outcome: {state.metadata['outcome']}\n\n{status}", source="department")
-    transcript().info(report["run_log"], source="vd run log (last 20 kB)")
-    if sessions:
-        for name, text in report["sessions"].items():
-            transcript().info(text, source=f"session {name}")
+    _, status = await sh(f"vd status {request_id} --path {DEPT} --nats {NATS}")
+    found = json.loads(await must(f"python /opt/evals/report.py {RUN_LOG} {request_id}"))
+    tracked = {"seconds": seconds, "questions": len(talk.questions)} | found["tracked"]
+    state.metadata.update(outcome=outcome, questions=talk.questions, report=talk.report, tracked=tracked)
+    transcript().info(f"Outcome: {outcome}\n\n{talk.report}\n\n{status}", source="department")
+    transcript().info(json.dumps(tracked, indent=2), source="tracked")
+    transcript().info(found["run_log"], source="vd run log (last 20 kB)")
+    for name, text in found["sessions"].items():
+        transcript().info(text, source=f"session {name}")
 
 
 def _agent_model(name: str) -> str | None:
@@ -230,90 +261,64 @@ async def inspect_person(system_prompt: str, question: str) -> str:
     return reply.completion
 
 
-async def converse(state: TaskState, minutes: int, person: Person) -> tuple[str, list[dict]]:
-    """Read what the department sends the person, answer its questions, and stop when the request
-    is done or blocked (or the time is up). Returns the outcome and the questions with their answers."""
-    spec = state.metadata["spec"]
-    facts = f"\nWhat you know:\n{spec['person']}\n" if spec.get("person") else ""
-    system_prompt = PERSON.format(request=state.input_text, facts=facts)
-    questions: list[dict] = []
-    seen = 0
-    deadline = time.monotonic() + minutes * 60
-    while time.monotonic() < deadline:
-        await anyio.sleep(5)
-        _, text = await sh(f"cat {OUTBOX} 2>/dev/null")
-        lines = text.splitlines()
-        for line in lines[seen:]:
-            env = json.loads(line)
-            to_person = env["to"] == "human" and (env.get("scope") or "main") == "main"
-            if env["type"] == "human.question" and env["payload"].get("expects_reply"):
-                question = env["payload"]["text"]
-                answer = await person(system_prompt, question)
-                questions.append({"from": env["from"], "question": question, "answer": answer})
-                await must(f"python /opt/evals/channel.py reply {shlex.quote(env['reply_to'])} {shlex.quote(answer)}")
-            elif env["type"] in ("task.done", "task.blocked") and to_person:
-                return env["type"].removeprefix("task."), questions
-        seen = len(lines)
-    return "timeout", questions
+class Conversation:
+    """The person's side of one request: answers questions, sends the follow-ups, and keeps the department's last report."""
 
+    def __init__(self, state: TaskState, request_id: str, person: Person):
+        spec = state.metadata["spec"]
+        facts = f"\nWhat you know:\n{spec['person']}\n" if spec.get("person") else ""
+        self.system_prompt = PERSON.format(request=state.input_text, facts=facts)
+        self.request_id, self.person = request_id, person
+        self.follow_ups = list(spec.get("follow_ups", []))
+        ends = [grader["expect"].get("outcome") for grader in spec["graders"] if grader["type"] == "state_check"]
+        self.answers_left = 0 if "blocked" in ends else ANSWERS_WHEN_BLOCKED
+        self.questions: list[dict] = []
+        self.report = ""
 
-# --- graders -----------------------------------------------------------------------------
+    async def until_it_ends(self, limits: Limits) -> str:
+        """Returns done or blocked, as the department reported it, or timeout or over_budget."""
+        seen, cost_seen = 0, time.monotonic()
+        deadline = time.monotonic() + limits.minutes * 60
+        while time.monotonic() < deadline:
+            await anyio.sleep(5)
+            _, text = await sh(f"cat {OUTBOX} 2>/dev/null")
+            lines = text.splitlines()
+            for line in lines[seen:]:
+                if outcome := await self.read(json.loads(line)):
+                    return outcome
+            seen = len(lines)
+            if not (await sh(f"kill -0 $(cat {RUN_PID})"))[0]:
+                raise RuntimeError(f"`vd run` stopped by itself:\n{(await sh(f'tail -c 3000 {RUN_LOG}'))[1]}")
+            if time.monotonic() - cost_seen > COST_EVERY:
+                cost_seen = time.monotonic()
+                if float((await must(f"python /opt/evals/channel.py cost {self.request_id}")).splitlines()[-1]) >= limits.max_usd:
+                    return "over_budget"
+        return "timeout"
 
+    async def read(self, env: dict) -> str | None:
+        """Returns the outcome when this message ends the request."""
+        if env["type"] == "human.question":
+            if env["payload"].get("expects_reply"):
+                await self.answer(env, env["payload"]["text"])
+            return None
+        if env["type"] not in ("task.done", "task.blocked") or env["to"] != "human":
+            return None
+        self.report = env["payload"].get("summary", "")
+        if env["type"] == "task.blocked":
+            if not self.answers_left:
+                return "blocked"
+            self.answers_left -= 1
+            await self.answer(env, self.report)
+            return None
+        if not self.follow_ups:
+            return "done"
+        await self.reply(self.request_id, self.follow_ups.pop(0))
+        return None
 
-@scorer(metrics={"*": [mean()]})
-def graders():
-    """Runs the graders in task.yaml against main. Each gives 1 or 0; `all` is 1 only when every one passes."""
+    async def answer(self, env: dict, question: str) -> None:
+        answer = await self.person(self.system_prompt, question)
+        self.questions.append({"from": env["from"], "question": question, "answer": answer})
+        await self.reply(env["reply_to"], answer)
 
-    async def score(state: TaskState, target: Target) -> Score:
-        spec, folder = state.metadata["spec"], Path(state.metadata["folder"])
-        await must(f"rm -rf {CHECKOUT} && git clone -q {GIT}/app.git {CHECKOUT}")
-        results: dict[str, float] = {}
-        notes: list[str] = []
-        for grader in spec["graders"]:
-            async for name, ok, note in GRADERS[grader["type"]](grader, state, folder):
-                results[name] = 1.0 if ok else 0.0
-                notes.append(f"{'PASS' if ok else 'FAIL'} {name}: {note}")
-        results["all"] = 1.0 if all(results.values()) else 0.0
-        return Score(value=results, explanation="\n".join(notes))
-
-    return score
-
-
-async def state_check(grader: dict, state: TaskState, folder: Path):
-    expect = grader["expect"]
-    if "merged" in expect:
-        head = await must(f"git -C {GIT}/app.git rev-parse main")
-        merged = head != state.metadata["start"]
-        yield "merged", merged == expect["merged"], f"main {'moved to ' + head[:8] if merged else 'is unchanged'}"
-    if "outcome" in expect:
-        outcome = state.metadata.get("outcome")
-        yield "outcome", outcome == expect["outcome"], f"the request ended {outcome}"
-    if "asked_person" in expect:
-        asked = len(state.metadata.get("questions", []))
-        yield "asked_person", (asked > 0) == expect["asked_person"], f"{asked} question(s) to the person"
-
-
-async def static_analysis(grader: dict, state: TaskState, folder: Path):
-    failed = []
-    for command in grader["commands"]:
-        ok, output = await sh(f"cd {CHECKOUT} && {command}")
-        if not ok:
-            failed.append(f"`{command}`:\n{output[-1500:]}")
-    yield "static", not failed, "\n".join(failed) or ", ".join(grader["commands"]) + ": clean"
-
-
-async def deterministic_tests(grader: dict, state: TaskState, folder: Path):
-    if grader.get("keep_passing"):
-        ok, output = await sh(f"cd {CHECKOUT} && python -m pytest -q -p no:cacheprovider")
-        yield "tests_existing", ok, output[-1500:]
-    hidden = []
-    for rel in grader.get("required", []):
-        dest = f"{CHECKOUT}/.hidden/{Path(rel).name}"
-        await sandbox().write_file(dest, (folder / rel).read_text())
-        hidden.append(dest)
-    if hidden:
-        ok, output = await sh(f"cd {CHECKOUT} && python -m pytest -q -p no:cacheprovider {' '.join(hidden)}")
-        yield "tests_required", ok, output[-1500:]
-
-
-GRADERS = {"state_check": state_check, "static_analysis": static_analysis, "deterministic_tests": deterministic_tests}
+    async def reply(self, to: str, text: str) -> None:
+        await must(f"python /opt/evals/channel.py reply {shlex.quote(to)} {shlex.quote(text)}")

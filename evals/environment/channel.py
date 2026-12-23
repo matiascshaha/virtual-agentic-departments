@@ -1,10 +1,10 @@
-"""The person's side of the department in a trial: what `vd ask` and `vd reply` do, in a form
-the eval can read (evals/README.md).
+"""The person's side of the department in a trial: what `vd ask`, `vd reply` and `vd status` do, in a
+form the eval can read (evals/README.md).
 
     python channel.py send TEXT              prints the request id
-    python channel.py watch REQUEST_ID       prints every message for the person, one JSON per line,
-                                             until the request is done
-    python channel.py reply AGENT TEXT       answers a question
+    python channel.py watch REQUEST_ID       prints every message for the person, one JSON per line, until it is stopped
+    python channel.py reply TO TEXT          answers an agent, or follows up on a request
+    python channel.py cost REQUEST_ID        prints what the finished runs cost so far, in dollars
 """
 
 import asyncio
@@ -15,7 +15,7 @@ from pathlib import Path
 import yaml
 
 from vdept.backends.nats import nats_backend
-from vdept.channels.terminal import is_final, outbox, send_reply, send_request
+from vdept.channels.terminal import outbox, send_reply, send_request
 from vdept.messages.naming import Names
 from vdept.records.postgres import open_records
 
@@ -35,8 +35,9 @@ async def main(command: str, *args: str) -> None:
         elif command == "watch":
             async for env in outbox(backend.bus, names, args[0], from_start=True):
                 print(env.model_dump_json(by_alias=True), flush=True)
-                if is_final(env):
-                    break
+        elif command == "cost":
+            overview = await backend.records.overview(args[0])
+            print(sum(run.cost_usd or 0 for member in overview.members for run in member.runs))
         else:
             raise SystemExit(f"unknown command {command!r}")
     finally:

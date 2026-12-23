@@ -2,7 +2,7 @@
 
 Every agent: list_agents, describe_agent, send_message, message_human.
 Workers: answer_on_pull_request, finish_task.
-Managers: check_agents, assign_task, delegate_scope, update_plan, open_pull_request, answer_on_pull_request, check_criteria, finish.
+Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, open_pull_request, answer_on_pull_request, check_criteria, finish.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from ..records.base import PERSON, Agent, LockLost, Message, Pull, Task, TooMany
 from .criteria import check_criteria
 from .gate import ROUNDS, feedback, in_words, try_change
 from .mail import next_message
-from .plan import plan_file, push_context
+from .plan import REQUIREMENTS, plan_file, push_context
 from .pull_news import look
 from .pull_requests import hand_in, open_pulls
 from .shared import Outcome, Turn
@@ -317,17 +317,45 @@ def _update_plan(turn: Turn) -> ToolSpec:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(args["markdown"].rstrip() + "\n")
         saved = f"Plan saved to {path.relative_to(turn.context.path)}"
-        if problem := await push_context(turn.rt, turn.context, f"{turn.me.label}: plan update"):
+        pushed = await push_context(turn.rt, turn.context, f"{turn.me.label}: plan update")
+        if pushed.problem:
             return (
-                f"{saved}, but workers cannot read it yet, because the push failed: {problem}\nIt is tried again at the end of this turn."
+                f"{saved}, but workers cannot read it yet, because the push failed: {pushed.problem}\n"
+                "It is tried again at the end of this turn."
             )
-        return f"{saved} and pushed: a worker that starts now reads it."
+        return f"{saved} and pushed: a worker that starts now reads it." + (f" {OVERTAKEN}" if pushed.overtaken else "")
 
     return ToolSpec(
         "update_plan",
         "Replace your plan file with this markdown. Keep the '## Conventions' and the '## Success criteria' checklist in it. "
         "A worker reads the plan when it starts, so save it before you assign the work.",
         schema({"markdown": {"type": "string"}}),
+        handler,
+    )
+
+
+OVERTAKEN = (
+    f"Another request changed context/{REQUIREMENTS} at the same time. Where you both changed the same lines, theirs were kept. Read it "
+    "again now: put back what is missing of yours, give a new requirement a free ID, and see whether theirs contradicts your request."
+)
+
+
+def _save_requirements(turn: Turn) -> ToolSpec:
+    async def handler(args: dict) -> str:
+        if turn.context is None:
+            raise ToolError("this project has no context_repo in project.yaml, so there is nowhere to keep its requirements")
+        if not (turn.context.path / REQUIREMENTS).is_file():
+            raise ToolError(f"there is no context/{REQUIREMENTS} yet: write it first")
+        pushed = await push_context(turn.rt, turn.context, f"{turn.me.label}: requirements")
+        if pushed.problem:
+            raise ToolError(f"the requirements could not be pushed, so other requests do not see them yet: {pushed.problem}")
+        return OVERTAKEN if pushed.overtaken else "The requirements are shared: every request and every worker that starts now reads them."
+
+    return ToolSpec(
+        "save_requirements",
+        f"Share your changes to context/{REQUIREMENTS}, the project's requirements, with every other request. Edit the file first, then call "
+        "this at once, before you plan the work.",
+        schema({}),
         handler,
     )
 
@@ -489,6 +517,7 @@ def manager_tools(turn: Turn) -> list[ToolSpec]:
         _check_agents(turn),
         _assign_task(turn),
         _delegate_scope(turn),
+        _save_requirements(turn),
         _update_plan(turn),
         _open_pull_request(turn),
         _answer_on_pull_request(turn),

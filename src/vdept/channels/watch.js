@@ -89,7 +89,7 @@ function swarm(width, room) {
   }
   const weight = (request) => Math.min(6, 2 + request.agents.length * 0.6);
   const heights = rows.map((row) => Math.max(...row.map((request) => (isCrowd(request) ? inRows(request, width, 0, {}) : 230 + request.agents.length * 14))));
-  const spare = Math.max(0, room - heights.reduce((a, b) => a + b, 0)) / Math.max(1, rows.length);
+  const spare = Math.min(120, Math.max(0, room - heights.reduce((a, b) => a + b, 0)) / Math.max(1, rows.length)); // more would tear a title from its agents
   let top = 0;
   rows.forEach((row, i) => {
     const height = heights[i] + spare, total = row.reduce((sum, request) => sum + weight(request), 0);

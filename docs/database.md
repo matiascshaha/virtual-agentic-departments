@@ -42,6 +42,7 @@ erDiagram
     agents ||--o{ runs : "does"
     tasks |o--o{ runs : "is tried in"
     requests ||--o{ messages : "has"
+    requests ||--o{ main_failures : "is started by"
     agents ||--o{ session_entries : "remembers in"
 ```
 
@@ -56,7 +57,7 @@ session is its memory across runs.
 | `text` | Build the payments page | What the person wrote |
 | `status` | `working` | `working`, `blocked` or `done` |
 | `conversation` | `terminal:my-mac:/Users/me/shop` | Where the person wrote it (section 5) |
-| `by_itself` | `true` | Nobody asked for it at that moment: it came from the backlog or a schedule. Such a request waits at the daily limit (R62) |
+| `by_itself` | `true` | Nobody asked for it at that moment: it came from the backlog, a schedule or an event. Such a request waits at the daily limit (R62) |
 | `asked_at` | | When the person last wrote to one of its agents. After that, it does not wait at the limit that day |
 | `created_at`, `finished_at` | | |
 
@@ -153,6 +154,15 @@ of the same agent.
 | `looked_at`, `created_at` | | Every manager's machine looks, but each pull request is due only once a minute |
 
 Repos that are not on GitHub have none.
+
+### `main_failures`: when did a failing main put us to work?
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `repo`, `number` | `backend`, 3 | Together the key. The number counts up for each repo, so only one machine can save the next one |
+| `jobs` | `[[456931515, "Test (macos-latest)", 49894254573]]` | What failed: the workflow, the job and the run on GitHub. An empty name is the workflow file itself |
+| `request_id` | `req-42` | The request that was started, or whose manager was told again |
+| `created_at` | | At most 3 in 24 hours for each repo (R63) |
 
 ### `messages`: who said what to whom?
 
@@ -267,7 +277,7 @@ conversation.
   `slack:<workspace>:<channel>:<thread>`, which also tells the adapter where to post the answers.
 - **A goal of the backlog (R61):** the thread of the message that added it. When that was written inside another thread, or in the
   terminal, it goes as for a schedule.
-- **A schedule (R39):** the conversation is `slack-channel:<channel>` until the first message about the request opens a
+- **A schedule or an event (R39, R63):** the conversation is `slack-channel:<channel>` until the first message about the request opens a
   thread there, and then that thread's. Without a Slack channel it is empty.
 - **Terminal:** `vd ask` starts a request. `vd reply "Also add refunds"` goes to the latest request
   sent from that folder on that computer. `--to` names another request, or one agent.

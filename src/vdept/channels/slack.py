@@ -36,7 +36,7 @@ MAX_EARLIER = 50  # messages of a thread that a new request brings along
 MAX_RETRY_SECONDS = 300
 FROM_PEOPLE = {None, "file_share", "thread_broadcast"}  # other kinds are edits, joins and the like
 GONE = {"channel_not_found", "is_archived", "not_in_channel", "cannot_reply_to_message"}  # trying again does not help
-TO_OPEN = "slack-channel:"  # then a channel id: the conversation of a request that started by itself (R39, R61) until its first message opens a thread
+TO_OPEN = "slack-channel:"  # then a channel id: the conversation of a request that started by itself until its first message opens a thread
 
 log = logging.getLogger("vdept")
 

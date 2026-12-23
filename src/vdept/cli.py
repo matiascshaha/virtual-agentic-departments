@@ -483,15 +483,15 @@ def backlog(
     async def main() -> None:
         project, _, backend = await _bus(path.resolve(), nats_url, database)
         commands, command = BacklogCommands(backend, project, managers, start="vd backlog"), parse(" ".join(words or []))
-        channel = project.backlog and project.backlog.slack_channel
+        thread = project.backlog and project.backlog.conversation
         try:
-            answer = await commands.answer(command, f"slack-channel:{channel}" if channel else None)
+            answer = await commands.answer(command, thread)
         finally:
             await backend.close()
         if command is None:
             _fail(answer)
         typer.echo(answer)
-        if command.name == "add" and not channel:
+        if command.name == "add" and not thread:
             typer.echo("`vd backlog` shows how it is doing. To hear of it in Slack, add it there or set backlog.slack_channel.")
 
     asyncio.run(main())

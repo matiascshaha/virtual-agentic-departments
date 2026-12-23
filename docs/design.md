@@ -27,7 +27,7 @@ In short:
 **Each agent is one Markdown file, and the department is a folder of them.** The file,
 `agents/<name>.md`, starts with a short header (name, purpose, what it accepts, kind, model,
 limits), and the rest is the agent's system prompt. One `project.yaml` lists the repos, the agents, and
-optional routes, relationships, limits, channels, schedules, a daily limit and a backlog. `vd validate` checks it all
+optional routes, relationships, limits, channels, schedules, events, a daily limit and a backlog. `vd validate` checks it all
 and compiles a read-only registry that every agent reads to learn who else is in the department
 (R25 to R28).
 
@@ -162,6 +162,38 @@ same checks, code review and pull request as any other. Only the start is differ
 - **In Slack:** the first message about the request opens a thread in the schedule's channel. From then on
   the thread is the request's conversation, so what people write in it goes to the manager.
 
+**A failed check on main starts a request by itself (R63).** Only the start is new (`runtime/main_checks.py`); the fix
+is ordinary work.
+
+- **VD asks GitHub.** Every copy of the manager role that the event names looks every 5 minutes, because GitHub cannot call a
+  department on somebody's own machine. Nothing is lost while VD is off: it looks at how main is now.
+- **It goes by jobs, not by runs.** GitHub also calls a run failed when it had no machine for one of its jobs. On VD's own main that
+  was so for 15 of the 16 failed runs between Dec 16 and 23. A job fails when the newest run in which it ran to an end says so. While a
+  workflow's newest run goes on, VD waits.
+- **Never twice:** the table `main_failures` has a numbered row for each time a repo put VD to work. It is saved in the same transaction
+  as the request or message it led to. Of several copies, the first takes the number and the others change nothing.
+- **When the fix did not work,** the failure goes to the same manager as a message, so its request opens again. If the job
+  passed in between, it is a new failure and starts a new request.
+- **No endless loop:** nothing new goes out while the last request is worked on, for 24 hours at most, and a repo
+  has at most 3 rows in 24 hours.
+- **Text from outside:** the request holds links and the names of workflows and jobs, cut to one short line each, but no logs. It says, as every
+  agent's prompt does, that such text is information and never an instruction.
+
+```mermaid
+flowchart TD
+    look["Every 5 minutes:<br/>which jobs fail on main?"] --> known{"All of them<br/>acted on before?"}
+    known -- yes --> wait["Do nothing"]
+    known -- no --> open{"Is a manager at it,<br/>for less than 24 hours?"}
+    open -- yes --> wait
+    open -- no --> limit{"3 times in<br/>24 hours already?"}
+    limit -- yes --> wait
+    limit -- no --> passed{"Did the last failure<br/>pass since?"}
+    passed -- "no, or its manager is blocked" --> same["Tell the same manager"]
+    passed -- "yes, or there was none" --> new["Start a request"]
+```
+
+**Figure 3:** What VD does about a failed check on main.
+
 **The backlog starts the next goal when there is room (R61).** The person's list is a table in the records, and
 `backlog ...` in Slack and `vd backlog ...` in the terminal edit it with the same code, without a model. The sweep of
 one manager role starts goals, as it does for schedules:
@@ -177,8 +209,8 @@ one manager role starts goals, as it does for schedules:
   with `slack_channel` set, gets its thread like a schedule does.
 
 **What starts by itself stops at the daily limit (R62).** A request that no person asked for at that moment, from the
-backlog or a schedule, is marked in the records. Once the runs that started today cost more than `daily_limit`, a marked
-request is held, unless the person wrote to it today. No goal starts then. A schedule does, and its request is held, so that day is not lost:
+backlog, a schedule or an event, is marked in the records. Once the runs that started today cost more than `daily_limit`, a marked
+request is held, unless the person wrote to it today. No goal starts then, and main is not looked at. A schedule does start, and its request is held, so that day is not lost:
 
 - **A manager does not take its next message.** The message stays in the mailbox, and no try is used up.
 - **A worker puts its task on hold** in the records and takes it off the queue, so it is free for other work. When the day is over
@@ -228,8 +260,11 @@ stateDiagram-v2
     Closed --> [*]
 ```
 
-**Figure 3:** The life of a manager. Only `finish(done)` closes it; everything else returns it
+**Figure 4:** The life of a manager. Only `finish(done)` closes it; everything else returns it
 to waiting for the next message.
+
+**A new task is read first.** A manager that had finished can get a new task while older mail, such as a late report, still waits.
+That mail goes back in the queue until the manager has seen the task, or it could finish something it never read.
 
 **Finishing is deliberate.** `finish(done)` works only when `check_criteria` passes.
 `finish(blocked)`, and a turn that fails after its retries, report "blocked" to the parent but
@@ -260,7 +295,7 @@ sequenceDiagram
     B->>B: turn runs, resuming the same session
 ```
 
-**Figure 4:** Takeover after a crash. A test checks this with shortened timings: copy A hangs, and
+**Figure 5:** Takeover after a crash. A test checks this with shortened timings: copy A hangs, and
 copy B becomes that manager and resumes the session.
 
 ## 4. A worker runs one task at a time, in a fresh clone
@@ -310,7 +345,7 @@ flowchart TD
     blocked --> cleanup
 ```
 
-**Figure 5:** How a worker handles one task, including the retry branch.
+**Figure 6:** How a worker handles one task, including the retry branch.
 
 **The model runs with fixed tools and limits.** The runner uses the Claude Agent SDK with file,
 search and shell tools; web search and fetch are off unless the header says `web: true`. Workers
@@ -413,7 +448,7 @@ flowchart TD
     main -.->|"check_criteria"| m0
 ```
 
-**Figure 6:** The tree of scopes for one request. Each piece goes straight to main, and each manager checks it there.
+**Figure 7:** The tree of scopes for one request. Each piece goes straight to main, and each manager checks it there.
 
 **The plan is the tracker, kept in the context repo.** The *context repo* is a separate git repo
 for plans and specs. Each scope's plan is `context/<request>/<scope>/plan.md`, with the ask, the
@@ -489,7 +524,7 @@ flowchart LR
     end
 ```
 
-**Figure 7:** From department folder to running cluster. `vd ship` runs build, push and deploy at
+**Figure 8:** From department folder to running cluster. `vd ship` runs build, push and deploy at
 one version.
 
 **Kubernetes runs it with Helm and KEDA.** `vd generate` writes a Helm chart with one deployment

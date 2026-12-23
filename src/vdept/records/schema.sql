@@ -95,6 +95,17 @@ create table if not exists pull_requests (
 create index if not exists pull_requests_agent_id on pull_requests (agent_id);
 create index if not exists pull_requests_open on pull_requests (created_at) where status = 'open';
 
+-- jobs: a list of [workflow id, job name, run id].
+create table if not exists main_failures (
+    repo text not null,
+    number integer not null,
+    jobs jsonb not null,
+    request_id text not null references requests,
+    created_at timestamptz not null default now(),
+    primary key (repo, number)
+);
+create index if not exists main_failures_request_id on main_failures (request_id);
+
 create table if not exists messages (
     id text primary key,
     request_id text not null references requests,

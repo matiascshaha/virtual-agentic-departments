@@ -109,8 +109,8 @@ Main `project.yaml` keys: `repos`, `shared_library` (the repo for code more than
 service uses), `context_repo` (where plans and specs live), `agents`, `routes` (where a
 result goes next), `relationships` (who may message whom; leave it out and anyone can
 message anyone), `limits` (`max_depth` levels of managers, `max_reports` agents at work per manager),
-`channels` (see [Slack](#slack)), `schedules` (see [Schedules](#schedules)), `backlog` (see [Backlog](#backlog)) and
-`daily_limit` (see [Daily limit](#daily-limit)).
+`channels` (see [Slack](#slack)), `schedules` (see [Schedules](#schedules)), `events` (see [Events](#events)),
+`backlog` (see [Backlog](#backlog)) and `daily_limit` (see [Daily limit](#daily-limit)).
 
 ## Slack
 
@@ -175,6 +175,31 @@ While the last request is still open, for example because a pull request waits f
 department was off at that time, it starts once it is back. So a schedule you add after its time today starts
 right away. Every start costs money, like any other request. To stop it, remove the schedule and restart `vd run`.
 
+## Events
+
+An event starts a request without anyone asking. There is one kind so far: a check that fails on the main branch of one of
+your GitHub repos.
+
+```yaml
+events:
+  - when: main-fails
+    target: manager              # a manager that is always on
+    slack_channel: C0123456789   # optional: where it gets a thread, as for a schedule
+```
+
+VD looks at the GitHub Actions runs that pushes to main started, every 5 minutes. When a job failed, a manager gets a request with links
+to what failed, and the fix comes as a pull request for you to merge. If main fails already when you turn this on, it
+starts right away.
+
+- **One request for one failure.** What fails while a manager works on that request is looked at when it is done, or after 24 hours.
+- **When the fix did not work,** the same manager goes on with its memory.
+- **At most 3 times in 24 hours for each repo.** The third time, the manager is told to explain to you what it could not fix.
+- **Not seen:** other CI services, runs that a push to main did not start, such as nightly ones, and a job that hangs until its `timeout-minutes`,
+  which GitHub reports as cancelled.
+
+Each start costs money, like any other request. Agents read the logs of what failed. On a public repo, others may have
+written part of that text, so mind what your agents can reach ([Secrets](#secrets)). To stop it, remove the event and restart `vd run`.
+
 ## Backlog
 
 The backlog is your list of goals. The department starts the next one by itself whenever it has room, also while you are
@@ -210,8 +235,8 @@ the manager, like in any request.
 
 ## Daily limit
 
-Once the department has spent `usd` today, work that it started by itself, from the backlog or a schedule, waits until
-midnight in `time_zone`. Nothing is lost, and you are told once. What you ask for goes on, and so does a goal or a
+Once the department has spent `usd` today, work that it started by itself, from the backlog, a schedule or an event, waits
+until midnight in `time_zone`. Nothing is lost, and you are told once. What you ask for goes on, and so does a goal or a
 scheduled request you write to that day.
 
 - **All work counts,** also what you ask for. The dollars are Claude Code's own estimates at API prices, so with a Claude
@@ -399,7 +424,7 @@ keep them is up to you.
 
 - **Repository access:** only the department's repos (project.yaml) and its context repo.
 - **Permissions:** Contents and Pull requests read and write. Add Workflows read and write only
-  if agents should edit `.github/workflows`.
+  if agents should edit `.github/workflows`, and Actions read if you use [events](#events).
 - **Expiration:** set one and renew it. A token that expires stops pushes, not the department.
 
 Pushes and pull requests show up as the token's owner; commits keep each agent's name. Any
@@ -491,7 +516,7 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
 5. The manager hears when each piece is merged. When all of them are, `check_criteria` runs on main, and the manager reports done:
    to its parent manager, or to you.
 
-VD looks at pull requests only while a manager is running, which is always, unless you set `always_on: false`.
+VD looks at pull requests and at main only while a manager is running, which is always, unless you set `always_on: false`.
 
 If a manager copy dies, its lock runs out and another copy takes over. It picks
 up the plan from git and the conversation from the session store. A failed task is

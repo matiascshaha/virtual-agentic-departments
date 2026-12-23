@@ -23,9 +23,11 @@ from .base import (
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
+    FailedJob,
     Goal,
     Lock,
     LockLost,
+    MainFailure,
     Member,
     Message,
     Overview,
@@ -78,7 +80,7 @@ class PostgresRecords:
 
     async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None, by_itself: bool = False) -> bool:
         async with self._changing() as db:
-            return await _add_request(db, text, manager, task, conversation, by_itself)
+            return await _create_request(db, text, manager, task, conversation, by_itself)
 
     async def latest_request(self, conversation: str) -> str | None:
         return await self.pool.fetchval("select id from requests where conversation = $1 order by created_at desc limit 1", conversation)
@@ -152,7 +154,7 @@ class PostgresRecords:
             if goal is None or {row["request_id"] for row in at_work} != set(seen):
                 return None
             task = replace(task, instructions=goal["text"])
-            await _add_request(db, goal["text"], manager, task, goal["conversation"], by_itself=True)
+            await _create_request(db, goal["text"], manager, task, goal["conversation"], by_itself=True)
             await db.execute("update goals set request_id = $2 where number = $1", number, manager.request_id)
             return task
 
@@ -450,6 +452,31 @@ class PostgresRecords:
             )
             return [await _deliver(db, message) for message in tell] if changed else []
 
+    async def main_failures(self, repo: str) -> list[MainFailure]:
+        rows = await self.pool.fetch(
+            """select repo, number, jobs, request_id, extract(epoch from now() - created_at)::float8 as seconds_ago
+               from main_failures where repo = $1 order by number desc""",
+            repo,
+        )
+        return [MainFailure(**{**dict(row), "jobs": [FailedJob(*job) for job in json.loads(row["jobs"])]}) for row in rows]
+
+    async def start_for_failure(self, failure: MainFailure, manager: Agent, task: Task, conversation: str | None = None) -> bool:
+        with contextlib.suppress(asyncpg.UniqueViolationError):  # raised past the transaction, so all of it is undone
+            async with self._changing() as db:
+                await _create_request(db, task.instructions, manager, task, conversation, by_itself=True)
+                await _add_failure(db, failure)
+                return True
+        return False
+
+    async def tell_about_failure(self, failure: MainFailure, message: Message) -> Task | Message | None:
+        with contextlib.suppress(asyncpg.UniqueViolationError):
+            async with self._changing() as db:
+                await _keep(db, message.recipient)
+                to_send = await _deliver(db, message)
+                await _add_failure(db, failure)
+                return to_send
+        return None
+
     async def start_run(self, run: Run, lock: Lock) -> None:
         async with self._holding(lock) as db:
             await db.execute(
@@ -531,7 +558,7 @@ class PostgresRecords:
         await self.pool.close()
 
 
-async def _add_request(db: asyncpg.Connection, text: str, manager: Agent, task: Task, conversation: str | None, by_itself: bool) -> bool:
+async def _create_request(db: asyncpg.Connection, text: str, manager: Agent, task: Task, conversation: str | None, by_itself: bool) -> bool:
     is_new = await db.fetchval(
         "insert into requests (id, text, conversation, by_itself) values ($1, $2, $3, $4) on conflict (id) do nothing returning true",
         manager.request_id,
@@ -542,6 +569,16 @@ async def _add_request(db: asyncpg.Connection, text: str, manager: Agent, task: 
     if is_new:
         await _add(db, manager, task)
     return bool(is_new)
+
+
+async def _add_failure(db: asyncpg.Connection, failure: MainFailure) -> None:
+    await db.execute(
+        "insert into main_failures (repo, number, jobs, request_id) values ($1, $2, $3::jsonb, $4)",
+        failure.repo,
+        failure.number,
+        json.dumps(failure.jobs),
+        failure.request_id,
+    )
 
 
 async def _add(db: asyncpg.Connection, agent: Agent, task: Task) -> None:

@@ -50,7 +50,7 @@ def turn_on(department, usd: float = OFF, **backlog) -> None:
 
 
 def is_new(request) -> bool:
-    return "A person sent a new request" in request.prompt or "their list of work" in request.prompt
+    return "A person sent a new request" in request.prompt or "the list of work" in request.prompt
 
 
 async def finish(call, summary: str = "ok") -> str:
@@ -156,7 +156,7 @@ async def test_a_goal_whose_pull_request_waits_for_the_person_makes_room(departm
     async def manager(request, call):
         if "goal b" in request.prompt:
             return await finish(call, "goal b is done")
-        if "their list of work" in request.prompt:
+        if "the list of work" in request.prompt:
             request.prompt = request.prompt.replace("goal", "A person sent a new request", 1)
         return await one(request, call)
 

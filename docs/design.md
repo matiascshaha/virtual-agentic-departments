@@ -376,6 +376,14 @@ manager adds it. Every manager writes this file, unlike a plan, so two can chang
 once: the first to push wins, and the other is told to read it again and put back what is missing.
 This is in the agents' prompt; nothing checks that they do it.
 
+**What must be tested is decided before the code is written (R59).** The manager lists the cases in
+plain words under `## Test cases` in its plan, grouped by piece of work, before it assigns a piece.
+It uses the `test-plan` skill, which a new department's manager has. The worker that builds a piece
+writes its tests and adds the cases it finds. The code review gets the newest plan and blocks a
+change that leaves out a case of its piece. Cases that need several pieces are under "Together". One
+worker writes their tests as the last piece, and the command that runs them is a success criterion.
+The runner does not check that the list is there: the prompts ask for it, and the review reads it.
+
 **"Done" is decided by evidence, not by a report.** The success criteria are a checklist:
 
 ```
@@ -514,11 +522,6 @@ each change is checked against the architecture before it merges. A document tha
 project's design is parked: the requirements come first (R60). Still open: how those checks cover
 code that is not Python, how the system refuses changes to the conventions from other agents when
 all share one GitHub token, and how the checks in the code repos are protected.
-
-**A test plan before the code (R59) is specified, not built.** The manager is to list in its plan,
-with a skill, the cases that must be tested, for each piece and for the whole, before it assigns the
-work. The worker writes the tests, and the code review blocks a change that leaves a case without
-one. Today the worker decides what to test.
 
 **Repos that agents create (R52), and their limited access (R54), are specified, not built.** The manager that
 plans the work is to create a repo it needs through the GitHub plugin, without asking a person, and tell VD, which keeps

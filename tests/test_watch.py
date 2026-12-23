@@ -59,6 +59,12 @@ def test_how_an_agent_stands(worker, state, doing):
     assert shown(worker)["worker-1"] == (state, doing)
 
 
+def test_an_agent_that_has_nothing_to_show_yet_shows_its_task():
+    overview = Overview([Request("req-1", "Build it", "working")], [a_boss(), a_worker(runs=[a_run()])], [])
+    [request] = describe(overview, [], {})
+    assert [agent["task"] for agent in request["agents"]] == ["Build it", "Build it"]
+
+
 def test_a_manager_waits_for_its_team():
     assert shown(a_worker())["manager-1"] == ("idle", "Waits for 1 report")
     done = a_worker("done", machine=None, is_open=False)

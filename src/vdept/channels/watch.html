@@ -38,6 +38,7 @@ h1 button { color: var(--you); border-bottom: 2px solid; }
 .above .label { bottom: calc(var(--size) / 2 + 7px); transform: translateX(-50%); text-align: center; }
 .right .label { left: 16px; transform: translateY(-50%); max-width: var(--room); overflow: hidden; text-overflow: ellipsis; }
 .left .label { right: 16px; transform: translateY(-50%); max-width: var(--room); overflow: hidden; text-overflow: ellipsis; }
+.stream .label { background: var(--bg); }
 .right small, .left small { display: inline; margin-left: 5px; }
 .work i { border-color: var(--work); background: var(--work); animation: work 1.9s ease-out infinite; }
 .review i { border-color: var(--work); background: var(--work); box-shadow: inset 0 0 0 4px var(--bg); }
@@ -97,6 +98,7 @@ h1 button { color: var(--you); border-bottom: 2px solid; }
 .log .add::before { content: "+ "; }
 .log .do::before { content: "$ "; }
 .log .bad { color: var(--you); }
+.log .task { white-space: normal; overflow-wrap: anywhere; }
 .big .say { white-space: pre-wrap; overflow-wrap: anywhere; }
 .news:not(:empty) { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 14px; overflow-wrap: anywhere; }
 .news time { margin-right: 8px; color: var(--dim); font-variant-numeric: tabular-nums; }

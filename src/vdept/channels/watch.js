@@ -121,7 +121,7 @@ function swarm(project, width, screen) {
     let left = 0;
     for (const request of row) {
       const cell = (width * weight(request)) / total;
-      titles.push({ request, x: left + cell / 2, y: top + 8, width: cell - 24 });
+      titles.push({ request, x: left + cell / 2, y: top + 8, width: cell - 2 * edge });
       if (isCrowd(request)) inRows(request, width, top, targets);
       else {
         const wide = Math.max(60, Math.min(cell / 2 - 115, 100 + request.agents.length * 28));
@@ -262,7 +262,7 @@ function stream(request, width, room) {
   if (!all.length) all.push({ start: now(), end: now() });
   const scale = timescale(all, request.is_done ? 0 : now(), left, right);
   for (const gap of scale.gaps) {
-    ticks.push({ x: gap.x, y: 8, middle: true, text: span(gap.seconds) });
+    if (gap.x > left + 85 && gap.x < right - 25) ticks.push({ x: gap.x, y: 8, middle: true, text: span(gap.seconds) }); // else it covers the first or the last time
     lines.push(`<path d="M${gap.x} 30V${40 + order.length * lane}" stroke="var(--line)" stroke-dasharray="2 5"/>`);
   }
   ticks.push({ x: left, y: 8, text: clock(all[0].start) }, { x: right, y: 8, text: request.is_done ? "Done" : "Now" });
@@ -455,7 +455,7 @@ function wall(seeing, width, small) {
     tile.className = `tile ${agent.state}${isBig ? " big" : ""}`;
     tile.style.gridArea = isBig ? `span ${rows} / span ${Math.min(2, columns)}` : "";
     write(about, isBig ? aboutChosen(agent) : `<button>${esc(agent.name)}</button> <small>${esc(agent.doing)}</small>`);
-    write(log, (works[agent.id] ?? []).slice(isBig ? -LINES : -9).map(([what, text]) => `<div class="${what}">${esc(text) || " "}</div>`).join("") || `<div>${agent.runs.length ? "Nothing to show yet" : "Has not started"}</div>`);
+    write(log, (works[agent.id] ?? []).slice(isBig ? -LINES : -9).map(([what, text]) => `<div class="${what}">${esc(text) || " "}</div>`).join("") || `<div class="task">Task: ${esc(agent.task)}</div>`);
     write(news, isBig ? newsOf(request, agent) : "");
   });
   for (const tile of tiles.values()) tile.remove();

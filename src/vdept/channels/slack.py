@@ -33,7 +33,7 @@ MAX_EARLIER = 50  # messages of a thread that a new request brings along
 MAX_RETRY_SECONDS = 300
 FROM_PEOPLE = {None, "file_share", "thread_broadcast"}  # other kinds are edits, joins and the like
 GONE = {"channel_not_found", "is_archived", "not_in_channel", "cannot_reply_to_message"}  # trying again does not help
-TO_OPEN = "slack-channel:"  # then a channel id: the conversation of a scheduled request (R39) until its first message opens a thread
+TO_OPEN = "slack-channel:"  # then a channel id: the conversation of a request that started by itself (R39, R63) until its first message opens a thread
 
 log = logging.getLogger("vdept")
 
@@ -159,7 +159,7 @@ class SlackChannel:
 
     async def _open_thread(self, channel: str, request_id: str) -> str:
         """A thread for a request that no person's message started. What people write in it goes to that request."""
-        text = f"`{request_id}` of {self.names.project} started on schedule. Write in this thread to add something or to answer a question."
+        text = f"`{request_id}` of {self.names.project} started by itself. Write in this thread to add something or to answer a question."
         thread = (await self.web.chat_postMessage(channel=channel, markdown_text=text))["ts"]
         await self.backend.records.set_conversation(request_id, f"slack:{self.team}:{channel}:{thread}")
         return thread

@@ -27,6 +27,8 @@ class FakeGitHub:
         self.comments: dict[int, list[dict]] = {}
         self.reviews: dict[int, list[dict]] = {}
         self.checks: list[dict] = []
+        self.runs: list[dict] = []  # on main, with their jobs
+        self.asked: list[str] = []
         self.is_private = self.is_down = False
         self.ids = count(1)
 
@@ -53,6 +55,11 @@ class FakeGitHub:
                 return self.open(repo, body["head"], body["title"], body["body"], base=body["base"])
             case "GET", ["pulls"]:
                 return self.listed(dict(pair.split("=", 1) for pair in rest.partition("?")[2].split("&")))
+            case "GET", ["actions", "runs"]:
+                self.asked.append(path)
+                return {"workflow_runs": [run for run in reversed(self.runs) if run["repo"] == repo]}
+            case "GET", ["actions", "runs", run_id, "jobs"]:
+                return {"jobs": next(run["jobs"] for run in self.runs if run["id"] == int(run_id))}
             case "POST", ["issues", number, "comments"]:
                 return self.say(int(number), BOT, body["body"])
         raise AssertionError(f"unexpected call: {method} {path}")
@@ -155,6 +162,33 @@ class FakeGitHub:
 
     def comment(self, author: str, text: str, path: str, line: int | None) -> dict:
         return {"author": who(author), "authorAssociation": OWNED_BY.get(author, "NONE"), "body": text, "path": path, "line": line}
+
+    def add_run(self, conclusion: str | None, workflow: str = "CI", repo: str = "backend", **jobs: str) -> dict:
+        """A run on main. A job is its conclusion, or "no machine" for one that never started. Without a conclusion the run goes on."""
+        run_id = next(self.ids)
+        url = f"https://github.com/acme/{repo}/actions/runs/{run_id}"
+        run = {
+            "repo": repo,
+            "id": run_id,
+            "workflow_id": sum(map(ord, workflow)),
+            "name": workflow,
+            "path": ".github/workflows/x.yml",
+            "status": "completed" if conclusion else "in_progress",
+            "conclusion": conclusion,
+            "head_sha": f"{run_id:040x}",
+            "html_url": url,
+            "jobs": [
+                {
+                    "name": name,
+                    "conclusion": "cancelled" if ended == "no machine" else ended,
+                    "steps": [] if ended == "no machine" else [{"name": "Run tests"}],
+                    "html_url": f"{url}/job/{number}",
+                }
+                for number, (name, ended) in enumerate(jobs.items())
+            ],
+        }
+        self.runs.append(run)
+        return run
 
     def add_check(self, name: str, conclusion: str | None, workflow: str = "CI", started: str | None = "1", event: str = "push") -> None:
         suite = {"app": {"slug": "github-actions"}, "workflowRun": {"event": event, "workflow": {"name": workflow}}}

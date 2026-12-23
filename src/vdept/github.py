@@ -4,7 +4,10 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from itertools import groupby
 from typing import Any, Literal
+from urllib.parse import urlencode
 
 GITHUB_URL = re.compile(r"^(?:(?:https?|ssh)://)?(?:[^@/]+@)?(?:www\.)?github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.IGNORECASE)
 TIMEOUT_SECONDS = 120
@@ -37,6 +40,8 @@ REPLY = (
     "mutation($thread: ID!, $body: String!) "
     "{ addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { id } } }"
 )
+MAIN_DAYS = 7  # how far back the checks on a main branch are read
+MAIN_RUNS = 10  # how many runs of one workflow, at most
 FROM_US = "<!-- written by an agent of the department -->"  # agents may use a person's account, so its name does not tell
 
 
@@ -100,6 +105,44 @@ class PullActivity:
     passing: list[str]
 
 
+@dataclass(frozen=True)
+class JobResult:
+    """What one run on a main branch says about a job of its workflow."""
+
+    workflow_id: int
+    workflow: str
+    job: str | None  # None: every job of the workflow. Empty: the workflow file itself
+    run_id: int
+    commit: str
+    url: str
+    passed: bool
+
+
+@dataclass(frozen=True)
+class MainChecks:
+    results: list[JobResult]  # newest first
+    unfinished: set[int]  # workflows whose newest run has not ended
+
+    @property
+    def failing(self) -> list[JobResult]:
+        """The jobs for which the newest run that says something about them says they failed."""
+        judged: set[tuple[int, str | None]] = set()
+        failing = []
+        for result in self.results:
+            if (result.workflow_id, result.job) in judged or (result.workflow_id, None) in judged:
+                continue
+            judged.add((result.workflow_id, result.job))
+            if not result.passed and result.workflow_id not in self.unfinished:
+                failing.append(result)
+        return failing
+
+    def passed_since(self, workflow_id: int, job: str, run_id: int) -> bool:
+        """Whether a job that failed passed later, or in the same run when somebody started that again. One that is too old to
+        be read counts as passed."""
+        about = [result for result in self.results if result.workflow_id == workflow_id and result.run_id >= run_id]
+        return all(result.run_id != run_id for result in about) or any(r.passed and r.job in (None, job) for r in about)
+
+
 def github_name(url: str) -> str | None:
     found = GITHUB_URL.match(url)
     return found[1] if found else None
@@ -155,6 +198,46 @@ async def read_activity(repo: str, number: int) -> PullActivity:
         running=sorted(name for name, state in checks.items() if state in WAITING) + unread,
         passing=sorted(name for name, state in checks.items() if state in PASSING),
     )
+
+
+async def read_main(repo: str, branch: str) -> MainChecks:
+    """How the GitHub Actions jobs that run on each push to a repo's main branch are doing (R63).
+
+    It goes by jobs, not by runs: GitHub also calls a run failed when it had no machine for one of its jobs, and such a run says
+    nothing about that job.
+    """
+    since = f"{datetime.now(UTC) - timedelta(days=MAIN_DAYS):%Y-%m-%d}"
+    asked = urlencode({"branch": branch, "event": "push", "created": f">={since}", "exclude_pull_requests": "true", "per_page": 100})
+    pages = _pages(await gh("api", "--paginate", f"repos/{repo}/actions/runs?{asked}"))
+    runs = {run["id"]: run for page in pages for run in page["workflow_runs"]}  # a run can be on two pages when one starts in between
+    newest_first = sorted(runs.values(), key=lambda run: (run["workflow_id"], -run["id"]))
+    results, unfinished = [], set()
+    for workflow_id, group in groupby(newest_first, key=lambda run: run["workflow_id"]):
+        for position, run in enumerate(list(group)[:MAIN_RUNS]):
+            if run["status"] != "completed":
+                if position == 0:
+                    unfinished.add(workflow_id)
+                continue
+            results += await _job_results(repo, run)
+            if run["conclusion"] == "success":
+                break
+    return MainChecks(results, unfinished)
+
+
+async def _job_results(repo: str, run: dict[str, Any]) -> list[JobResult]:
+    def result(job: str | None, passed: bool, url: str = run["html_url"]) -> JobResult:
+        return JobResult(run["workflow_id"], run["name"] or run["path"], job, run["id"], run["head_sha"], url, passed)
+
+    if run["conclusion"] == "success":
+        return [result(None, True)]
+    if run["conclusion"] not in ("failure", "timed_out", "startup_failure"):
+        return []  # such as cancelled: it says nothing
+    pages = _pages(await gh("api", "--paginate", f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"))
+    jobs = [job for page in pages for job in page["jobs"]]
+    if not jobs:
+        return [result("", False)]
+    ran = [job for job in jobs if job["steps"] and job["conclusion"] in ("success", "failure", "timed_out")]  # no steps: it never started
+    return [result("", True), *(result(job["name"], job["conclusion"] == "success", job["html_url"]) for job in ran)]
 
 
 async def reply_in_thread(thread_id: str, text: str) -> None:

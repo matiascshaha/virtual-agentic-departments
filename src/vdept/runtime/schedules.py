@@ -23,6 +23,5 @@ async def start_due(rt: Runtime, role: str) -> None:
         last = await rt.records.latest_dated(prefix)
         if last and (last >= request_id or await rt.records.request_status(last) != "done"):
             continue
-        conversation = f"slack-channel:{schedule.slack_channel}" if schedule.slack_channel else None
-        await send_request(rt.backend, rt.names, role, schedule.request, "schedule", conversation, request_id)
+        await send_request(rt.backend, rt.names, role, schedule.request, "schedule", schedule.conversation, request_id)
         log.info("%s: started %s on schedule", role, request_id)

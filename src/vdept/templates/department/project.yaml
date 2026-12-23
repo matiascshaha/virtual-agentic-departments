@@ -50,3 +50,9 @@ limits:
 #     target: manager
 #     slack_channel: C0123456789   # optional: the Slack channel where it gets a thread
 #     request: Do the dead-code job of the codebase-maintenance skill on each of our repos.
+
+# What starts a request without anyone asking (R63): a check that fails on the main branch of a GitHub repo.
+# events:
+#   - when: main-fails
+#     target: manager
+#     slack_channel: C0123456789   # optional: the Slack channel where it gets a thread

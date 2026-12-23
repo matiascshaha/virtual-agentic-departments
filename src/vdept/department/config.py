@@ -76,15 +76,30 @@ class Channel(_Strict):
     credentials: str = "slack-token"  # the Kubernetes secret with the channel's tokens
 
 
-class Schedule(_Strict):
+class _StartsByItself(_Strict):
+    """What a request that no person sends needs: a manager and, optionally, a place in Slack."""
+
+    target: str
+    slack_channel: str | None = None  # the id of the channel where it gets a thread
+
+    @property
+    def conversation(self) -> str | None:
+        return f"slack-channel:{self.slack_channel}" if self.slack_channel else None
+
+
+class Schedule(_StartsByItself):
     """A request that starts by itself every day (R39)."""
 
     name: str
     at: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")  # quote it: YAML reads 12:00 as the number 720
     time_zone: str
-    target: str
     request: str
-    slack_channel: str | None = None  # the id of the channel where it gets a thread
+
+
+class WorkEvent(_StartsByItself):
+    """Something that happens outside and starts a request by itself (R63)."""
+
+    when: Literal["main-fails"]  # a check fails on the main branch of one of the GitHub repos
 
 
 class Project(_Strict):
@@ -98,6 +113,7 @@ class Project(_Strict):
     limits: Limits = Field(default_factory=Limits)
     channels: list[Channel] = Field(default_factory=list)
     schedules: list[Schedule] = Field(default_factory=list)
+    events: list[WorkEvent] = Field(default_factory=list)
 
     def repo(self, name: str) -> Repo | None:
         return next((r for r in self.repos if r.name == name), None)

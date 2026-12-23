@@ -23,6 +23,7 @@ from ..messages.envelope import Envelope
 from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
 from .heartbeat import heartbeat, while_locked
+from .main_checks import watch_main
 from .plan import REQUIREMENTS, plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
@@ -32,6 +33,11 @@ from .shared import Runtime, Turn, log, run_agent, system_prompt
 from .team import describe
 from .tools import manager_tools
 from .worker import backoff, checkout_repos, merged_commits
+
+STARTED_BY_ITSELF = {  # by the channel of a request that no person sent
+    "schedule": "This request started by itself, on a schedule",
+    "event": "VD started this request by itself, because of what it saw on GitHub. No person asked for it, so it adds nothing to the requirements",
+}
 
 
 class ManagerRunner:
@@ -51,6 +57,7 @@ class ManagerRunner:
             asyncio.create_task(self._intake(names.mail_notices(self.role), names.mail_notices_consumer(self.role), stop)),
             asyncio.create_task(self._sweep(stop)),
             asyncio.create_task(self._watch_pulls(stop)),
+            asyncio.create_task(self._watch_main(stop)),
         ]
         try:
             await stop.wait()
@@ -121,6 +128,11 @@ class ManagerRunner:
             except Exception:
                 log.exception("%s: could not look at the pull requests; continuing", self.role)
             await asyncio.sleep(self.rt.pulls_every)
+
+    async def _watch_main(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            await watch_main(self.rt, self.role)
+            await asyncio.sleep(self.rt.main_every)
 
     def try_take(self, agent_id: str) -> None:
         """Not async, so nothing can run between the check and the entry in active."""
@@ -291,6 +303,11 @@ class ManagerAtWork:
         if env.task_id == task.id and delivery.num_delivered == 1 and task.status != "waiting":
             await delivery.ack()  # the manager's own task, sent twice
             return False
+        if "from" in task.details and task.status == "waiting" and env.task_id != task.id:
+            # The manager had finished, and got a new task while older mail was still on its way, such as a late report. It reads
+            # the task first, or it could finish something it has not seen.
+            await delivery.nak(delay=rt.renew_every)
+            return False
         await self.refresh_context()
         await self.sync_repos(me)
         await records.begin(lock, task.id)
@@ -383,8 +400,9 @@ class ManagerAtWork:
                 "there is, the summary you give finish is the answer. Call finish when you are done."
             )
         elif env.type == "request.new":
+            channel = task.details.get("channel", "a channel")
             head = (
-                f"A person sent a new request through {task.details.get('channel', 'a channel')}:\n\n{task.instructions}\n\n"
+                f"{STARTED_BY_ITSELF.get(channel, f'A person sent a new request through {channel}')}:\n\n{task.instructions}\n\n"
                 f"You are the entry manager for request {me.request_id}. Plan it, split it, and see it through. "
                 "If it spans several services, delegate each service as a scope to the manager role."
             )

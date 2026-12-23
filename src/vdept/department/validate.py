@@ -1,7 +1,7 @@
 """Validation before shipping (R26).
 
 Checks every agent file, unique names, that every reference exists (routes,
-relationships, channel and schedule targets, repos, environments) and that the department has a manager role.
+relationships, channel, schedule and event targets, repos, environments) and that the department has a manager role.
 Any error stops build, deploy and run.
 """
 
@@ -13,7 +13,18 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ..github import github_name
-from .config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, Project, Schedule, load_agent, load_environment, load_project
+from .config import (
+    NAME_RE,
+    NAME_RULE,
+    AgentSpec,
+    ConfigError,
+    Project,
+    Schedule,
+    WorkEvent,
+    load_agent,
+    load_environment,
+    load_project,
+)
 from .environments import ENVIRONMENTS_DIR, Environment
 from .mcp_servers import OWN_SERVER
 from .routing import HUMAN
@@ -61,12 +72,23 @@ def _schedule_problems(schedule: Schedule, project: Project, agents: dict[str, A
         ZoneInfo(schedule.time_zone)
     except (OSError, ValueError, LookupError):
         problems.append(f"time_zone {schedule.time_zone!r} is not a time zone such as America/New_York")
-    target = agents.get(schedule.target)
-    if schedule.target not in project.agents:
-        problems.append(f"target {schedule.target!r} is not a listed agent")
+    return problems + _start_problems(schedule, "it looks at the clock (R39)", project, agents)
+
+
+def _event_problems(event: WorkEvent, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
+    problems = _start_problems(event, "it looks at GitHub (R63)", project, agents)
+    if not any(github_name(repo.url) for repo in project.repos if repo.name != project.context_repo):
+        problems.append(f"{event.when} needs a repo on GitHub")
+    return problems
+
+
+def _start_problems(item: Schedule | WorkEvent, why_always_on: str, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
+    problems, target = [], agents.get(item.target)
+    if item.target not in project.agents:
+        problems.append(f"target {item.target!r} is not a listed agent")
     elif target and not (target.is_manager and target.is_always_on):
-        problems.append(f"target {schedule.target!r} must be a manager that is always on: it looks at the clock (R39)")
-    if schedule.slack_channel and not any(channel.adapter == "slack" for channel in project.channels):
+        problems.append(f"target {item.target!r} must be a manager that is always on: {why_always_on}")
+    if item.slack_channel and not any(channel.adapter == "slack" for channel in project.channels):
         problems.append("slack_channel needs the slack adapter under channels")
     return problems
 
@@ -158,6 +180,10 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
         issues.append(Issue("project.yaml schedules", "two schedules have the same name"))
     for i, schedule in enumerate(project.schedules):
         issues += [Issue(f"project.yaml schedules[{i}]", problem) for problem in _schedule_problems(schedule, project, active)]
+    if len({event.when for event in project.events}) != len(project.events):
+        issues.append(Issue("project.yaml events", "two entries have the same `when`"))
+    for i, event in enumerate(project.events):
+        issues += [Issue(f"project.yaml events[{i}]", problem) for problem in _event_problems(event, project, active)]
 
     environment_files = sorted([*(root / ENVIRONMENTS_DIR).glob("*.yaml"), *(root / ENVIRONMENTS_DIR).glob("*.Dockerfile")])
     environments = _load_environments(environment_files, issues)

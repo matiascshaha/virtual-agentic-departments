@@ -549,10 +549,12 @@ to scan each change for secrets before it pushes it (R58).
 projects, each with its own repos, requests and records, and each channel maps its places, such as a Slack workspace,
 to a project, kept in the records. `project.yaml` is then to become `department.yaml`, which holds only the team (R13).
 
-**A recurring cleanup job (R39) is open.** It is to look at the whole codebase, remove duplicated
-code and code marked for removal, and report when the written architecture no longer matches the
-code. It works without asking, its changes are reviewed like any other, and it never goes against
-the person's corrections. How often it runs, and what starts it, is not decided.
+**The recurring cleanup job (R39) has not run yet.** It is not an agent of the department. A GitHub
+workflow in the repo, `.github/workflows/maintenance.yml`, starts one Claude run every night. It calls
+a workflow in agent-commons that every repo shares, which loads the `codebase-maintenance` skill. A run
+does one job on the whole main branch and opens at most one pull request, which is checked like any
+other. This repo runs only the job for unused code so far. The `repo-setup` skill (R52) is to add the
+file to every repo a department creates. The manager does not know about these runs.
 
 **The PR bot (R40) is a separate project.** Until it is there, a person reviews and merges the pull requests. The reviewer
 that used to be part of VD was removed on Dec 21, and the last version with

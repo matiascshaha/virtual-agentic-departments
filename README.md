@@ -160,6 +160,10 @@ skills:
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/code-standard/skills/code-standard
 ```
 
+A new department's manager also starts with the `requirements-doc` skill, for the project's `requirements.md` (R60). An older
+department adds this link to its manager's file:
+`https://github.com/matiascshaha/agent-commons/tree/main/plugins/requirements-doc/skills/requirements-doc`.
+
 The first `vd` command that sees a link records its exact commit in `vd.lock`. Keep that file in git:
 everyone gets the same files until you run `vd upgrade`, which moves every link to the newest commit of
 its branch or tag. Private repos work with your own git login.
@@ -363,7 +367,9 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
 
 1. `vd ask` saves the request and its manager, and puts a message on the manager queue. The copy
    that gets it takes that manager's lock.
-2. The manager writes its plan to `context/<request>/main/plan.md` in the context repo,
+2. The manager reads the project's `requirements.md` in the context repo, adds what the request asks for, and asks you when it
+   contradicts something you asked for earlier (R60). You can read that file to see everything that was asked for.
+   Then it writes its plan to `context/<request>/main/plan.md` in the same repo,
    with a `## Success criteria` checklist:
    ```
    - [ ] run backend: pytest -q

@@ -62,8 +62,8 @@ def department(tmp_path: Path) -> Path:
         "shared": make_bare_repo(tmp_path, "shared", {"README.md": "shared\n"}),
         "context": make_bare_repo(tmp_path, "context", {"README.md": "context\n"}),
     }
-    for agent in root.glob("agents/*.md"):  # the tests do not read GitHub, so without the linked skill
-        agent.write_text(re.sub(r"\nskills:\n  - https://.*", "", agent.read_text()))
+    for agent in root.glob("agents/*.md"):  # the tests do not read GitHub, so without the linked skills
+        agent.write_text(re.sub(r"\nskills:(\n  - https://.*)+", "", agent.read_text()))
     project = yaml.safe_load((root / "project.yaml").read_text().replace("__PROJECT__", "demo"))
     project["repos"] = [{"name": n, "url": str(p)} for n, p in repos.items()]
     project["shared_library"] = "shared"

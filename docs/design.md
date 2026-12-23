@@ -372,7 +372,18 @@ flowchart TD
 **The plan is the tracker, kept in the context repo.** The *context repo* is a separate git repo
 for plans and specs. Each scope's plan is `context/<request>/<scope>/plan.md`, with the ask, the
 team, a table of steps and a success-criteria list. Only the owning manager writes it, and it is
-pushed after every turn (R12, R14). A new owner uses it to pick up where the last one stopped.
+pushed as soon as it is saved (R12, R14). A new owner uses it to pick up where the last one stopped.
+
+**The project's requirements are one file, `requirements.md`, at the top of the context repo
+(R60).** It says how the software should behave, for every repo of the project, and is written with
+the `requirements-doc` skill, which a new department's manager has. A `From` column says whether a
+person or an agent settled each one. A manager reads it before it plans, writes what the request
+adds, and shares it with `save_requirements`, so other requests see it before this one is built.
+When a request contradicts what a person asked for earlier, the manager asks which one holds.
+Workers read the document but do not edit it: a new rule of behavior goes in their report, and the
+manager adds it. Every manager writes this file, unlike a plan, so two can change the same lines at
+once: the first to push wins, and the other is told to read it again and put back what is missing.
+This is in the agents' prompt; nothing checks that they do it.
 
 **"Done" is decided by evidence, not by a report.** The success criteria are a checklist:
 
@@ -512,11 +523,6 @@ each change is checked against the architecture before it merges. A document tha
 project's design is parked: the requirements come first (R60). Still open: how those checks cover
 code that is not Python, how the system refuses changes to the conventions from other agents when
 all share one GitHub token, and how the checks in the code repos are protected.
-
-**One requirements document per project (R60) is specified, not built.** It is to live in the
-project's context repo and say how the software should behave: what the person asked for, and the
-rules agents settled while they built it. A manager reads it before it plans any request, to see
-whether the request builds on it, agrees with it or contradicts it.
 
 **A test plan before the code (R59) is specified, not built.** The manager is to list in its plan,
 with a skill, the cases that must be tested, for each piece and for the whole, before it assigns the

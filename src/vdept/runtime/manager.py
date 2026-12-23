@@ -23,7 +23,7 @@ from ..messages.envelope import Envelope
 from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
 from .heartbeat import heartbeat, while_locked
-from .plan import plan_path, push_context, skeleton
+from .plan import REQUIREMENTS, plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
 from .sending import send_unsent
@@ -234,8 +234,11 @@ class ManagerAtWork:
     async def save_context(self, message: str) -> None:
         if self.context is None:
             return
-        if problem := await push_context(self.rt, self.context, message):
-            log.warning("%s: could not push the plan: %s", self.id, problem)
+        pushed = await push_context(self.rt, self.context, message)
+        if pushed.problem:
+            log.warning("%s: could not push the plan: %s", self.id, pushed.problem)
+        elif pushed.overtaken:
+            log.warning("%s: another request changed %s at the same time, and its version was kept", self.id, REQUIREMENTS)
 
     async def sync_repos(self, me: Agent) -> None:
         """Before a turn: each repo on the manager's branch or, when that has nothing of its own, on the latest main."""
@@ -427,6 +430,11 @@ class ManagerAtWork:
         if self.context is not None:
             where.append(
                 f"Your plan: context/{plan_path(self.context.path, me.branch).relative_to(self.context.path)} (read it first; update it with update_plan)."
+            )
+            where.append(
+                f"The project's requirements: context/{REQUIREMENTS}. Read them before you plan."
+                if (self.context.path / REQUIREMENTS).is_file()
+                else f"The project has no requirements document yet. The first one goes in context/{REQUIREMENTS}: open the requirements-doc skill before you write it."
             )
         if self.repos:
             where.append(

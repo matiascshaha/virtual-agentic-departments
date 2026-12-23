@@ -173,7 +173,7 @@ def _state(
     if member.is_open and last in ("crashed", None):
         return "wait", "Was cut off, waits to go on"
     if agent.status == "waiting":
-        return "wait", "Waits to start"
+        return "wait", "Waits for a free worker" if agent.manager_id else "Waits to start"
     return ("idle", "Between two runs") if agent.machine else ("wait", "Waits for its turn")
 
 
@@ -214,6 +214,8 @@ def _tool(name: str, given: dict[str, Any]) -> str:
         return str(given.get("description") or "Running a command")
     if name in ("Grep", "Glob"):
         return "Searching the code"
+    if name == "ToolSearch":
+        return "Looking for a tool"
     return name.rpartition("__")[2].replace("_", " ").capitalize()
 
 

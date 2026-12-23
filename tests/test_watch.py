@@ -49,7 +49,7 @@ def used(tool: str, **given) -> dict:
         (a_worker(runs=[a_run("done"), a_run(about="code review")]), "review", "Code review"),
         (a_worker(runs=[a_run("failed")], machine=None), "fail", "Its last run failed, trying again"),
         (a_worker(runs=[a_run()], machine=None), "wait", "Was cut off, waits to go on"),
-        (a_worker("waiting", machine=None), "wait", "Waits to start"),
+        (a_worker("waiting", machine=None), "wait", "Waits for a free worker"),
         (a_worker("waiting", failed_starts=2), "fail", "Cannot prepare its workspace, trying again"),
         (a_worker("blocked", machine=None), "idle", "Waits for its manager to decide"),
         (a_worker("done", [a_run("done")], machine=None, is_open=False), "done", "Built it"),
@@ -89,6 +89,7 @@ def test_what_an_agent_does_is_its_newest_tool():
     assert action([used("Read", file_path="/a/b.py"), used("Edit", file_path="/a/c.py"), {"type": "user"}]) == "Editing c.py"
     assert action([used("Bash", command="pytest", description="Run the tests")]) == "Run the tests"
     assert action([used("Bash", command="curl -H 'token: x'")]) == "Running a command", "a command can hold a secret"
+    assert action([used("ToolSearch", query="x")]) == "Looking for a tool"
     assert action([used("mcp__vdept__assign_task", task="x")]) == "Assign task"
     assert action([]) == action([{"type": "assistant", "message": {"content": "Hi"}}]) == "Thinking"
 

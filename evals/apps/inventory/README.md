@@ -4,4 +4,4 @@ A small stock report.
 
     python -m inventory report
 
-Run the tests with `python -m pytest`.
+Every change must pass `python -m pytest` and `ruff check .`.

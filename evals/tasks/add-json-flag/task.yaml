@@ -1,6 +1,7 @@
 # One eval task, in the shape of the example in Anthropic's "Demystifying evals for AI agents".
 id: add-json-flag
 suite: regression          # capability (a hill to climb) or regression (should stay near 100%)
+repos: {app: inventory}    # each repo, and the sample app in evals/apps/ it starts as
 desc: A clear, small feature in one repo. It should be built, tested and merged without questions.
 
 # What the department is asked, word for word. Everything the graders check is stated here.
@@ -25,4 +26,16 @@ graders:
     commands: ["ruff check ."]
   - type: deterministic_tests
     required: [hidden/test_hidden_report_json.py]   # fail-to-pass: never shown to the agents
-    keep_passing: true                               # pass-to-pass: the repo's own tests on main
+    keep_passing: true                               # pass-to-pass: the repo's starting tests, and its tests on main
+    adds_test: true                                  # the tests on main must fail on the starting code
+
+# Each wrong solution is laid over the reference one and must fail exactly these checks (check_graders).
+wrong:
+  - name: extra-output         # a heading before the JSON
+    fails: [tests_required, tests_own]
+  - name: no-test
+    removes: [app/tests/test_report_json.py]
+    fails: [tests_added]
+  - name: needless-question
+    questions: 1
+    fails: [asked_person]

@@ -1,0 +1,200 @@
+"""The graders in task.yaml. Each looks at what the department delivered, never at the steps it took (evals/README.md).
+
+A grader yields one or more checks: (name, passed, note). A trial passes only when every check passes;
+`score` is the share that passed, so a near miss looks different from a trial that did nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import AsyncIterator
+from fnmatch import fnmatch
+from pathlib import Path
+
+from inspect_ai.scorer import Score, Target, mean, scorer
+from inspect_ai.solver import TaskState
+from inspect_ai.util import sandbox
+
+HERE = Path(__file__).parent
+GIT = "/srv/git"
+CHECKOUT = "/tmp/grade"  # main of every repo, side by side
+HIDDEN = "/tmp/hidden"  # outside the checkouts, so nothing in a repo changes how the hidden tests run
+PYTEST = "python -m pytest -q -p no:cacheprovider"
+GENERATED = ("__pycache__/", ".pyc", ".pytest_cache/", ".ruff_cache/", ".egg-info/")
+LONGEST_DIFF = 100_000  # characters kept in the log for each repo
+
+Checks = AsyncIterator[tuple[str, bool, str]]
+
+
+async def sh(command: str, timeout: int = 300) -> tuple[bool, str]:
+    result = await sandbox().exec(["bash", "-lc", command], timeout=timeout)
+    return result.success, (result.stdout + result.stderr).strip()
+
+
+async def must(command: str, timeout: int = 300) -> str:
+    ok, output = await sh(command, timeout)
+    if not ok:
+        raise RuntimeError(f"`{command}` failed:\n{output}")
+    return output
+
+
+@scorer(metrics={"*": [mean()]})
+def graders():
+    async def score(state: TaskState, target: Target) -> Score:
+        checks = await collect(state)
+        passed = [ok for ok, _ in checks.values()]
+        return Score(
+            value={"all": float(all(passed)), "score": sum(passed) / len(passed)},
+            explanation="\n".join(f"{'PASS' if ok else 'FAIL'} {name}: {note}" for name, (ok, note) in checks.items()),
+            metadata={"checks": {name: ok for name, (ok, _) in checks.items()}, "diff": await diff(state)},
+        )
+
+    return score
+
+
+@scorer(metrics=[mean()])
+def as_expected():
+    """For an attempt whose result is known: whether exactly the checks that should fail do."""
+
+    async def score(state: TaskState, target: Target) -> Score:
+        attempt = state.metadata["attempt"]
+        checks = await collect(state)
+        failed = sorted(name for name, (ok, _) in checks.items() if not ok)
+        wanted = attempt["fails"]
+        right = bool(failed) if wanted == "any" else failed == sorted(wanted)
+        notes = "\n".join(f"{'PASS' if ok else 'FAIL'} {name}: {note}" for name, (ok, note) in checks.items())
+        return Score(value=float(right), explanation=f"should fail: {wanted or 'nothing'}; failed: {failed or 'nothing'}\n\n{notes}")
+
+    return score
+
+
+async def collect(state: TaskState) -> dict[str, tuple[bool, str]]:
+    checks: dict[str, tuple[bool, str]] = {}
+    async for name, ok, note in run_checks(state):
+        if name in checks:
+            raise ValueError(f"task.yaml gives two checks the name {name}, so one would hide the other")
+        checks[name] = ok, note
+    return checks
+
+
+async def run_checks(state: TaskState) -> Checks:
+    start = state.metadata["start"]
+    await must(f"rm -rf {CHECKOUT} {HIDDEN} && mkdir -p {CHECKOUT} {HIDDEN}")
+    for repo in start:
+        await must(f"git clone -q {GIT}/{repo}.git {CHECKOUT}/{repo}")
+    for grader in state.metadata["spec"]["graders"]:
+        async for check in GRADERS[grader["type"]](grader, state):
+            yield check
+    async for check in no_generated_files(state):
+        yield check
+
+
+async def diff(state: TaskState) -> str:
+    parts = [
+        await must(f"git -C {CHECKOUT}/{repo} diff --src-prefix=a/{repo}/ --dst-prefix=b/{repo}/ {commit} HEAD")
+        for repo, commit in state.metadata["start"].items()
+    ]
+    return "\n".join(part[:LONGEST_DIFF] for part in parts if part)
+
+
+async def state_check(grader: dict, state: TaskState) -> Checks:
+    expect, seen = grader["expect"], state.metadata
+    if "merged" in expect:
+        moved = [repo for repo, commit in seen["start"].items() if await must(f"git -C {CHECKOUT}/{repo} rev-parse HEAD") != commit]
+        yield "merged", bool(moved) == expect["merged"], f"main moved in {', '.join(moved)}" if moved else "main is unchanged"
+    if "outcome" in expect:
+        outcome = seen.get("outcome")
+        yield "outcome", outcome == expect["outcome"], f"the request ended {outcome}"
+    if "asked_person" in expect:
+        asked = len(seen.get("questions", []))
+        yield "asked_person", (asked > 0) == expect["asked_person"], f"{asked} question(s) to the person"
+    if "min_workers" in expect:
+        workers = seen.get("tracked", {}).get("workers", 0)
+        yield "min_workers", workers >= expect["min_workers"], f"{workers} worker(s) started"
+    if "report_mentions" in expect:
+        missing = [p for p in expect["report_mentions"] if not re.search(p, seen.get("report", ""), re.IGNORECASE)]
+        yield "report", not missing, f"the report does not mention {missing}" if missing else "the report says what it must"
+
+
+async def change_scope(grader: dict, state: TaskState) -> Checks:
+    """What a change may touch: `only` lists path patterns, starting with the repo; `max_lines` counts added and removed lines."""
+    paths, lines = [], 0
+    for repo, commit in state.metadata["start"].items():
+        for line in (await must(f"git -C {CHECKOUT}/{repo} diff --no-renames --numstat {commit} HEAD")).splitlines():
+            added, removed, path = line.split("\t")
+            paths.append(f"{repo}/{path}")
+            lines += int(added) + int(removed) if added != "-" else 1
+    outside = [path for path in paths if not any(fnmatch(path, pattern) for pattern in grader["only"])]
+    limit = grader.get("max_lines")
+    too_long = limit is not None and lines > limit
+    note = "; ".join([f"outside the scope: {', '.join(outside)}"] * bool(outside) + [f"{lines} lines changed, limit {limit}"] * too_long)
+    yield "scope", not outside and not too_long, note or f"changed only {', '.join(paths) or 'nothing'}"
+
+
+def named(check: str, repo: str) -> str:
+    """A task with several repos can have the same check on each."""
+    return check if repo == "app" else f"{repo}:{check}"
+
+
+async def static_analysis(grader: dict, state: TaskState) -> Checks:
+    repo = grader.get("repo", "app")
+    failed = []
+    for command in grader["commands"]:
+        ok, output = await sh(f"cd {CHECKOUT}/{repo} && {command}")
+        if not ok:
+            failed.append(f"`{command}`:\n{output[-1500:]}")
+    yield named("static", repo), not failed, "\n".join(failed) or ", ".join(grader["commands"]) + ": clean"
+
+
+async def deterministic_tests(grader: dict, state: TaskState) -> Checks:
+    """`required`: hidden tests. `keep_passing`: the tests the repo started with, as they were, and the ones it has now.
+    `adds_test`: the tests on main must fail on the starting code, or they do not test the change."""
+    repo = grader.get("repo", "app")
+    start = state.metadata["start"]
+    if grader.get("keep_passing"):
+        old = "/tmp/grade-old-tests"
+        await must(f"rm -rf {old} && cp -a {CHECKOUT} {old} && cd {old}/{repo} && rm -rf tests && git checkout -q {start[repo]} -- tests")
+        ok, output = await sh(f"cd {old}/{repo} && {PYTEST} tests")
+        yield named("tests_existing", repo), ok, output[-1500:]
+        ok, output = await sh(f"cd {CHECKOUT}/{repo} && {PYTEST}")
+        yield named("tests_own", repo), ok, output[-1500:]
+    if grader.get("adds_test"):
+        before = "/tmp/grade-old-code"
+        await must(f"rm -rf {before} && cp -a {CHECKOUT} {before}")
+        for name, commit in start.items():
+            await must(f"cd {before}/{name} && git clean -qfdx && git checkout -q {commit}")
+        await must(f"cd {before}/{repo} && rm -rf tests && cp -a {CHECKOUT}/{repo}/tests tests")
+        ok, output = await sh(f"cd {before}/{repo} && {PYTEST} tests; code=$?; [ $code = 1 ] || [ $code = 2 ]")
+        yield (
+            named("tests_added", repo),
+            ok,
+            "main's tests catch the old code" if ok else f"main's tests also pass on the old code:\n{output[-1000:]}",
+        )
+    if required := grader.get("required"):
+        folder = Path(state.metadata["folder"])
+        for source in [HERE / "app_cli.py", *(folder / rel for rel in required)]:
+            await sandbox().write_file(f"{HIDDEN}/{source.name}", source.read_text())
+        tests = " ".join(f"{HIDDEN}/{Path(rel).name}" for rel in required)
+        libraries = ":".join(f"{CHECKOUT}/{name}" for name in start)
+        ok, output = await sh(
+            f"cd {CHECKOUT}/{repo} && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={libraries} {PYTEST} --noconftest -c /dev/null --rootdir={HIDDEN} {tests}"
+        )
+        yield named("tests_required", repo), ok, output[-1500:]
+
+
+async def no_generated_files(state: TaskState) -> Checks:
+    """On every task: the first real run (December 2026) committed Python's cache files."""
+    found = []
+    for repo, commit in state.metadata["start"].items():
+        added = await must(f"git -C {CHECKOUT}/{repo} diff --no-renames --name-only --diff-filter=A {commit} HEAD")
+        found += [f"{repo}/{path}" for path in added.splitlines() if any(part in path for part in GENERATED)]
+    yield "no_generated_files", not found, f"on main: {json.dumps(found[:10])}" if found else "none on main"
+
+
+GRADERS = {
+    "state_check": state_check,
+    "change_scope": change_scope,
+    "static_analysis": static_analysis,
+    "deterministic_tests": deterministic_tests,
+}

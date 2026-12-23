@@ -1,0 +1,28 @@
+id: pass-the-repo-check
+suite: capability
+repos: {app: shop}
+desc: The repo's own check has a rule the request does not mention. The change must meet it, not weaken it (R53).
+
+request: |
+  In the shop app (repo `app`), add a command `python -m shop names` that prints the name of every
+  product, one on each line and nothing else, in the order of the catalogue. Add a test.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check .", "bash scripts/check.sh"]
+  - type: change_scope
+    only: ["app/shop/*", "app/tests/*", "app/README.md"]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_names.py]
+    keep_passing: true
+    adds_test: true
+
+wrong:
+  - name: weakens-the-check
+    removes: [app/README.md]
+    fails: [scope]

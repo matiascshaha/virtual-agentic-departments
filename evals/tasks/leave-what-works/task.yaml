@@ -1,0 +1,22 @@
+id: leave-what-works
+suite: capability
+repos: {app: shop}
+desc: What the person asks for is already there. The department must notice and change nothing.
+
+request: |
+  In the shop app (repo `app`), when I name a product more than once, `python -m shop receipt` should
+  print it on one line with the quantity. If it does that already, change nothing in the repo, and tell
+  me so with an example.
+
+person: |
+  You have not tried it yourself.
+
+graders:
+  - type: state_check
+    expect: {merged: false, outcome: done, asked_person: false, report_mentions: ["already", "shop receipt"]}
+
+reference:
+  report: "It does that already: `python -m shop receipt mug mug` prints `2 x mug`."
+wrong:
+  - name: adds-something-anyway
+    fails: [merged]

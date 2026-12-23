@@ -415,5 +415,5 @@ does the right thing end up merged on main, and how reliably over several trials
 runs in a fresh Docker sandbox with [Inspect AI](https://inspect.aisi.org.uk/). See [evals/README.md](evals/README.md).
 
 ```sh
-uv run --group evals inspect eval evals/department.py -T agent=oracle --model mockllm/model   # check the tasks, $0
+uv run --group evals inspect eval evals/department.py@check_graders --model mockllm/model   # check the tasks, $0
 ```

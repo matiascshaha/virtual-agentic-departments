@@ -126,6 +126,14 @@ Everyone in the workspace who can write to the app can start requests, and each 
 workspace, passes on text but not files, and ignores later edits to a message. It can read every message in the
 channels it is added to, because that is how it hears replies in its threads.
 
+A request that starts inside a thread brings the thread's earlier messages along (the first 50).
+
+**To let an agent use Slack itself**, such as to read what was discussed in a channel or post in one, give it the
+[slack plugin](https://github.com/matiascshaha/agent-commons/tree/main/plugins/slack): its skill and its MCP server. It
+also needs `SLACK_BOT_TOKEN` where `vd run` starts, so an agent with a shell can read that token. Its answers to
+the person still go through `vd slack`. An app made before this was added needs the scopes in the manifest that it
+lacks, and has to be installed again.
+
 ## Skills and MCP servers
 
 Each agent's file lists its own skills and MCP servers. No other agent gets them (R10):
@@ -168,7 +176,8 @@ The first `vd` command that sees a link records its exact commit in `vd.lock`. K
 everyone gets the same files until you run `vd upgrade`, which moves every link to the newest commit of
 its branch or tag. Private repos work with your own git login.
 
-**MCP servers.** Start a package with `uvx` or `npx`, pinned to an exact version. Never put a secret
+**MCP servers.** Start a package with `uvx` or `npx`, pinned to an exact version. One that is only in a git repo
+starts with `uvx --from git+https://...@<full commit>`. Never put a secret
 in the file: write `${NAME}`, and set that environment variable where the agent runs (in a cluster,
 in the agents' secret). `vd run` stops if one is missing. The base image has `uvx` but not Node. For
 a Node server, list its npm package in the agent's [environment](#environments) and use the program it

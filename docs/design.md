@@ -144,7 +144,8 @@ manager, and everything for the person is posted there. Which thread belongs to 
 records. Slack sends a message again until the adapter confirms it, which it does only once the message
 is saved, and a repeat is recognised by its time in Slack. The adapter keeps its own place in the human
 outbox, so what agents say while it is down is posted when it is back. If a message cannot be saved,
-the person is told in the thread.
+the person is told in the thread. A request that starts inside a thread brings the earlier messages of
+that thread along, so an answer to something an agent posted there by itself makes sense.
 
 ## 3. Managers are held with locks, so any copy can take over
 
@@ -559,7 +560,7 @@ file to every repo a department creates. The manager does not know about these r
 that used to be part of VD was removed on Dec 21, and the last version with
 its code is [`85d5ce1`](https://github.com/matiascshaha/virtual-agentic-departments/tree/85d5ce1).
 
-**The Slack channel is built, but has not met a real workspace yet (R31).** It connects one workspace,
+**The Slack channel has met a real workspace only through direct messages (R31).** It connects one workspace,
 passes on text but no files, and takes requests from everyone who can write to the app. `vd status` has
 no Slack version.
 

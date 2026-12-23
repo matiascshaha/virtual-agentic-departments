@@ -20,6 +20,7 @@ _VARIABLE = re.compile(r"\$\{(\w+)\}")
 _ONLY_A_VARIABLE = re.compile(r"^(\w+[ =])?\$\{\w+\}$")  # with a scheme in front, as in `Bearer ${TOKEN}`
 _NPM_PINNED = re.compile(r"^(@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*@\d+\.\d+\.\d+([-+][\w.]+)?$", re.I)
 _PY_PINNED = re.compile(r"^[A-Za-z0-9][\w.-]*(\[[\w.,-]+\])?(==|@)\d+(\.\d+)*[\w.+-]*$")
+_GIT_PINNED = re.compile(r"^git\+https://[\w.-]+(/[\w.-]+)+@[0-9a-f]{40}(#subdirectory=[\w./-]+)?$")  # only after --from
 _UVX_OPTIONS = {"--from", "--with", "--python", "-p", "--index", "--default-index", "--index-url", "--extra-index-url"}
 _NPX_OPTIONS = {"--package", "-p"}
 _NPX_FLAGS = {"--yes", "-y"}
@@ -80,8 +81,10 @@ def _check_pinned(command: str, args: list[str]) -> None:
         raise ValueError(f"start the server with uvx or npx instead of {launcher}, so its version can be checked")
     if launcher == "uvx":
         options, rest = _split_args(args, _UVX_OPTIONS)
-        named = [value for name, value in options if name == "--from"] or rest[:1]
-        packages = named + [value for name, value in options if name == "--with"]
+        source = [value for name, value in options if name == "--from"]
+        named = source or rest[:1]
+        packages = [package for package in named if not (source and _GIT_PINNED.match(package))]
+        packages += [value for name, value in options if name == "--with"]
         pinned, example = _PY_PINNED, "some-mcp==1.2.3"
     elif launcher == "npx":
         options, rest = _split_args(args, _NPX_OPTIONS, _NPX_FLAGS)

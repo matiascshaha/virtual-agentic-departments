@@ -16,6 +16,7 @@ import asyncpg
 
 from .base import (
     LOCK_SECONDS,
+    MAIN,
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
@@ -40,7 +41,9 @@ AGENT = """id, request_id, role, branch, manager_id, name, status, failed_starts
     case when locked_until > now() then machine end as machine"""
 PULL = "url, agent_id, repo, number, branch, commit, status, is_held, told, failed_rounds"
 TASK = "id, agent_id, instructions, details, status, result, sent_at is not null as is_sent, finished_at is not null as is_finished"
-MESSAGE = "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read"
+MESSAGE = (
+    "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read, created_at"
+)
 RUN = """id, agent_id, task_id, role, version, about, machine, started_at, result, error, cost_usd::float8 as cost_usd,
     case when result is null or ended_at is not null then extract(epoch from coalesce(ended_at, now()) - started_at)::float8 end as seconds"""
 
@@ -370,6 +373,26 @@ class PostgresRecords:
         rows = await self.pool.fetch("select distinct part from session_entries where agent_id = $1 order by part", agent_id)
         return [row["part"] for row in rows]
 
+    async def messages(self, request_ids: list[str]) -> list[Message]:
+        rows = await self.pool.fetch(
+            f"select {MESSAGE} from messages where request_id = any($1::text[]) order by created_at, id", request_ids
+        )
+        return [Message(**dict(row)) for row in rows]
+
+    async def last_entries(self, agent_ids: list[str], count: int) -> dict[str, list[dict[str, Any]]]:
+        rows = await self.pool.fetch(
+            """select wanted.id, last.entry from unnest($1::text[]) as wanted(id) cross join lateral
+                   (select position, entry from session_entries where agent_id = wanted.id and part = $2 order by position desc limit $3) as last
+               order by wanted.id, last.position""",
+            agent_ids,
+            MAIN,
+            count,
+        )
+        entries: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            entries.setdefault(row["id"], []).append(json.loads(row["entry"]))
+        return entries
+
     @contextlib.asynccontextmanager
     async def _changing(self) -> AsyncIterator[asyncpg.Connection]:
         async with self.pool.acquire() as db, db.transaction():
@@ -501,21 +524,27 @@ async def _set_status(db: asyncpg.Connection, lock: Lock, status: Status) -> Non
         )
 
 
-async def open_records(url: str, schema: str, lock_seconds: float = LOCK_SECONDS) -> PostgresRecords:
+async def open_records(url: str, schema: str, lock_seconds: float = LOCK_SECONDS, *, only_look: bool = False) -> PostgresRecords:
     """Connect, and bring the project's tables up to date. Each project has a schema of its own.
 
     The schema's comment says which schema.sql it has. Without a change the tables are left alone, because changing
     one waits for everybody who uses it, and makes them wait.
+
+    With ``only_look`` the database refuses every change, and the tables stay as they are.
     """
+    settings = {"search_path": f'"{schema}"'} | ({"default_transaction_read_only": "on"} if only_look else {})
     try:
-        pool = await asyncpg.create_pool(
-            url, min_size=1, max_size=MOST_CONNECTIONS, timeout=CONNECT_SECONDS, server_settings={"search_path": f'"{schema}"'}
-        )
+        pool = await asyncpg.create_pool(url, min_size=1, max_size=MOST_CONNECTIONS, timeout=CONNECT_SECONDS, server_settings=settings)
     except (OSError, TimeoutError, ValueError, asyncpg.PostgresError) as e:
         raise RecordsUnavailable(
             "Cannot reach Postgres. Start one with `vd dev-server`, or pass --database / set VD_DATABASE. "
             f"({type(e).__name__}: {str(e) or 'no answer'})"
         ) from e
+    if only_look:
+        if await pool.fetchval("select to_regclass('requests')") is None:
+            await pool.close()
+            raise RecordsUnavailable("This project has no records yet. Start its agents first, with `vd run`.")
+        return PostgresRecords(pool, lock_seconds)
     tables = (resources.files("vdept") / "records" / "schema.sql").read_text()
     version = hashlib.sha256(tables.encode()).hexdigest()[:12]
     try:

@@ -87,6 +87,7 @@ class Message:
     id: str = field(default_factory=lambda: new_id("msg"))
     is_sent: bool = False
     is_read: bool = False  # never set for the person: VD cannot know
+    created_at: datetime | None = field(default=None, compare=False)
 
     def as_task(self, earlier: list[Task]) -> Task:
         """The next task of an agent that had finished, in the repos of its earlier tasks. ``answer_to`` is who gets the result."""
@@ -270,5 +271,12 @@ class Records(Protocol):
         """None when nothing was ever saved."""
 
     async def session_parts(self, agent_id: str) -> list[str]: ...
+
+    # For the live page (R36).
+    async def messages(self, request_ids: list[str]) -> list[Message]:
+        """Everything that was said on these requests, oldest first."""
+
+    async def last_entries(self, agent_ids: list[str], count: int) -> dict[str, list[dict[str, Any]]]:
+        """The newest ``count`` entries of each agent's own session, oldest first. An agent without any is left out."""
 
     async def aclose(self) -> None: ...

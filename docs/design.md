@@ -491,7 +491,7 @@ asks the person, who is involved only for decisions or when limits are hit (R35)
 
 **Every runner reports what it does as events.** Each start, finish, block, failure and manager
 turn becomes an event with the agent's id, its role and the cost. Nothing in VD reads them yet. They are
-for a web dashboard, planned for later (R36).
+for the web dashboard of a deployed department, planned for later (R36).
 
 **`vd status` reads the records.** It shows each agent on the open requests, and on those that finished in the
 last 7 days: its state, how often Claude ran for it, the cost and the last report. `vd status <request id>`
@@ -499,6 +499,14 @@ shows every run of one request, however old: how long it took, how it ended and 
 `no machine` means that work has started but no machine has it now: it is about to be retried or taken
 over, or VD is not running. A cost that nobody knows, after a crash, shows as `-`, and the total says
 how many are missing.
+
+**`vd watch` shows it live.** It serves one page on 127.0.0.1, which asks every second for the records of each project it was
+started with (`-p`, repeatable, all in one database), and draws all projects, one project's requests as swarms, one request as a stream over time, or agents at work as a wall. It reads the same records as `vd status`, plus the messages and the
+newest tool in each working agent's session. For the wall it also reads the newest 40 entries of those sessions, and shows what
+an agent says, the files it touches and the lines it writes. Commands, what they print, and what goes in a `.env` or key file stay
+out, because they can hold a secret. A question counts as open until the person writes to the agent that asked. The page
+has no sign-in, so it answers only when it is opened as localhost or a name
+you gave it (`--name`, for a private network), and its database connection is read-only.
 
 **A manager can look too.** `check_agents` shows it the same about the agents it started, in the middle
 of its own turn. Each new turn also starts with that list.
@@ -591,6 +599,6 @@ whether it holds up.
 | `git.py` | Clones, branches, commits and pushes |
 | `github.py` | Pull requests on GitHub, through `gh` |
 | `files.py` | Writing a file in one step |
-| `channels/` | The terminal channel (`vd ask`, `vd reply`), the Slack channel (`vd slack`) and `vd status` |
+| `channels/` | The terminal channel (`vd ask`, `vd reply`), the Slack channel (`vd slack`), `vd status` and the live page (`vd watch`) |
 | `deploy/` | Images, the Helm chart, deploy and ship |
 | `templates/` | The starter department and the chart's fixed templates |

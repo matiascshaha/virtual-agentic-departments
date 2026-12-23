@@ -43,6 +43,23 @@ uv run vd reply --to manager-1a2b3c4d5e "Yes, return the build version too"
 uv run vd reply "Also add it to the docs"   # go on with your latest request from this folder, also when it is done
 uv run vd status                        # who is working on what, how it went, and the cost
 uv run vd status req-1a2b3c4d5e         # every run of one request
+uv run vd watch                         # the same, live, on http://localhost:4280
+```
+
+`vd watch` opens on your projects, a box for each with its swarms inside. Repeat `-p` for each department folder you want to see.
+Click a box for the swarms of that project: each request has its manager in the middle and its agents around it. Blue is at work, a ring with a
+dot is in code review, an empty circle waits, and orange has trouble or needs you: a question to answer or a pull request to merge. A finished request turns gray.
+A request with a single agent is a line that says what the agent did.
+Click a request to see its agents over time. Click an agent to see its work as it happens (what it says, does and writes), its
+messages and its errors, with its team beside it. **Wall** shows everyone at work in the project that way. The page only looks, and only
+your own machine can open it. It leaves out commands and what they print, because they can hold a secret.
+
+To open it from your other machines, use a private network such as [Tailscale](https://tailscale.com). Never use a public
+link: the page has no sign-in.
+
+```sh
+tailscale serve --bg --http=80 localhost:4280
+uv run vd watch --name my-machine.my-tailnet.ts.net    # the address that `tailscale serve` prints, without http://
 ```
 
 An agent sees a new message after its current step, so you, its manager or another agent can also
@@ -126,6 +143,14 @@ Everyone in the workspace who can write to the app can start requests, and each 
 workspace, passes on text but not files, and ignores later edits to a message. It can read every message in the
 channels it is added to, because that is how it hears replies in its threads.
 
+A request that starts inside a thread brings the thread's earlier messages along (the first 50).
+
+**To let an agent use Slack itself**, such as to read what was discussed in a channel or post in one, give it the
+[slack plugin](https://github.com/matiascshaha/agent-commons/tree/main/plugins/slack): its skill and its MCP server. It
+also needs `SLACK_BOT_TOKEN` where `vd run` starts, so an agent with a shell can read that token. Its answers to
+the person still go through `vd slack`. An app made before this was added needs the scopes in the manifest that it
+lacks, and has to be installed again.
+
 ## Schedules
 
 A schedule sends a manager the same request every day. The nightly cleanup, which removes unused code with one small
@@ -190,7 +215,8 @@ The first `vd` command that sees a link records its exact commit in `vd.lock`. K
 everyone gets the same files until you run `vd upgrade`, which moves every link to the newest commit of
 its branch or tag. Private repos work with your own git login.
 
-**MCP servers.** Start a package with `uvx` or `npx`, pinned to an exact version. Never put a secret
+**MCP servers.** Start a package with `uvx` or `npx`, pinned to an exact version. One that is only in a git repo
+starts with `uvx --from git+https://...@<full commit>`. Never put a secret
 in the file: write `${NAME}`, and set that environment variable where the agent runs (in a cluster,
 in the agents' secret). `vd run` stops if one is missing. The base image has `uvx` but not Node. For
 a Node server, list its npm package in the agent's [environment](#environments) and use the program it
@@ -438,7 +464,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `records/` | Requests, agents, tasks, runs, pull requests, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
 | `backends/` | The bus: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
-| `channels/` | The terminal channel, the Slack channel and the status view |
+| `channels/` | The terminal channel, the Slack channel, the status view and the live page (`vd watch`) |
 | `deploy/` | The base image, one image per environment and one per agent; the Helm chart; deploy and ship |
 | `templates/` | The department `vd init` creates, and the chart's fixed templates |
 

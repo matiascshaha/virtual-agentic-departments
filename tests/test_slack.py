@@ -29,6 +29,7 @@ class FakeSlack:
         self.posts: list[dict] = []
         self.refuse: list[str] = []  # errors for the next posts
         self.confirmed: list[str] = []
+        self.earlier: list[dict] = []  # what a thread already holds
         self._changed = asyncio.Condition()
         self._socket: web.WebSocketResponse | None = None
         self._sent = 0
@@ -41,6 +42,8 @@ class FakeSlack:
             return web.json_response({"ok": True, "team_id": "T1", "user_id": "UBOT"})
         if method == "apps.connections.open":
             return web.json_response({"ok": True, "url": str(request.url.with_path("/socket").with_scheme("ws"))})
+        if method == "conversations.replies":
+            return web.json_response({"ok": True, "messages": self.earlier} if self.earlier else {"ok": False, "error": "thread_not_found"})
         assert method == "chat.postMessage"
         if self.refuse:
             return web.json_response({"ok": False, "error": self.refuse.pop(0)})
@@ -84,7 +87,7 @@ class FakeSlack:
 async def workspace(monkeypatch):
     fake = FakeSlack()
     server = web.Application()
-    server.router.add_post("/api/{method}", fake.api)
+    server.router.add_route("*", "/api/{method}", fake.api)
     server.router.add_get("/socket", fake.socket)
     runner = web.AppRunner(server, shutdown_timeout=0.1)
     await runner.setup()
@@ -167,6 +170,24 @@ async def test_a_message_that_slack_sends_again_counts_once(department, workspac
     boss = await backend.records.first_manager(request.id)
     mail = [await backend.bus.pull(rt.names.mailbox(boss.id), rt.names.mailbox_consumer(boss.id), 0.3) for _ in range(2)]
     assert mail[0] and mail[1] is None
+
+
+async def test_a_request_from_inside_a_thread_brings_what_was_said_before(department, workspace, backend):
+    """So an answer to something an agent posted by itself makes sense to whoever gets it."""
+    rt, _ = make_runtime(department, {}, backend=backend)
+    workspace.earlier = [
+        {"ts": "1.0", "user": "UBOT", "text": "Main is broken. Fix it?"},
+        {"ts": "1.1", "user": "U1", "text": "yes"},
+    ]
+    async with connected(rt):
+        await workspace.say("yes", "1.1", thread="1.0")
+        workspace.earlier = []
+        await workspace.say("<@UBOT> and this?", "2.1", thread="2.0", channel="C1")
+        await workspace.say("Add payments", "3.0")
+    texts = {request.text for request in (await backend.records.overview()).requests}
+    assert "yes\n\nEarlier in this Slack thread, for context only:\n- UBOT: Main is broken. Fix it?" in texts
+    assert any(text.startswith("and this?") and "could not be read" in text for text in texts)
+    assert "Add payments" in texts
 
 
 async def test_in_a_channel_a_request_starts_with_a_mention_and_goes_on_without(department, workspace, backend):

@@ -16,6 +16,11 @@ oauth_config:
       - im:history
       - channels:history
       - groups:history
+      # for an agent that uses Slack itself, through the slack plugin of agent-commons
+      - channels:read
+      - groups:read
+      - im:read
+      - users:read
 settings:
   event_subscriptions:
     bot_events:

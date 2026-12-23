@@ -12,6 +12,7 @@ from typing import Any
 
 from .base import (
     LOCK_SECONDS,
+    MAIN,
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
@@ -166,7 +167,7 @@ class MemoryRecords:
         return any(not task.is_finished for task in self._tasks_of(agent_id))
 
     def _deliver(self, message: Message) -> Task | Message:
-        self._messages[message.id] = replace(message)
+        self._messages[message.id] = replace(message, created_at=datetime.now(UTC))
         self._created[message.id] = time.monotonic()
         agent = self._agents.get(message.recipient)
         # A manager without an open task that is still "working" is about to close, and finds the message then.
@@ -329,6 +330,12 @@ class MemoryRecords:
 
     async def session_parts(self, agent_id: str) -> list[str]:
         return sorted(part for owner, part in self._sessions if owner == agent_id)
+
+    async def messages(self, request_ids: list[str]) -> list[Message]:
+        return [replace(message) for message in self._messages.values() if message.request_id in request_ids]
+
+    async def last_entries(self, agent_ids: list[str], count: int) -> dict[str, list[dict[str, Any]]]:
+        return {i: deepcopy(self._sessions[i, MAIN][-count:]) for i in agent_ids if (i, MAIN) in self._sessions}
 
     async def aclose(self) -> None:
         return None

@@ -29,6 +29,7 @@ from .terminal import send_reply, send_request
 BOT_TOKEN, APP_TOKEN = "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"
 CONSUMER = "channel-slack"  # its place in the human outbox, so a restart loses nothing
 MAX_TEXT = 12_000  # characters in one Slack message with Markdown
+MAX_EARLIER = 50  # messages of a thread that a new request brings along
 MAX_RETRY_SECONDS = 300
 FROM_PEOPLE = {None, "file_share", "thread_broadcast"}  # other kinds are edits, joins and the like
 GONE = {"channel_not_found", "is_archived", "not_in_channel", "cannot_reply_to_message"}  # trying again does not help
@@ -86,6 +87,7 @@ class SlackChannel:
         if not text:
             return "I cannot open files yet. Please write what you need." if note else "What would you like the department to do?"
         if request_id is None:
+            text += await self._earlier(channel, thread, event["ts"])
             request_id = await send_request(self.backend, self.names, self.target, text, "slack", conversation)
             started = f"Started `{request_id}` for {self.names.project}. Write in this thread to add something or to answer a question."
             return f"{started} {note}".strip()
@@ -95,6 +97,18 @@ class SlackChannel:
         to, text = await self._addressee(request_id, text)
         await send_reply(self.backend, self.names, self.managers, to, text, message_id)
         return note or None
+
+    async def _earlier(self, channel: str, thread: str, ts: str) -> str:
+        """What was said in a thread before the message in it that starts a request, such as a post it answers."""
+        if ts == thread:
+            return ""
+        try:
+            answer = await self.web.conversations_replies(channel=channel, ts=thread, latest=ts, limit=MAX_EARLIER)
+        except SlackApiError as e:
+            log.warning("slack: could not read the earlier messages of a thread: %s", e)
+            return "\n\n(This was written in a Slack thread whose earlier messages could not be read.)"
+        said = [f"- {m.get('user', 'an app')}: {plain(m.get('text', ''))}" for m in answer["messages"] if m["ts"] != ts]
+        return "\n\nEarlier in this Slack thread, for context only:\n" + "\n".join(said)
 
     async def _addressee(self, request_id: str, text: str) -> tuple[str, str]:
         """The request's manager, or the agent of this request whose id the message starts with."""

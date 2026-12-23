@@ -27,6 +27,7 @@ def skill(text: str) -> str:
 
 
 LINK = "https://github.com/acme/skills/tree/main/tools/pdf"
+FROM_GIT = f"git+https://github.com/acme/tools@{'0123abcd' * 5}#subdirectory=server"
 
 
 @pytest.fixture
@@ -195,6 +196,10 @@ def test_validate_locks_links_and_says_so(department, acme):
         ("{command: uvx, args: [--with, other@1.0, some-mcp==1.0]}", "pin 'other@1.0' to an exact version"),
         ("{command: uvx, args: [--with, 'other,some-mcp==1.0', some-mcp==1.0]}", "pin 'other,some-mcp==1.0'"),
         ("{command: uvx, args: [--with-requirements, x.txt, some-mcp==1.0]}", "--with-requirements is not supported"),
+        ("{command: uvx, args: [--from, 'git+https://github.com/acme/tools@main', some-mcp]}", "to an exact version"),
+        ("{command: uvx, args: [--from, 'git+https://github.com/acme/tools@0123abc', some-mcp]}", "to an exact version"),
+        (f"{{command: uvx, args: ['{FROM_GIT}']}}", "to an exact version"),
+        (f"{{command: uvx, args: [--with, '{FROM_GIT}', some-mcp==1.0]}}", "to an exact version"),
         ("{command: uvx}", "name the package to run"),
         ("{command: npx, args: [-y, some-mcp@latest]}", "pin 'some-mcp@latest' to an exact version"),
         ("{command: npx, args: [-p, a@1.0.0, -p, b, b]}", "pin 'b' to an exact version"),
@@ -222,6 +227,7 @@ def test_mcp_server_rules(department, server, problem):
     "server",
     [
         "{command: uvx, args: [--from=some-mcp==1.2.3, some-mcp, --from, anything]}",
+        f"{{command: uvx, args: [--from, '{FROM_GIT}', some-mcp]}}",
         "{command: uvx, args: [--default-index, 'https://x.com/simple', 'some-mcp[extra]==1.0']}",
         "{command: npx, args: [-y, --package=@acme/some-mcp@1.2.3, some-mcp]}",
         "{command: server, env: {MAX_TOKENS: '4096', TOKEN_URL: 'https://x.com', DATABASE_URL: 'postgres://me:${PW}@db/x'}}",
@@ -245,6 +251,7 @@ def test_what_an_image_installs_for_a_server():
     assert McpServer(command="uvx", args=["--python=3.12", "pkg-b@2.0"]).uvx_options == ["--python", "3.12", "--from", "pkg-b==2.0"]
     named = McpServer(command="uvx", args=["--with", "extra==1", "--from", "pkg-c==1.0", "c-server"])
     assert named.uvx_options == ["--with", "extra==1", "--from", "pkg-c==1.0"]
+    assert McpServer(command="uvx", args=["--from", FROM_GIT, "some-mcp"]).uvx_options == ["--from", FROM_GIT]
     assert McpServer(command="npx", args=["-y", "pkg-d@1.0.0"]).uvx_options is None
 
 

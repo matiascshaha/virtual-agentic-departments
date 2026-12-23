@@ -113,7 +113,7 @@ function swarm(project, width, screen) {
     else rows.push([request]);
   }
   const weight = (request) => Math.min(6, 2 + request.agents.length * 0.6);
-  const heights = rows.map((row) => Math.max(...row.map((request) => (isCrowd(request) ? inRows(request, width, 0, {}) : 230 + request.agents.length * 14))));
+  const heights = rows.map((row) => Math.max(...row.map((request) => (isCrowd(request) ? inRows(request, width, 0, {}) : 250 + request.agents.length * 14))));
   const spare = Math.min(120, Math.max(0, room - heights.reduce((a, b) => a + b, 0)) / Math.max(1, rows.length)); // more would tear a title from its agents
   let top = 0;
   rows.forEach((row, i) => {
@@ -125,7 +125,7 @@ function swarm(project, width, screen) {
       if (isCrowd(request)) inRows(request, width, top, targets);
       else {
         const wide = Math.max(60, Math.min(cell / 2 - 115, 100 + request.agents.length * 28));
-        around(request, left + cell / 2, top + (height + 52) / 2, wide, Math.min((height - 52) / 2 - 58, 80 + request.agents.length * 25), targets);
+        around(request, left + cell / 2, top + (height + 52) / 2, wide, Math.min((height - 52) / 2 - 72, 80 + request.agents.length * 25), targets);
       }
       left += cell;
     }

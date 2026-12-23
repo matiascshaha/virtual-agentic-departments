@@ -20,7 +20,7 @@ In short:
   review pass, and a manager can finish only when its success criteria pass on main. VD never merges on GitHub.
 - **Every run has limits, but the whole has not been measured yet.** Each model run is capped at
   $5 and 30 minutes, with 3 retries after 5, 10 and 20 seconds. The department eval has 22 tasks, and only
-  one of them has had a real run, a single trial.
+  six of them have had a real run, a single trial each.
 
 ## 1. A department is a folder of agents on a shared bus
 
@@ -505,8 +505,9 @@ that asking, changing nothing and doing as told are each right in some and wrong
 **The graders are tested too.** Every task has a reference solution that must pass and wrong ones that must each fail
 exactly the checks they should. That needs no model, and runs on every pull request that changes the evals.
 
-**The eval has not proven much yet.** One task, `add-json-flag`, has passed one trial with real models (Dec 23): 65
-seconds, about $0.50 at API prices, and the manager did all of the work itself. The other 21 have never had a real run.
+**The eval has not proven much yet.** Six tasks have each passed one trial with real models (Dec 23), in 37 to 226
+seconds and for $0.14 to $1.47 at API prices. Only `use-two-workers` used workers; in the others the manager did all of
+the work itself. The other 16 have never had a real run.
 
 ## 9. Not built yet
 
@@ -560,7 +561,7 @@ for sessions, which Postgres keeps instead (R32). Agents share one GitHub token,
 asks for one identity per agent.
 
 **How well the department does real work is still unknown.** Every mechanism above is covered by
-tests with scripted agents, but only one real request has been run through the department eval. Those runs, more than this design, will show
+tests with scripted agents, but only six real requests have been run through the department eval. Those runs, more than this design, will show
 whether it holds up.
 
 ## Where it lives

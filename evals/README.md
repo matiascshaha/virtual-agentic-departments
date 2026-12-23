@@ -82,8 +82,8 @@ without its approval, so people who use a department you ship need an API key
   file (Opus 5.5 by default). Works with an API key too.
 - `--max-samples 4` (Inspect's own) limits how many trials run at once. Each one is three containers.
 
-**What it costs.** The one real trial so far took about $0.50. The whole suite at 3 trials is 66
-trials, and most tasks are bigger than that one, so expect more than $33. Start with one trial of a few tasks.
+**What it costs.** The six real trials so far cost $0.14 to $1.47 each at API prices, about $4 together. The whole suite
+at 3 trials is 66 trials, so expect roughly $45. Start with one trial of a few tasks.
 
 ## Reading the results
 
@@ -180,8 +180,9 @@ Matias owns the tasks: what counts as good work is the owner's call. Whoever cha
 
 ## Not done yet
 
-- **21 of the 22 tasks have had no real run.** `add-json-flag` passed one real trial on Dec 23, 2026. Expect some of the others to turn
-  out unclear or broken at first: that is what the first transcripts are for.
+- **16 of the 22 tasks have had no real run.** On Dec 23, 2026, `add-json-flag`, `ask-for-missing-facts`, `decide-small-things`,
+  `follow-up-on-request`, `report-the-impossible` and `use-two-workers` each passed one real trial. One trial says little about how
+  often a task passes. Expect some of the others to turn out unclear or broken at first: that is what the first transcripts are for.
 - **Failures from real use.** See above: only one check comes from one so far.
 - **The judge has not been compared with anyone's answers yet.**
 - **GitHub.** The repos are local, so pull requests, their checks and comments (R51) are not tested here.

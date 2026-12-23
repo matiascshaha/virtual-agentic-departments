@@ -1,4 +1,4 @@
-"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, status, watch, dev-server."""
+"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, slack, status, watch, dev-server."""
 
 from __future__ import annotations
 
@@ -186,9 +186,6 @@ def _write_chart(dept, registry: str | None, version: str | None, out: Path | No
     for change in chart.changed_min_copies(before, chart.read_values(target)):
         typer.echo(change)
     typer.secho(f"Wrote the Helm chart for {dept.project.project} at version {ver} to {target}", fg="green")
-    if dept.project.channels:
-        adapters = ", ".join(sorted({c.adapter for c in dept.project.channels}))
-        typer.echo(f"Note: channel adapters ({adapters}) are not in the chart yet; use `vd ask` against the cluster's NATS for now.")
     return target
 
 
@@ -468,6 +465,50 @@ def reply(
 
 
 @app.command()
+def slack(path: Path = PathArg, nats_url: str = NatsOpt, database: str = DatabaseOpt) -> None:
+    """Connect the department to Slack, until Ctrl-C: people write to it there, and its answers come back in the thread (R31)."""
+    from slack_sdk.errors import SlackApiError
+
+    from .channels.slack import APP_TOKEN, BOT_TOKEN, connect, create_app_url
+    from .department.validate import validate
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    dept, issues = validate(path.resolve())
+    if dept is None:
+        _fail(f"Validation failed ({len(issues)} error(s)). Run `vd validate`.")
+    target = next((c.target for c in dept.project.channels if c.adapter == "slack"), None)
+    if target is None:
+        _fail("project.yaml has no Slack channel. Add this to it:\nchannels:\n  - adapter: slack\n    target: manager")
+    if missing := [name for name in (BOT_TOKEN, APP_TOKEN) if not os.environ.get(name)]:
+        _fail(
+            f"Set {' and '.join(missing)}. If there is no Slack app yet, create it here and install it in your workspace:\n\n"
+            f"{create_app_url()}\n\n"
+            f"{BOT_TOKEN} is on its page 'Install App' (xoxb-...). For {APP_TOKEN} (xapp-...), generate an app-level token "
+            "with the scope connections:write on 'Basic Information'."
+        )
+    managers = [name for name, spec in dept.agents.items() if spec.is_manager]
+
+    async def main() -> None:
+        names = Names(dept.project.project)
+        backend = await _connect(nats_url, database, names)
+        try:
+            channel, client = await connect(backend, names, managers, target, os.environ[BOT_TOKEN], os.environ[APP_TOKEN])
+        except SlackApiError as e:
+            await backend.close()
+            _fail(f"Slack refused a token ({e.response['error']}). Check {BOT_TOKEN} (xoxb-...) and {APP_TOKEN} (xapp-...).")
+        typer.echo(f"Connected to Slack. New requests go to {target}. Ctrl-C to stop.")
+        delivering = asyncio.create_task(channel.deliver_forever())
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            asyncio.get_running_loop().add_signal_handler(sig, delivering.cancel)
+        with contextlib.suppress(asyncio.CancelledError):
+            await delivering
+        await client.close()
+        await backend.close()
+
+    asyncio.run(main())
+
+
+@app.command()
 def status(
     request: str = typer.Argument(None, help="Show every run of this request, however old. Default: what is open or finished lately."),
     path: Path = PathArg,
@@ -538,7 +579,8 @@ def dev_server(
             _fail(f"Postgres did not start. Its log is {records.with_suffix('.log')}.")
         typer.echo(f"Postgres on {local_url(database_port)} (log: {records.with_suffix('.log')}).")
         typer.echo(f"NATS with JetStream on nats://localhost:{port} (storage: {store}). Ctrl-C to stop both.")
-        subprocess.run([binary, "-js", "-p", str(port), "-sd", str(store)], check=False)
+        # NATS has no password here, and whoever reaches it can give work to agents that have a shell.
+        subprocess.run([binary, "-js", "-a", "127.0.0.1", "-p", str(port), "-sd", str(store)], check=False)
     except KeyboardInterrupt:
         pass
     finally:

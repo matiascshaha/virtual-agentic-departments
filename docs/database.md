@@ -242,7 +242,8 @@ agent.
 The `conversation` column tells VD which request a message belongs to: the newest one with that
 conversation.
 
-- **Slack,** once it exists (R31): a new message starts a request, and a reply in its thread goes to that request.
+- **Slack:** a new message starts a request, and a reply in its thread goes to that request. The conversation is
+  `slack:<workspace>:<channel>:<thread>`, which also tells the adapter where to post the answers.
 - **Terminal:** `vd ask` starts a request. `vd reply "Also add refunds"` goes to the latest request
   sent from that folder on that computer. `--to` names another request, or one agent.
 

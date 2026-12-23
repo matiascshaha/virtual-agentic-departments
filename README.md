@@ -10,7 +10,7 @@ Design docs: [Requirements](docs/requirements.md) and [Design](docs/design.md). 
 
 The full department runs on one machine against a NATS server and a Postgres database (milestone 1), and deploys
 to Kubernetes with Helm and KEDA (milestone 2). [Terraform samples](samples/terraform/) create
-the cloud infrastructure on GCP or AWS. The Slack channel comes next.
+the cloud infrastructure on GCP or AWS. People write to it from a terminal or from [Slack](#slack).
 
 ## Requirements
 
@@ -31,7 +31,7 @@ uv run vd init my-dept                  # a department with a manager and a gene
 cd my-dept
 # edit project.yaml: add your repos, the shared library and the context repo
 uv run vd validate                      # check every agent and reference
-uv run vd dev-server                    # terminal 1: NATS on localhost:4222, Postgres on 5442
+uv run vd dev-server                    # terminal 1: NATS on localhost:4222, Postgres on 5442, for this machine only
 uv run vd run                           # terminal 2: run every agent
 uv run vd ask "Add a /health endpoint to the backend"   # terminal 3: send a request and watch it
 ```
@@ -107,6 +107,39 @@ service uses), `context_repo` (where plans and specs live), `agents`, `routes` (
 result goes next), `relationships` (who may message whom; leave it out and anyone can
 message anyone), `limits` (`max_depth` levels of managers, `max_reports` agents at work per manager)
 and `channels`.
+
+## Slack
+
+Send the app a direct message, or mention it in a channel it was added to, and that starts a request. The
+agents answer in the message's thread, and what you write in that thread goes to the request's manager,
+also after it is done. When another agent asks you something, start your answer with its id, as its
+message shows.
+
+1. Add the channel to `project.yaml`:
+   ```yaml
+   channels:
+     - adapter: slack
+       target: manager            # the manager that gets the requests
+       credentials: slack-token   # only for a cluster: the Kubernetes secret with the two tokens
+   ```
+2. Run `uv run vd slack`. Without tokens it prints a link that creates the Slack app with the right settings
+   ([the manifest](src/vdept/channels/slack-manifest.yaml)). Open it, choose your workspace and create the app.
+3. On the app's page, get two tokens and keep them like your other [secrets](#secrets), for example in `.env`:
+   - **Install App:** install it, and copy the bot token (`xoxb-...`) as `SLACK_BOT_TOKEN`.
+   - **Basic Information, App-Level Tokens:** generate one with the scope `connections:write` (`xapp-...`), as
+     `SLACK_APP_TOKEN`.
+4. Start it next to `vd run`: `uv run --env-file .env vd slack`. It connects out to Slack, so it needs no public
+   address.
+
+In a cluster the chart runs it as a pod of its own, which waits until the secret exists:
+
+```sh
+kubectl create secret generic slack-token --from-literal=SLACK_BOT_TOKEN=... --from-literal=SLACK_APP_TOKEN=...
+```
+
+Everyone in the workspace who can write to the app can start requests, and each one costs money. The app connects one
+workspace, passes on text but not files, and ignores later edits to a message. It can read every message in the
+channels it is added to, because that is how it hears replies in its threads.
 
 ## Skills and MCP servers
 
@@ -234,6 +267,7 @@ The chart has:
   its NATS queue (install KEDA once per cluster)
 - NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own);
   agents wait up to `nats.waitSeconds` (300) for it at startup instead of crashing
+- a pod for each channel in `project.yaml`, such as [Slack](#slack)
 - a setup job that creates the tables, streams and role queues (`vd setup`) on every install and upgrade
 
 It does not have Postgres: bring your own and put its URL in the secret as `VD_DATABASE`.
@@ -241,7 +275,7 @@ It does not have Postgres: bring your own and put its URL in the secret as `VD_D
 `values.yaml` holds the deployment settings: the registry, the image version and the copies
 and resources per role. Edit it freely: running `vd generate` again keeps your values and
 refreshes only the agents, their queues and the image version. `vd build` and `vd push` read the registry from
-it too. Channel adapters (Slack) are not in the chart yet.
+it too.
 
 **Always on or not** is your choice for each agent, with `always_on` in its file. An always-on agent
 starts at `minReplicas: 1`, any other at 0: KEDA starts a copy when a message arrives, which takes
@@ -397,7 +431,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `records/` | Requests, agents, tasks, runs, pull requests, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
 | `backends/` | The bus: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
-| `channels/` | The terminal channel, the status view and the live page (`vd watch`) |
+| `channels/` | The terminal channel, the Slack channel, the status view and the live page (`vd watch`) |
 | `deploy/` | The base image, one image per environment and one per agent; the Helm chart; deploy and ship |
 | `templates/` | The department `vd init` creates, and the chart's fixed templates |
 

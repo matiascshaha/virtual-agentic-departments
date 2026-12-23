@@ -287,6 +287,7 @@ async def test_a_conversation_is_about_its_latest_request(records):
         boss = Agent(id=f"manager-{number}", request_id=f"req-{number}", role="manager", branch=f"req-{number}/main")
         await records.create_request("x", boss, Task(boss.id, "x"), "terminal:mac:/a")
     assert await records.latest_request("terminal:mac:/a") == "req-3" and await records.latest_request("terminal:mac:/b") is None
+    assert await records.conversation("req-2") == "terminal:mac:/a" and await records.conversation("req-9") is None
     assert (await records.first_manager("req-3")).id == "manager-3" and await records.first_manager("req-9") is None
 
 

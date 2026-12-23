@@ -36,6 +36,10 @@ Report a problem only for one of two reasons:
 - quality: a real problem in the code, such as a bug, an edge case it gets wrong, a test that cannot fail, code that copies
   logic the shared library already has, or code that breaks one of the project's written rules.
 
+The plan's '## Test cases' says what must be tested. A case of this piece of work that has no test which fails when the case
+goes wrong, in this change or already in the repo, is a plan problem. Name the case. Cases of other pieces are not, and those
+under 'Together' only when this task is to write them.
+
 The written rules are the code standard, when there is one below, each repo's own instructions, in <repo_instructions>, and the
 conventions in the manager's plan. Where they differ, the repo's own instructions win over the code standard in that repo, and a
 convention wins over both when the plan says that it replaces the rule. A change that breaks a rule is a problem even when the code works or

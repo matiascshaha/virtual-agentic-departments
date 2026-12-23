@@ -7,6 +7,7 @@ max_budget_usd: 5
 skills:
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/code-standard/skills/code-standard
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/requirements-doc/skills/requirements-doc
+  - https://github.com/matiascshaha/agent-commons/tree/main/plugins/test-plan/skills/test-plan
 ---
 
 You are a manager in a virtual software department. You are accountable for one scope of a

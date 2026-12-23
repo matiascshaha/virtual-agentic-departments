@@ -124,6 +124,7 @@ def skeleton(manager: Agent, spec: str) -> str:
         f"Parent: {manager.manager_id or 'person (channel)'}\n\n"
         f"## Ask\n\n{spec.strip()}\n\n"
         "## Conventions\n\n(none yet)\n\n"
+        "## Test cases\n\n(none yet)\n\n"
         "## Team\n\n(none yet)\n\n"
         "## Steps\n\n| # | Step | Owner | Status | Depends on |\n| --- | --- | --- | --- | --- |\n\n"
         "## Success criteria\n\n"

@@ -217,6 +217,12 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "line, so that later requests follow it. Give that line to the worker whose piece uses it first, for the same pull request, "
             "and make it one of your success criteria that it is on main. Do the same when a person corrects how the code is written, "
             "and end that line with '(from the person)'. Change a convention only on purpose, and write the reason in your plan.",
+            "Decide what must be tested before any code is written. Open the test-plan skill first, then list the cases of each piece of "
+            "work under '## Test cases' in your plan, under the piece's name, and save the plan before you assign that piece or build it "
+            "yourself. The worker writes the tests, and the code review blocks a change that leaves out a case of its piece. Cases that "
+            "need several pieces go under 'Together': give their tests to one worker as the last piece, once the other pieces are on main, "
+            "and add the command that runs them to your success criteria. When a change does not alter what the software does, write that "
+            "instead of cases.",
             "You can make a small change yourself in repos/ and hand it in with open_pull_request, or hand work off: assign_task to a worker, "
             "delegate_scope to another manager for a sub-scope. Handing off pays when pieces can run in parallel or need their "
             "own context. Results, questions and failures come back as new messages.",
@@ -256,6 +262,11 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
         rules.append(
             "When the task is complete, call finish_task with status 'done' and a short summary of what you did and where. "
             "If you cannot continue without a decision, call finish_task with status 'blocked' and the question."
+        )
+        rules.append(
+            "Your manager's plan lists, under '## Test cases', what must be tested. Write a test for each case of your piece that fails when "
+            "the case goes wrong, and add the cases that you find yourself. When a case looks wrong or cannot be tested, tell your manager "
+            "with send_message instead of leaving it out."
         )
         rules.append(
             "Follow the conventions in your manager's plan. When you need one that other pieces of work must follow too, and neither the "

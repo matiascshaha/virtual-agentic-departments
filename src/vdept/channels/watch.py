@@ -1,4 +1,4 @@
-"""The live page (R36): each open request with its agents, what every agent does now, its work as it happens, and how it
+"""The live page (R36): the projects, each request with its agents, what every agent does now, its work as it happens, and how it
 went. It reads only the records (R48), and changes nothing.
 
 It answers on this machine only, because it shows what people asked for and has no sign-in. To open it from another
@@ -11,7 +11,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import PurePath
@@ -36,13 +36,13 @@ HEADERS = (
 )
 
 
-async def serve(records: Records, port: int, names: Collection[str] = ()) -> asyncio.Server:
-    """``names``: what else the page may be opened as, for a private network that passes it on."""
+async def serve(projects: Mapping[str, Records], port: int, names: Collection[str] = ()) -> asyncio.Server:
+    """``projects``: the records of each project, by its name. ``names``: what else the page may be opened as, for a private network that passes it on."""
 
     async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         with contextlib.suppress(OSError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HEAD_SECONDS)
-            status, kind, body = await _respond(records, head.decode("latin-1"), {*HOSTS, *names})
+            status, kind, body = await _respond(projects, head.decode("latin-1"), {*HOSTS, *names})
             writer.write(
                 f"HTTP/1.1 {status}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {len(body)}\r\n{HEADERS}\r\n".encode()
             )
@@ -53,7 +53,7 @@ async def serve(records: Records, port: int, names: Collection[str] = ()) -> asy
     return await asyncio.start_server(answer, "127.0.0.1", port)
 
 
-async def _respond(records: Records, head: str, hosts: Collection[str]) -> tuple[str, str, bytes]:
+async def _respond(projects: Mapping[str, Records], head: str, hosts: Collection[str]) -> tuple[str, str, bytes]:
     first, *lines = head.split("\r\n")
     method, _, target = first.partition(" ")
     path, _, query = target.partition(" ")[0].partition("?")
@@ -67,25 +67,30 @@ async def _respond(records: Records, head: str, hosts: Collection[str]) -> tuple
         return "200 OK", kind, (resources.files("vdept") / "channels" / name).read_bytes()
     try:
         if path == "/work":
-            sessions = await records.last_entries(parse_qs(query).get("agent", []), ENTRIES)
-            shown: Any = {agent_id: work(entries) for agent_id, entries in sessions.items()}
+            wanted = parse_qs(query).get("agent", [])
+            sessions = await asyncio.gather(*(records.last_entries(wanted, ENTRIES) for records in projects.values()))
+            shown: Any = {agent_id: work(entries) for found in sessions for agent_id, entries in found.items()}
         else:
-            shown = await look(records)
+            looks = await asyncio.gather(*(look(records) for records in projects.values()))
+            shown = {
+                "now": datetime.now(UTC).timestamp(),
+                "projects": [{"name": n, "requests": r} for n, r in zip(projects, looks, strict=True)],
+            }
         return "200 OK", "application/json", json.dumps(shown).encode()
     except Exception:  # the page says so and asks again; the database may come back
         log.exception("could not read the records")
         return "503 Service Unavailable", "text/plain", b"Cannot read the records."
 
 
-async def look(records: Records) -> dict[str, Any]:
+async def look(records: Records) -> list[dict[str, Any]]:
     overview = await records.overview()
     messages = await records.messages([request.id for request in overview.requests])
     at_work = [member.agent.id for member in overview.members if _live_run(member)]
     return describe(overview, messages, await records.last_entries(at_work, ENTRIES))
 
 
-def describe(overview: Overview, messages: Sequence[Message], entries: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
-    """What the page draws. Times are seconds since 1970."""
+def describe(overview: Overview, messages: Sequence[Message], entries: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """What the page draws of a project's requests. Times are seconds since 1970."""
     questions = _open_questions(messages)
     pulls = {pull.agent_id: pull for pull in overview.open_pulls}
     requests = []
@@ -116,7 +121,7 @@ def describe(overview: Overview, messages: Sequence[Message], entries: dict[str,
         ]
         text = first_line(request.text, 200)
         requests.append({"id": request.id, "text": text, "is_done": request.status == "done", "agents": agents, "messages": said})
-    return {"now": datetime.now(UTC).timestamp(), "requests": requests}
+    return requests
 
 
 def _open_questions(messages: Sequence[Message]) -> dict[str, str]:

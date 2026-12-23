@@ -31,7 +31,7 @@ def a_boss(status="working", result="") -> Member:
 
 def shown(worker: Member, boss: Member | None = None, messages=(), pulls=(), entries=None) -> dict[str, tuple[str, str]]:
     overview = Overview([Request("req-1", "Build it", "working")], [boss or a_boss(), worker], list(pulls))
-    [request] = describe(overview, messages, entries or {})["requests"]
+    [request] = describe(overview, messages, entries or {})
     return {agent["id"]: (agent["state"], agent["doing"]) for agent in request["agents"]}
 
 
@@ -80,7 +80,7 @@ def test_a_question_waits_for_the_person_until_they_write():
 
 def test_a_run_that_nobody_saw_end_has_no_end():
     overview = Overview([Request("req-1", "x", "working")], [a_worker(runs=[a_run("done"), a_run("crashed", None), a_run()])])
-    [request] = describe(overview, [], {})["requests"]
+    [request] = describe(overview, [], {})
     runs = [(run["end"], run["result"]) for run in request["agents"][0]["runs"]]
     assert runs == [(START.timestamp() + 60, "done"), (None, "crashed"), (None, "working")]
 
@@ -131,13 +131,16 @@ async def test_the_page_is_for_this_machine_only_and_survives_a_database_that_is
     records = MemoryRecords()
     boss = Agent("manager-1", "req-1", "manager", "b")
     await records.create_request("Build it", boss, Task(boss.id, "Build it"))
-    async with await serve(records, 0) as server:
+    projects = {"shop": records, "site": MemoryRecords()}
+    async with await serve(projects, 0) as server:
         [(address, port)] = [socket.getsockname() for socket in server.sockets]
         assert address == "127.0.0.1"
         assert "<title>Virtual Department</title>" in (await get(port, "/"))[1]
         assert (await get(port, "/watch.js"))[0] == 200
         status, body = await get(port, "/data")
-        assert status == 200 and json.loads(body)["requests"][0]["agents"][0]["doing"] == "Waits to start"
+        [shop, site] = json.loads(body)["projects"]
+        assert status == 200 and (shop["name"], site) == ("shop", {"name": "site", "requests": []})
+        assert shop["requests"][0]["agents"][0]["doing"] == "Waits to start"
         lock = await records.take(boss.id, "a")
         await records.save_session(lock, MAIN, [used("Read", file_path="/a/b.py")])
         assert json.loads((await get(port, "/work?agent=manager-1&agent=nobody"))[1]) == {
@@ -147,7 +150,7 @@ async def test_the_page_is_for_this_machine_only_and_survives_a_database_that_is
         for path in ("/data", "/work?agent=manager-1"):
             assert (await get(port, path, host="evil.example"))[0] == 403
         assert (await get(port, "/../cli.py"))[0] == 404
-    async with await serve(records, 0, ["mini.tail1.ts.net"]) as server:
+    async with await serve(projects, 0, ["mini.tail1.ts.net"]) as server:
         port = server.sockets[0].getsockname()[1]
         assert (await get(port, "/data", host="mini.tail1.ts.net"))[0] == 200
         assert (await get(port, "/data", host="evil.example"))[0] == 403

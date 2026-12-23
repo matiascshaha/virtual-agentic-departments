@@ -490,7 +490,7 @@ def status(
 
 @app.command()
 def watch(
-    path: Path = PathArg,
+    path: list[Path] = typer.Option([Path(".")], "--path", "-p", help="Department folder (repeatable, to watch several projects)."),
     database: str = DatabaseOpt,
     port: int = typer.Option(4280, help="The page's port on this machine."),
     name: list[str] = typer.Option(None, help="Also answer to this address, when a private network passes the page on (repeatable)."),
@@ -501,13 +501,13 @@ def watch(
 
     async def main() -> None:
         try:
-            records = await open_records(database, Names(load_project(path.resolve()).project).schema, only_look=True)
+            names = [load_project(folder.resolve()).project for folder in path]
+            projects = {project: await open_records(database, Names(project).schema, only_look=True) for project in dict.fromkeys(names)}
         except (ConfigError, RecordsUnavailable) as e:
             _fail(str(e))
         try:
-            server = await serve(records, port, name or ())
+            server = await serve(projects, port, name or ())
         except OSError as e:
-            await records.aclose()
             _fail(f"Cannot use port {port}: {e.strerror or e}. Pick another one with --port.")
         typer.echo(f"Open http://localhost:{port} to watch the department. Ctrl-C to stop.")
         async with server:

@@ -8,7 +8,9 @@ const EVERY = 1000; // milliseconds between two looks at the records
 const CROWD = 10; // more agents than this do not fit around a circle with their names, so they go in rows
 const ROW = 28;
 const LINES = 40; // of the chosen agent's work
-const SWARMS = 6; // finished requests fill a project up to this many swarms, the others are a line at the bottom
+const SWARMS = 6; // finished requests fill a project up to this many swarms, the others are rows
+const LINE = 58; // the height of a row
+const BRIEF = 6; // rows in the box of a project
 const LIST = 260; // how wide the team is beside the wall
 const AT_WORK = ["work", "review"];
 const NEEDS_YOU = ["ask", "merge"];
@@ -33,10 +35,16 @@ const now = () => data.now + (performance.now() - received) / 1000;
 const everyone = (project) => data.requests.filter((r) => !project || r.project === project).flatMap((request) => request.agents);
 const swarmOf = (project) => `project/${encodeURIComponent(project)}`;
 
-// The requests of a project that get a swarm: every open one, then the newest finished ones.
+// The requests of a project that get a swarm: every open one with a team, then the newest finished ones with a team.
 function swarms(project) {
-  const mine = data.requests.filter((r) => r.project === project), open = mine.filter((r) => !r.is_done).reverse();
+  const mine = data.requests.filter((r) => r.project === project && r.agents.length > 1), open = mine.filter((r) => !r.is_done).reverse();
   return [...open, ...mine.filter((r) => r.is_done).slice(0, Math.max(0, SWARMS - open.length))];
+}
+
+// The other requests are rows, because a single agent makes no swarm. The open ones come first.
+function singles(project) {
+  const drawn = swarms(project), left = data.requests.filter((r) => r.project === project && !drawn.includes(r));
+  return [...left.filter((r) => !r.is_done), ...left.filter((r) => r.is_done)];
 }
 
 // What the address asks for. What is gone shows all projects.
@@ -62,7 +70,9 @@ async function look() {
   try {
     const answer = await fetch("/data");
     if (!answer.ok) throw new Error(answer.status);
-    data = await answer.json();
+    const latest = await answer.json();
+    if (data && data.version !== latest.version) return location.reload(); // VD was updated while this page was open
+    data = latest;
     data.requests = data.projects.flatMap(({ name, requests }) => requests.map((request) => ({ ...request, project: name })));
     received = performance.now();
     const messages = data.requests.flatMap((request) => request.messages);
@@ -92,8 +102,8 @@ function ends(request, agent) {
 }
 
 // Swarm: a small team sits around its manager, a crowd in rows beside it.
-function swarm(project, width, room) {
-  const open = swarms(project);
+function swarm(project, width, screen) {
+  const open = swarms(project), single = singles(project), edge = width < 700 ? 16 : 28, room = screen - single.length * LINE;
   const targets = {}, titles = [], lines = [];
   const columns = Math.max(1, Math.min(Math.floor(width / 420), Math.ceil(Math.sqrt(open.length))));
   const rows = [];
@@ -130,7 +140,9 @@ function swarm(project, width, room) {
     lines.push(`<path d="M${from}L${to}" stroke="var(--work)" stroke-width="1.5" stroke-dasharray="2 6"/>`);
     lines.push(`<circle r="5" cx="${from[0] + (to[0] - from[0]) * k}" cy="${from[1] + (to[1] - from[1]) * k}" fill="var(--ink)"/>`);
   }
-  return { targets, titles, lines, ticks: [], height: Math.max(top, room) };
+  const start = top + (top && single.length ? 16 : 0);
+  const singleRows = single.map((request, i) => ({ request, x: edge, y: start + i * LINE, width: width - 2 * edge }));
+  return { targets, titles, lines, rows: singleRows, ticks: [], height: Math.max(start + single.length * LINE, screen) };
 }
 
 function links(requests) {
@@ -140,30 +152,32 @@ function links(requests) {
   });
 }
 
-// All projects: a box for each, with small swarms inside.
-function home(width, room) {
-  const targets = {}, titles = [], boxes = [], columns = width < 760 || data.projects.length === 1 ? 1 : 2, gap = 14;
+// All projects: a box for each, with small swarms and the newest rows inside.
+function home(width) {
+  const targets = {}, titles = [], boxes = [], lined = [], columns = width < 760 || data.projects.length === 1 ? 1 : 2, gap = 14;
   const wide = (width - gap * (columns - 1)) / columns, across = Math.max(1, Math.min(4, Math.floor((wide - 28) / 200)));
   const down = ({ name }) => Math.ceil(swarms(name).length / Math.min(across, swarms(name).length || 1));
   const rows = [];
   for (let i = 0; i < data.projects.length; i += columns) rows.push(data.projects.slice(i, i + columns));
-  const tall = rows.map((row) => 92 + Math.max(...row.map(down)) * 170), spare = Math.min(110, Math.max(0, room - tall.reduce((a, b) => a + b + gap, 0)) / rows.length);
+  const high = 170, listed = ({ name }) => singles(name).slice(0, BRIEF);
+  const tall = (project) => 84 + down(project) * high + listed(project).length * LINE + (down(project) + listed(project).length ? 14 : 0);
   let top = 0;
-  rows.forEach((row, i) => {
-    const height = tall[i] + (tall[i] > 92 ? spare : 0);
+  rows.forEach((row) => {
+    const height = Math.max(...row.map(tall));
     row.forEach((project, k) => {
       const left = k * (wide + gap), requests = swarms(project.name), cells = Math.min(across, requests.length || 1);
-      const cell = (wide - 28) / cells, high = (height - 92) / (down(project) || 1);
+      const cell = (wide - 28) / cells;
       boxes.push({ project, x: left, y: top, width: wide, height });
       requests.forEach((request, n) => {
         const x = left + 14 + (n % cells) * cell + cell / 2, y = top + 84 + Math.floor(n / cells) * high;
         titles.push({ request, x, y, width: cell - 20 });
         around(request, x, y + 24 + (high - 24) / 2, Math.min(cell / 2 - 24, 110), Math.min((high - 24) / 2 - 18, 62), targets, 13);
       });
+      listed(project).forEach((request, n) => lined.push({ request, x: left + 18, y: top + 84 + down(project) * high + n * LINE, width: wide - 36 }));
     });
     top += height + gap;
   });
-  return { targets, titles, boxes, lines: links(data.projects.flatMap(({ name }) => swarms(name))), ticks: [], height: top };
+  return { targets, titles, boxes, rows: lined, lines: links(data.projects.flatMap(({ name }) => swarms(name))), ticks: [], height: top };
 }
 
 // ``size`` is how big the dot of an agent is.
@@ -306,6 +320,8 @@ function timescale(runs, until, left, right) {
 
 const span = (seconds) => (seconds < 3600 ? `${Math.round(seconds / 60)} min` : seconds < 172800 ? `${Math.round(seconds / 3600)} h` : `${Math.round(seconds / 86400)} days`);
 
+const ago = (seconds) => (seconds < 60 ? "now" : `${span(seconds)} ago`);
+
 function element(key, tag, used) {
   used.add(key);
   if (!elements[key]) $("items").append((elements[key] = document.createElement(tag)));
@@ -329,9 +345,9 @@ function draw(time) {
   before = time;
   drawnFor = location.hash;
   if (moved) stage.style.height = "";
-  const width = stage.clientWidth, small = width < 700, room = Math.max(420, innerHeight - $("done").offsetHeight - stage.offsetTop);
+  const width = stage.clientWidth, small = width < 700, room = Math.max(420, innerHeight - stage.offsetTop - 20);
   const none = { targets: {}, titles: [], lines: [], ticks: [], height: 0 };
-  const picture = { home: () => home(width, room), swarm: () => swarm(project, width, room), stream: () => stream(request, width, room), agent: () => list(request, small), wall: () => none }[kind]();
+  const picture = { home: () => home(width), swarm: () => swarm(project, width, room), stream: () => stream(request, width, room), agent: () => list(request, small), wall: () => none }[kind]();
   const tall = wall(seeing, width, small);
   const used = new Set();
   stage.className = kind;
@@ -346,6 +362,16 @@ function draw(time) {
     box.style.cssText = `transform: translate(${x}px, ${y}px); width: ${wide}px; height: ${height}px`;
     const says = working ? `${count(working, "agent")} working on ${count(open, "open request")}` : open ? `Nobody is working, ${count(open, "open request")}` : requests.length ? "Everything is done" : "Nothing has been asked in the last 7 days";
     write(box, `<b>${esc(name)}</b><small>${says}${needs ? `, <span>${needs} ${needs === 1 ? "needs" : "need"} you</span>` : ""}</small>`);
+  }
+  for (const { request: r, x, y, width: wide } of picture.rows ?? []) {
+    const row = element(`row ${r.id}`, "button", used), first = r.agents.find((agent) => !agent.manager);
+    if (!first) continue;
+    const last = Math.max(...first.runs.map((run) => run.end ?? run.start));
+    row.className = `row ${first.state}`;
+    row.dataset.request = r.agents.length > 1 ? r.id : first.id;
+    row.tabIndex = kind === "home" ? -1 : 0;
+    row.style.cssText = `transform: translate(${x}px, ${y}px); width: ${wide}px`;
+    write(row, `<i></i><span><b>${esc(r.text)}</b><small>${esc(first.doing.replaceAll("**", "")) || "Done"}</small></span><small>${first.runs.length ? `${ago(now() - last)}<br>` : ""}${money(r.agents)}</small>`);
   }
   for (const agent of everyone()) {
     const target = picture.targets[agent.id];
@@ -393,7 +419,7 @@ function words({ kind, project, request, agent: chosen }, lost) {
     asks && `<button data-next="ask">${asks} ${asks === 1 ? "needs" : "need"} your answer</button>`,
     merges && `<button data-next="merge">${count(merges, "pull request")} to merge</button>`,
   ].filter(Boolean);
-  const mine = data.requests.filter((r) => r.project === project), left = mine.filter((r) => r.is_done && !swarms(project).includes(r));
+  const mine = data.requests.filter((r) => r.project === project);
   write($("now"), [`${working ? count(working, "agent") : "No agents"} working`, ...parts].join(", "));
   write($("views"), kind === "home" ? "" : [["swarm", "Swarm", ""], ["wall", "Wall", "/wall"]].map(([name, text, end]) => `<button data-go="${esc(swarmOf(project) + end)}" aria-pressed="${kind === name || (kind === "agent" && name === "wall")}">${text}</button>`).join(""));
   if (!lost) {
@@ -404,7 +430,6 @@ function words({ kind, project, request, agent: chosen }, lost) {
   }
   const nobody = kind === "wall" && !$("wall").childElementCount, nothing = kind === "swarm" && !mine.length;
   write($("quiet"), nobody ? "Nobody is at work right now." : nothing ? 'Nothing has been asked in the last 7 days. Send a request with <b>vd ask "..."</b>' : "");
-  write($("done"), kind !== "swarm" ? "" : left.map((r) => `<button data-request="${esc(r.id)}">${esc(short(r.text))} &nbsp;${money(r.agents)}</button>`).join(""));
 }
 
 // The wall: a tile for each agent at work, or a big one for the chosen agent with its team's beside it. Returns its height.

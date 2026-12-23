@@ -139,6 +139,7 @@ async def test_the_page_is_for_this_machine_only_and_survives_a_database_that_is
         assert (await get(port, "/watch.js"))[0] == 200
         status, body = await get(port, "/data")
         [shop, site] = json.loads(body)["projects"]
+        assert json.loads(body)["version"] == json.loads((await get(port, "/data"))[1])["version"], "the page would load itself again"
         assert status == 200 and (shop["name"], site) == ("shop", {"name": "site", "requests": []})
         assert shop["requests"][0]["agents"][0]["doing"] == "Waits to start"
         lock = await records.take(boss.id, "a")

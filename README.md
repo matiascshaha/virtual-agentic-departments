@@ -49,6 +49,7 @@ uv run vd watch                         # the same, live, on http://localhost:42
 `vd watch` opens on your projects, a box for each with its swarms inside. Repeat `-p` for each department folder you want to see.
 Click a box for the swarms of that project: each request has its manager in the middle and its agents around it. Blue is at work, a ring with a
 dot is in code review, an empty circle waits, and orange has trouble or needs you: a question to answer or a pull request to merge. A finished request turns gray.
+A request with a single agent is a line that says what the agent did.
 Click a request to see its agents over time. Click an agent to see its work as it happens (what it says, does and writes), its
 messages and its errors, with its team beside it. **Wall** shows everyone at work in the project that way. The page only looks, and only
 your own machine can open it. It leaves out commands and what they print, because they can hold a secret.

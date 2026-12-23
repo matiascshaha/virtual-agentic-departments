@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 from collections.abc import Collection, Mapping, Sequence
@@ -64,7 +65,7 @@ async def _respond(projects: Mapping[str, Records], head: str, hosts: Collection
         return "404 Not Found", "text/plain", b"Not found."
     if path in FILES:
         name, kind = FILES[path]
-        return "200 OK", kind, (resources.files("vdept") / "channels" / name).read_bytes()
+        return "200 OK", kind, _file(name)
     try:
         if path == "/work":
             wanted = parse_qs(query).get("agent", [])
@@ -73,6 +74,7 @@ async def _respond(projects: Mapping[str, Records], head: str, hosts: Collection
         else:
             looks = await asyncio.gather(*(look(records) for records in projects.values()))
             shown = {
+                "version": _version(),
                 "now": datetime.now(UTC).timestamp(),
                 "projects": [{"name": n, "requests": r} for n, r in zip(projects, looks, strict=True)],
             }
@@ -80,6 +82,15 @@ async def _respond(projects: Mapping[str, Records], head: str, hosts: Collection
     except Exception:  # the page says so and asks again; the database may come back
         log.exception("could not read the records")
         return "503 Service Unavailable", "text/plain", b"Cannot read the records."
+
+
+def _file(name: str) -> bytes:
+    return (resources.files("vdept") / "channels" / name).read_bytes()
+
+
+def _version() -> str:
+    """Changes with the page's files, so that a page that was open during an update loads itself again."""
+    return hashlib.sha256(b"".join(_file(name) for name, _ in FILES.values())).hexdigest()[:12]
 
 
 async def look(records: Records) -> list[dict[str, Any]]:

@@ -34,7 +34,8 @@ routes: []
 
 limits:
   max_depth: 3      # levels of managers
-  max_reports: 10   # agents a manager can have at work at once
+  max_reports: 10   # agents of one manager that have not reported back yet
+  max_agents: 6     # agents at work at once, over all requests and machines (R64)
 
 # Where people write to the department, besides `vd ask` (R31). The README says how to connect Slack.
 # channels:

@@ -37,8 +37,9 @@ its pull request opens. You cannot finish as done until check_criteria passes on
 coupled changes are usually quickest to make yourself, in repos/, and to hand in with
 open_pull_request. Hand work to a worker when pieces can run in parallel or need their own
 context, and hand a whole service to another manager when the ask spans several services. Give
-each task its goal, why it matters, the repos, the files it owns and its criteria. Give workers
-that run at the same time different files, so their changes do not conflict.
+each task its goal, why it matters, the repos, the files it owns and its criteria. Name
+the files in assign_task: two workers are never in the same files at once, so workers that are to
+run at the same time need different ones.
 
 **When something fails,** retry with the specific failure, reassign, re-split, or report
 blocked to whoever gave you the scope, with what you tried.

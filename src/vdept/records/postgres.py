@@ -20,11 +20,13 @@ from .base import (
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
+    AtWork,
     Lock,
     LockLost,
     Member,
     Message,
     Overview,
+    Place,
     Pull,
     Request,
     Run,
@@ -32,6 +34,9 @@ from .base import (
     Status,
     Task,
     TooManyOpen,
+    has_place_for_task,
+    has_place_for_turn,
+    which_limit,
 )
 
 MOST_CONNECTIONS = 4  # per process; they close again when idle
@@ -40,12 +45,15 @@ CONNECT_SECONDS = 5
 AGENT = """id, request_id, role, branch, manager_id, name, status, failed_starts,
     case when locked_until > now() then machine end as machine"""
 PULL = "url, agent_id, repo, number, branch, commit, status, is_held, told, failed_rounds"
-TASK = "id, agent_id, instructions, details, status, result, sent_at is not null as is_sent, finished_at is not null as is_finished"
+TASK = "id, agent_id, instructions, details, status, result, sent_at is not null as is_sent, finished_at is not null as is_finished, tries"
 MESSAGE = (
     "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read, created_at"
 )
 RUN = """id, agent_id, task_id, role, version, about, machine, started_at, result, error, cost_usd::float8 as cost_usd,
     case when result is null or ended_at is not null then extract(epoch from coalesce(ended_at, now()) - started_at)::float8 end as seconds"""
+
+
+PAUSE_ENDS_IN = "select extract(epoch from paused_until - now())::float8 from plan_limit"
 
 
 class RecordsUnavailable(Exception):
@@ -118,7 +126,8 @@ class PostgresRecords:
                     and agent_id in (select id from agents where request_id = any($1::text[])) order by created_at, url""",
                 [row["id"] for row in requests],
             )
-        return Overview([Request(**dict(row)) for row in requests], members, [_pull(row) for row in pulls])
+            paused_for = await db.fetchval(PAUSE_ENDS_IN)
+        return Overview([Request(**dict(row)) for row in requests], members, [_pull(row) for row in pulls], max(paused_for or 0.0, 0.0))
 
     @contextlib.asynccontextmanager
     async def _reading(self) -> AsyncIterator[asyncpg.Connection]:
@@ -166,7 +175,7 @@ class PostgresRecords:
         async with self.pool.acquire() as db, db.transaction():
             number = await db.fetchval(
                 """update agents
-                   set machine = $2, locked_until = now() + make_interval(secs => $3), lock_number = lock_number + 1
+                   set machine = $2, locked_until = now() + make_interval(secs => $3), lock_number = lock_number + 1, place = null
                    where id = $1 and (locked_until is null or locked_until <= now())
                    returning lock_number""",
                 agent_id,
@@ -193,7 +202,7 @@ class PostgresRecords:
         with contextlib.suppress(LockLost):
             async with self._holding(lock) as db:
                 await _mark_crashed(db, lock.agent_id)
-                await db.execute("update agents set locked_until = null where id = $1", lock.agent_id)
+                await db.execute("update agents set locked_until = null, place = null where id = $1", lock.agent_id)
 
     @contextlib.asynccontextmanager
     async def _holding(self, lock: Lock, *others: str) -> AsyncIterator[asyncpg.Connection]:
@@ -228,6 +237,73 @@ class PostgresRecords:
         async with self._holding(lock) as db:
             await db.execute("update tasks set status = 'working' where id = $1", task_id)
             await _set_status(db, lock, "working")
+
+    async def start_task(self, lock: Lock, task_id: str, most: int) -> Task | None:
+        async with self._giving_places(lock) as (db, others):
+            task = _task(await db.fetchrow(f"select {TASK} from tasks where id = $1", task_id))
+            has_earlier = await db.fetchval(
+                """select exists (select from tasks where agent_id = $1 and finished_at is null
+                   and created_at < (select created_at from tasks where id = $2))""",
+                lock.agent_id,
+                task_id,
+            )
+            if has_earlier or not has_place_for_task(task, others, most):
+                return None
+            await _set_place(db, lock, "task")
+            await _set_status(db, lock, "working")
+            return _task(
+                await db.fetchrow(f"update tasks set status = 'working', tries = tries + 1 where id = $1 returning {TASK}", task_id)
+            )
+
+    async def take_place(self, lock: Lock, most: int) -> bool:
+        async with self._giving_places(lock) as (db, others):
+            has_place = has_place_for_turn(others, most)
+            if has_place:
+                await _set_place(db, lock, "turn")
+            return has_place
+
+    @contextlib.asynccontextmanager
+    async def _giving_places(self, lock: Lock) -> AsyncIterator[tuple[asyncpg.Connection, list[AtWork]]]:
+        """One machine at a time, so that two of them cannot give away the same last place."""
+        async with self._holding(lock) as db:
+            await db.execute("select pg_advisory_xact_lock(hashtext('vd places of ' || current_schema()))")
+            yield db, [other for other in await _at_work(db) if other.id != lock.agent_id]
+
+    async def set_place(self, lock: Lock, place: Place | None) -> None:
+        async with self._holding(lock) as db:
+            await _set_place(db, lock, place)
+
+    async def files_in_use(self) -> dict[str, list[str]]:
+        async with self.pool.acquire() as db:
+            return {other.id: other.files for other in await _at_work(db) if other.files}
+
+    async def note(self, lock: Lock, task_id: str, details: dict[str, Any]) -> None:
+        async with self._holding(lock) as db:
+            await db.execute("update tasks set details = details || $2::jsonb where id = $1", task_id, json.dumps(details))
+
+    async def pause(self, lock: Lock, resets_at: float | None, shortest: float, longest: float, tell: Message) -> Message | None:
+        async with self._holding(lock) as db:
+            await db.execute("lock table plan_limit in share row exclusive mode")  # agents reach the limit together
+            row = await db.fetchrow(
+                """select extract(epoch from now())::float8 as now, extract(epoch from paused_until)::float8 as paused_until,
+                          extract(epoch from told_reset_at)::float8 as told from (select 1) as one left join plan_limit on true"""
+            )
+            before = None if row["told"] is None else (row["paused_until"], row["told"])
+            is_new, reset_at = which_limit(row["now"], before, resets_at)
+            await db.execute(
+                """insert into plan_limit (paused_until, told_reset_at)
+                   values (now() + make_interval(secs => $1), to_timestamp($2)) on conflict (is_only) do update
+                   set paused_until = excluded.paused_until,
+                       told_reset_at = case when $3 then excluded.told_reset_at else plan_limit.told_reset_at end""",
+                min(max(reset_at - row["now"], shortest), longest),
+                reset_at,
+                is_new,
+            )
+            await db.execute("update tasks set tries = least(tries, 1) where agent_id = $1 and finished_at is null", lock.agent_id)
+            return await _deliver(db, tell) if is_new else None
+
+    async def pause_ends_in(self) -> float | None:
+        return await self.pool.fetchval(PAUSE_ENDS_IN)
 
     async def report(
         self,
@@ -506,6 +582,19 @@ async def _members(db: asyncpg.Connection, which: str, value: Any) -> list[Membe
     for row in await db.fetch(f"select {RUN} from runs where agent_id = any($1::text[]) order by started_at, id", ids):
         runs[row["agent_id"]].append(Run(**dict(row)))
     return [Member(_agent(row), latest[row["id"]], row["id"] in still_open, runs[row["id"]]) for row in agents]
+
+
+async def _at_work(db: asyncpg.Connection) -> list[AtWork]:
+    rows = await db.fetch(
+        """select agents.id, place, tasks.details -> 'files' as files from agents
+           left join tasks on agent_id = agents.id and tasks.status = 'working' and finished_at is null and place <> 'turn'
+           where place is not null and locked_until > now()"""
+    )
+    return [AtWork(row["id"], row["place"], json.loads(row["files"] or "null") or []) for row in rows]
+
+
+async def _set_place(db: asyncpg.Connection, lock: Lock, place: Place | None) -> None:
+    await db.execute("update agents set place = $2 where id = $1", lock.agent_id, place)
 
 
 async def _mark_crashed(db: asyncpg.Connection, agent_id: str) -> None:

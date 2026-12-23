@@ -94,8 +94,8 @@ def remotes(department: Path) -> Path:
 
 def make_runtime(root: Path, scripts: dict, backend=None, **kwargs):
     backend = backend or memory_backend(lock_seconds=kwargs.pop("lock_seconds", 30.0))
-    harness = ScriptedHarness(scripts)
-    defaults = dict(renew_every=0.2, poll_timeout=0.1, retry_base=0.05)
+    harness = ScriptedHarness(scripts, answers=lambda question: {"problems": [], "suggestions": []})  # every code review passes
+    defaults = dict(renew_every=0.2, poll_timeout=0.1, retry_base=0.05, place_every=0.05)
     defaults.update(kwargs)
     rt = load_runtime(root, backend, harness, root.parent / "work", **defaults)
     return rt, harness

@@ -68,6 +68,7 @@ session is its memory across runs.
 | `status` | `working` | `waiting`, `working`, `blocked` or `done` |
 | `branch` | `req-42/api-1a2b3c4d5e` | Where its code goes, each agent's its own. A manager's plan is in a folder of the same name |
 | `machine`, `locked_until`, `lock_number` | | The lock (section 4) |
+| `place` | `task` | Its place among the agents at work (R64): `turn` for a manager, `task` for a worker, `waiting` for a worker that waits for an answer. Empty otherwise. It counts only while the lock is held |
 | `failed_starts` | `0` | How often in a row a manager's workspace could not be prepared |
 | `created_at` | | |
 
@@ -83,14 +84,20 @@ people see those on GitHub.
 | `id` | `task-1` | |
 | `agent_id` | `worker-1a2b3c4d5e` | One agent can get several tasks |
 | `instructions` | Build an API with two endpoints | The manager's own words |
-| `details` | `{"criteria": ["Both return 200"], "repos": ["backend"]}` | The rest of the form |
+| `details` | `{"criteria": ["Both return 200"], "repos": ["backend"], "files": ["backend/app"]}` | The rest of the form |
 | `status` | `done` | `waiting`, `working`, `blocked` or `done` |
 | `result` | Added two endpoints | What the agent reported |
+| `tries` | `1` | How often a worker started on it. A pause at the plan's limit sets it back to 1 |
 | `created_at`, `sent_at`, `finished_at` | | `sent_at` is empty until the message has gone out |
 
 A field gets its own column only if VD searches by it. Everything else goes in `details`, so the
 table does not grow a column each time the form does. A scope that a manager hands to another
 manager is also a task, and so is the person's request, for its first manager.
+
+### `plan_limit`: are the agents paused?
+
+At most one row: the last time the usage limit of the Claude plan was reached (R64). `paused_until` is when the agents try
+again, and `told_reset_at` is the reset time that the person was told about, so that they hear of each limit once.
 
 ### `runs`: what happened each time, and what did it cost?
 
@@ -236,6 +243,9 @@ Locks built into Postgres do not fit a 30-minute task. A
 [row lock](https://www.postgresql.org/docs/current/explicit-locking.html) needs a transaction that
 stays open all that time, and an advisory lock needs a database connection of its own for every busy
 agent.
+
+**The places of the agents at work are given out one at a time (R64).** Taking one is a short transaction that holds an
+advisory lock for the whole project, counts the places whose agents' locks are held, and compares the files of their tasks.
 
 ## 5. Following up (R47)
 

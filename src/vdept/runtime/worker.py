@@ -28,8 +28,9 @@ from ..records.sessions import AgentSession
 from .gate import starting_points, until_it_passes
 from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
+from .pauses import run_through_limits
 from .pull_requests import hand_in, open_pulls, push_unfinished
-from .shared import Outcome, Runtime, Turn, log, run_agent, system_prompt
+from .shared import Outcome, Runtime, Turn, log, system_prompt
 from .tools import worker_tools
 
 FINAL_ERRORS = ("budget",)  # errors a retry would only repeat
@@ -114,7 +115,11 @@ class WorkerRunner:
                 await self.tell(me, work.task)
                 await delivery.ack()
                 return
-            await records.begin(lock, work.task.id)
+            begun = await records.start_task(lock, work.task.id, rt.registry.limits.max_agents)
+            if begun is None:  # it is not this task's turn yet (R64)
+                await delivery.nak(delay=rt.place_every)
+                return
+            work.task = begun
             await rt.agent_event("started", me, work.task.id)
             try:
                 async with while_locked(rt, lock, delivery):
@@ -150,8 +155,9 @@ class WorkerRunner:
             repos=repos,
             context=context,
             plan_branch=work.manager.branch,
+            task=task,
         )
-        start = await starting_points(repos)
+        turn.start = await starting_points(turn)
         session = AgentSession(rt.records, work.lock)
         request = HarnessRequest(
             agent=self.agent,
@@ -168,8 +174,8 @@ class WorkerRunner:
             skills=rt.skills_of(self.role),
             new_mail=lambda: new_mail(turn),
         )
-        result = await run_agent(turn, request, task.id)
-        result = await until_it_passes(turn, request, task, start, result)
+        result = await run_through_limits(turn, request, task.id)
+        result = await until_it_passes(turn, request, result)
         if result.is_error:
             return result, turn.outcome
         await self.deliver_changes(turn, work, result)
@@ -221,6 +227,16 @@ class WorkerRunner:
             lines.append(f"Task {task.id} from {manager.role} for request {me.request_id}:\n\n{task.instructions}")
         if task.details.get("criteria"):
             lines.append("Success criteria:\n" + "\n".join(f"- {c}" for c in task.details["criteria"]))
+        if task.tries > 1 or "started_from" in task.details:
+            lines.append(
+                "You started on this task before, and were cut off. This workspace is new: what you had not pushed is gone, in repos/ and "
+                "in context/, also where you remember making the change. See what is on your branch before you go on."
+            )
+        if files := task.details.get("files"):
+            lines.append(
+                f"The files of this task: {', '.join(files)}. No other worker is in them while you work, and others may be in the rest. Ask "
+                "your manager with send_message before you change anything else."
+            )
         lines.append(
             f"Your branch: {me.branch}, checked out in each repo under repos/ ({', '.join(repos) or 'none'}). Commit your work there. When "
             "you finish as done, the runner checks and reviews it, pushes it and opens its pull request."
@@ -251,6 +267,8 @@ class WorkerRunner:
         if target is not None and target != work.manager.role:
             agent = replace(me, id=new_id(target), role=target)
             task = Task(agent.id, f"Result from {self.role} (task {work.task.id}, {status}):\n\n{summary}")
+            if files := work.task.details.get("files"):
+                task.details["files"] = files
             following = (agent, task)
             details["routed"] = {"role": target, "agent_id": agent.id, "task_id": task.id}
         to_send = await self.rt.records.report(
@@ -270,7 +288,7 @@ class WorkerRunner:
                 await self.rt.send_task(following)
 
     async def fail_or_retry(self, delivery: Delivery, work: Work, result: HarnessResult) -> None:
-        attempts = delivery.num_delivered
+        attempts = (await self.rt.records.get_task(work.task.id)).tries  # not deliveries: a task that waits for its turn has many
         error = result.error or "unknown error"
         final = any(word in error.lower() for word in FINAL_ERRORS)
         if not final and attempts <= self.agent.header.retries:

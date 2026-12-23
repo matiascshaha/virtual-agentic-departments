@@ -65,7 +65,17 @@ uv run vd watch --name my-machine.my-tailnet.ts.net    # the address that `tails
 An agent sees a new message after its current step, so you, its manager or another agent can also
 correct it while it works.
 
-`vd run --role worker --copies 3` runs only some roles, or several copies of a role.
+### How many agents at once
+
+`limits.max_agents` in `project.yaml` says how many agents work at the same time, over all requests and machines (default 6). It is the
+only number to change on your own machine; on Kubernetes, also raise the role's most copies in `values.yaml`. One place is always left for managers, so at most 5 of the 6 are workers. More work waits its turn.
+
+Raise it when work is often waiting, and one step at a time. The usage limit of your Claude plan is what you reach first: check
+`vd status` for a pause. At the limit all agents pause, you get one message with the time it resets, and they go on by themselves with nothing lost.
+A limit for only one model also pauses them all.
+
+`vd run --role worker` runs only some roles. `--copies 3` runs three copies of each role in this process, instead of as many as
+`max_agents` allows; at most that many of its tasks run at once here. Give a role that must never run twice at once a `vd run` of its own, with `--copies 1`.
 Copies of a role split its queue between them. Use `--nats URL` or `VD_NATS` to reach
 a NATS server somewhere else, and `--database URL` or `VD_DATABASE` for Postgres.
 
@@ -107,7 +117,7 @@ retries: 3
 Main `project.yaml` keys: `repos`, `shared_library` (the repo for code more than one
 service uses), `context_repo` (where plans and specs live), `agents`, `routes` (where a
 result goes next), `relationships` (who may message whom; leave it out and anyone can
-message anyone), `limits` (`max_depth` levels of managers, `max_reports` agents at work per manager)
+message anyone), `limits` (`max_depth` levels of managers, `max_reports` agents per manager that have not reported back, `max_agents` at work at once)
 and `channels`.
 
 ## Slack
@@ -402,7 +412,7 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    - [ ] review: a worker who did not write it approves the API
    ```
 3. It assigns tasks to workers (`assign_task`) or hands a sub-scope to another manager
-   copy (`delegate_scope`). VD makes each agent's id. Workers clone
+   copy (`delegate_scope`). VD makes each agent's id. A task names the files it changes, and waits while another worker is in them (R64). Workers clone
    the repos fresh, each on a branch of its own from the latest main, do the work and report back. Each agent has its own mailbox.
    Managers and workers follow each repo's own `CLAUDE.md`, or its `AGENTS.md` when it has no `CLAUDE.md`, while they work there (R55).
    A repo's hooks, permissions, MCP servers and skills stay off. If you set `--workdir`, pick a folder with no `CLAUDE.md` in it or
@@ -413,7 +423,8 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    itself, as it is on main (R53), and the code standard's checks (R38).
    Then a fresh Claude, which cannot edit anything, reviews the change against
    the task and the plan (R50). What fails goes back to the same agent to fix; after 3 tries without a pass,
-   the manager decides. A repo without that script is reported as not checked.
+   the manager decides. A change whose review cannot run also goes to the manager, and not to a pull request. A repo without that
+   script is reported as not checked.
 4. A change that passes gets its own pull request, which the runner opens (R51). **VD never merges on GitHub:** you do, until
    the PR bot, a separate project, does it. `vd status` lists the pull requests that wait. About once a minute, VD looks at each
    one. The worker that built it is told about failing checks, conflicts with main and comments, and fixes them with its memory,

@@ -21,9 +21,12 @@ PERSON = "person"  # who sends or gets a message, when it is not an agent
 GITHUB = "github"  # who sends the news about a pull request (R51)
 RECENT_DAYS = 7  # how long the overview shows what is finished
 MAIN = "main"  # the part of a session that is the agent itself
+UNKNOWN_RESET_SECONDS = 5 * 3600.0  # how long a usage limit of the Claude plan lasts when Claude does not say it
+SAME_LIMIT_SECONDS = 30 * 60.0  # reset times closer than this are about the same limit
 
 Status = Literal["waiting", "working", "blocked", "done"]
 RunResult = Literal["done", "blocked", "failed", "crashed"]
+Place = Literal["turn", "task", "waiting"]  # a manager's turn, a worker's task, or a worker that waits for an answer
 
 
 @dataclass
@@ -55,6 +58,7 @@ class Task:
     result: str = ""
     is_sent: bool = False
     is_finished: bool = False  # a blocked scope is not finished: it goes on once it has its answer
+    tries: int = 0  # times a worker started on it
 
 
 @dataclass
@@ -90,8 +94,10 @@ class Message:
     created_at: datetime | None = field(default=None, compare=False)
 
     def as_task(self, earlier: list[Task]) -> Task:
-        """The next task of an agent that had finished, in the repos of its earlier tasks. ``answer_to`` is who gets the result."""
-        details = {"from": self.sender, "repos": list(dict.fromkeys(repo for task in earlier for repo in task.details.get("repos") or []))}
+        """The next task of an agent that had finished, in the repos and files of its earlier tasks. ``answer_to`` is who gets the
+        result."""
+        before = {key: list(dict.fromkeys(each for task in earlier for each in task.details.get(key) or [])) for key in ("repos", "files")}
+        details = {"from": self.sender, **before}
         return Task(self.recipient, self.text, details | ({"answer_to": self.sender} if self.expects_reply else {}))
 
 
@@ -139,12 +145,55 @@ class Overview:
     requests: list[Request]  # newest first
     members: list[Member]  # every agent on these requests, oldest first
     open_pulls: list[Pull] = field(default_factory=list)  # their pull requests that wait to be merged, oldest first
+    paused_for: float = 0.0  # seconds until the department tries again, after it reached the Claude plan's usage limit
 
 
 @dataclass(frozen=True)
 class Lock:
     agent_id: str
     number: int
+
+
+def share_files(some: Sequence[str], others: Sequence[str]) -> bool:
+    """Whether a file or folder of one list is, holds or is in one of the other."""
+    pairs = ((one.split("/"), other.split("/")) for one in some for other in others)
+    return any(one[: len(other)] == other[: len(one)] for one, other in pairs)
+
+
+@dataclass(frozen=True)
+class AtWork:
+    """Another agent that has a place now, or waits for an answer."""
+
+    id: str
+    place: Place
+    files: list[str]
+
+
+def has_place_for_task(task: Task, others: list[AtWork], most: int) -> bool:
+    """Whether a worker can start on this task (R64). One place is left for managers. An agent that waits for the answer to a
+    question does not keep back the one that answers it."""
+    working = [other for other in others if other.place != "waiting"]
+    if len(working) >= most or sum(other.place == "task" for other in working) >= most - 1:
+        return False
+    in_the_way = [other for other in others if other.place != "waiting" or other.id != task.details.get("answer_to")]
+    return not any(share_files(task.details.get("files") or [], other.files) for other in in_the_way)
+
+
+def has_place_for_turn(others: list[AtWork], most: int) -> bool:
+    """Whether a manager can take its turn. One always can, because workers that come back from a wait can fill every place."""
+    return sum(other.place != "waiting" for other in others) < most or not any(other.place == "turn" for other in others)
+
+
+def which_limit(now: float, before: tuple[float, float] | None, resets_at: float | None) -> tuple[bool, float]:
+    """Whether a usage limit is another one than the person was told about, and when it resets. ``before`` is when the last pause ended,
+    and when the limit that was told resets. All in seconds since 1970."""
+    reset_at = now + UNKNOWN_RESET_SECONDS if resets_at is None else resets_at
+    if before is None:
+        return True, reset_at
+    paused_until, told = before
+    if now > paused_until + SAME_LIMIT_SECONDS:
+        return True, reset_at  # the agents worked in between, so that one was lifted before its time
+    return told < now if resets_at is None else told + SAME_LIMIT_SECONDS < resets_at, reset_at
 
 
 class LockLost(Exception):
@@ -218,6 +267,31 @@ class Records(Protocol):
 
     async def begin(self, lock: Lock, task_id: str) -> None:
         """Mark the agent, its task and, for a first manager, the request as being worked on."""
+
+    # Places (R64): how many agents work at once, over all machines. Only an agent whose lock is held has one, so the place of a
+    # machine that died is free again when its lock runs out.
+    async def start_task(self, lock: Lock, task_id: str, most: int) -> Task | None:
+        """Give a worker a place and begin its task, as one more try. None, and nothing changes, when it has to wait: for an earlier
+        task of its own, for a place, or for another worker that is in the same files."""
+
+    async def take_place(self, lock: Lock, most: int) -> bool:
+        """A place for one turn of a manager."""
+
+    async def set_place(self, lock: Lock, place: Place | None) -> None: ...
+
+    async def files_in_use(self) -> dict[str, list[str]]:
+        """The files that workers are in now, by the worker's id."""
+
+    async def note(self, lock: Lock, task_id: str, details: dict[str, Any]) -> None:
+        """Add to a task's details."""
+
+    # The usage limit of the Claude plan (R64). It stops every agent at the same time, so there is one pause for all.
+    async def pause(self, lock: Lock, resets_at: float | None, shortest: float, longest: float, tell: Message) -> Message | None:
+        """Pause until the limit resets, between ``shortest`` and ``longest`` seconds from now, and count the agent's tries as one.
+        ``tell`` is saved, and returned to be sent, only when nobody was told about this limit yet."""
+
+    async def pause_ends_in(self) -> float | None:
+        """Seconds until the pause ends, below 0 when it is over. None when there never was one."""
 
     async def report(
         self,

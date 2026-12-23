@@ -51,6 +51,9 @@ class Runtime:
     poll_timeout: float = 1.0
     pulls_every: float = 60.0  # seconds between looks at an open pull request on GitHub (R51)
     retry_base: float = 5.0  # first retry delay in seconds; doubles each attempt, capped at 60
+    place_every: float = 3.0  # seconds between tries to get a place (R64)
+    shortest_pause: float = 60.0  # seconds, at the usage limit of the Claude plan
+    longest_pause: float = 30 * 60.0
 
     @property
     def names(self) -> Names:
@@ -153,6 +156,8 @@ class Turn:
     workspace: Path
     repos: dict[str, Git]
     context: Git | None
+    task: Task | None = None  # a worker's
+    start: dict[str, str] = field(default_factory=dict)  # a worker's: the commit each repo was at before the task
     outcome: Outcome | None = None
     closed: bool = False
     plan_branch: str = ""  # the branch of the manager whose plan this work is in
@@ -213,6 +218,11 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "work: write each one under '## Conventions' in your plan and save it, then assign the work, because a worker reads the plan "
             "when it starts. Tell workers already at work with send_message. A manager you delegate to gets them in its task, and puts "
             "them in its own plan. Leave what stays inside one piece to its worker.",
+            "Say with files in assign_task which files or folders the task changes, as exactly as you can. Two workers never work in the "
+            "same files at the same time, also not for different requests: a task waits until nobody is in its files. So name only what "
+            "the task needs. Give no files when it changes nothing.",
+            "Write to the person only to answer them, to ask what only they can decide, or to say that something failed or that they have "
+            "to do something. They can see how the work goes without you. Put what you have in one message.",
             "Each new convention also goes in the repo's own instructions (its CLAUDE.md, or its AGENTS.md when it has only that), in one "
             "line, so that later requests follow it. Give that line to the worker whose piece uses it first, for the same pull request, "
             "and make it one of your success criteria that it is on main. Do the same when a person corrects how the code is written, "
@@ -263,6 +273,10 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "inside your own piece is yours to decide. Change a repo's instructions only when your task or the plan asks for it, or when a "
             "person corrects how the code is written and it holds for later work too: then add it in one line that ends in "
             "'(from the person)', and tell your manager."
+        )
+        rules.append(
+            "Ask your manager first. Write to the person only to ask what only they can decide, or to answer them. Everything else goes "
+            "in your finish_task summary."
         )
         rules.append(
             "Messages for you can arrive while you work, and are shown to you after a tool call. When your manager corrects "

@@ -225,7 +225,7 @@ never get the same task (R20). Each task a manager assigns starts a new agent. T
 code makes its id, such as `worker-1a2b3c4d5e`, and the tool returns it; the name the manager gives is
 only a label (R46). To go on with an agent, the manager passes that id back: its tasks run in order,
 and the worker remembers the earlier ones. If another copy holds that agent's lock, the task goes
-back on the queue for 5 seconds.
+back on the queue for 5 seconds. The same happens, for 3 seconds, while it is not the task's turn yet (section 5).
 
 **The records list every agent a manager started, and which still have work.** Each turn shows it the
 list. A message that arrives twice does not repeat finished work: the second copy finds the task
@@ -240,8 +240,10 @@ The workspace is deleted when the task ends.
 ```mermaid
 flowchart TD
     pull["Pull one task from the role queue"] --> lease{"Agent's lock free?"}
-    lease -- no --> later["Back on the queue, retry in 5 s"]
-    lease -- yes --> clone["Fresh clone on its own branch<br/>resume the session if one exists"]
+    lease -- no --> later["Back on the queue, retry in a few seconds"]
+    lease -- yes --> place{"A place free, and nobody<br/>in the task's files?"}
+    place -- no --> later
+    place -- yes --> clone["Fresh clone on its own branch<br/>resume the session if one exists"]
     clone --> run["Run the model<br/>heartbeat every 10 s<br/>$5 cap, 30 min limit"]
     run --> ok{"Run succeeded?"}
     ok -- yes --> changed{"Done, and files changed?"}
@@ -295,7 +297,8 @@ suggestions. Problems go back to the same worker, and the next review is told wh
 and what the worker answered. Checks and reviews share 3 tries: after 3 without a pass the result goes
 to the manager as blocked, with what failed, and the manager decides. Suggestions never block; they go to the manager
 with the result. Each review is a run of its own with its cost, capped at a quarter of the worker's
-budget and 10 minutes. A review that cannot run lets the change through and says so.
+budget and 10 minutes. A review that cannot run is tried once more. After that the change goes to the manager as blocked: no
+pull request opens by itself for a change that only its author has checked.
 
 **The review holds a change to the project's written rules (R38).** They are the `code-standard`
 skill, when the agent has it, and each repo's own instructions (R55), which win in their repo. The
@@ -330,7 +333,41 @@ seconds. A timeout is retried; a budget error is not, because a retry would hit 
 the last attempt the worker sends "blocked" with what was tried, what failed and a next step, and
 nothing is pushed (R35).
 
-## 5. Each piece of work has its own branch and pull request (R51)
+## 5. Many agents work at once without getting in each other's way (R64)
+
+**One number says how many agents work at once: `limits.max_agents`, 6 by default.** An agent has a place while it works: a worker
+from before its clones until its result is delivered, and a manager for one turn. The places are in the records, so the
+number holds over all processes and machines. An agent's place counts only while its lock is held, so
+the place of a machine that died is free again within 30 seconds.
+
+**Workers leave one place for managers.** A message from a person or a worker's question so gets its turn while long tasks run. A
+worker that waits for an answer gives its place away, and takes it back when the answer is there, even when that makes one too many for a
+while. A manager always gets a turn when no other manager has one.
+
+**Two workers are never in the same files.** `assign_task` names the files or folders that a task changes. The task waits while
+a worker of any request is in one of them. A manager's turn shows which files are in use, and by whom. What still overlaps, such as a
+manager's own small change, is caught when main is merged in before the checks.
+
+**The usage limit of the Claude plan pauses everyone.** Claude Code then refuses each run at once, for hours at worst. The runner
+pushes the work so far, and all agents wait until the limit resets, but at most 30 minutes at a time: a refused run costs nothing, and the limit can be
+lifted before its time. Then each goes on in the same session and folder, and no retry is used up. A machine that restarts in between finds
+the work on the agent's branch. The person gets one message for each limit, and `vd status` shows the pause. A limit of one model
+pauses all agents.
+
+**What breaks first when there are more agents.** Measured on Dec 23, with stand-ins for Claude, on 4 cores:
+
+| What | What was seen |
+| --- | --- |
+| The usage limit of the Claude plan | The first to break. Before the pause was built, one limit made 11 of 12 workers fail for good. Now none fail |
+| The number itself | `--copies 3` did not limit managers: 12 requests had 14 agents at work at once. Now the number holds |
+| Memory | 24 Claude Code processes with small sessions took 3 GB, about 125 MB each. Sessions grow with the work |
+| NATS and Postgres | No trouble with 19 scripted agents at once: 16 requests with 48 tasks took 15 seconds |
+| Repos that are not on GitHub | Agents that finish together all merge into main themselves, and get in each other's way. They now try 10 times |
+| What agents run, such as test suites | Not measured. It depends on the repo, and is probably what fills the processor first |
+
+How many agents one Claude plan can feed is not known: only real work shows it.
+
+## 6. Each piece of work has its own branch and pull request (R51)
 
 **Each agent works on a branch of its own.** It is named `<request>/<piece>`, such as
 `req-42/payments-1a2b3c4d5e`, and starts from the latest main. Every agent is told never to force-push, push to main or merge.
@@ -398,7 +435,7 @@ manager ticks it. `check_criteria` checks out the latest main, runs the commands
 resets the clones so files the checks create are never pushed. `finish(done)`
 refuses unless the criteria pass (R33) and every pull request of the scope is merged or closed.
 
-## 6. One folder is built into images and run on Kubernetes
+## 7. One folder is built into images and run on Kubernetes
 
 **Locally, the department runs in one process.** `vd dev-server` starts NATS, which
 answers only on that machine because it has no password. `vd run` starts every agent, and `vd ask`
@@ -463,15 +500,16 @@ per-agent one. Terraform samples for GCP and AWS
 create the cluster, registry and KEDA; they are not part of the library (R19), and the cluster fee
 alone is about $73 a month on either cloud.
 
-## 7. When things fail, the lowest capable level handles it
+## 8. When things fail, the lowest capable level handles it
 
-**Most failures are retried where they happen; the rest go up one level.** The retry count is
-NATS's delivery count, so a crash mid-task also uses up an attempt. A manager's failed turn follows
+**Most failures are retried where they happen; the rest go up one level.** A crash mid-task also uses up an attempt: for a worker the records count
+how often it started on the task, and for a manager NATS counts how often it delivered the message, restarts during a pause included. A manager's failed turn follows
 the worker's rules but leaves the manager open.
 
 | What fails | What happens |
 | --- | --- |
 | A model run errors or times out | Retried 3 times after 5, 10 and 20 s, then reported as blocked |
+| The usage limit of the Claude plan is reached | Every agent pauses until it resets; nothing fails (section 5) |
 | A run hits its budget | Not retried; blocked, suggesting a bigger budget or a smaller task |
 | A worker copy crashes | The task returns after 60 s; the agent's lock runs out after 30 s |
 | A copy freezes or loses its network, and comes back after another took over | It stops the agent's run, pushes nothing more and drops the result |
@@ -487,7 +525,7 @@ the worker's rules but leaves the manager open.
 with the failure details. The manager retries with feedback, reassigns, splits the work again, or
 asks the person, who is involved only for decisions or when limits are hit (R35).
 
-## 8. How you know it works: events, status and an eval
+## 9. How you know it works: events, status and an eval
 
 **Every runner reports what it does as events.** Each start, finish, block, failure and manager
 turn becomes an event with the agent's id, its role and the cost. Nothing in VD reads them yet. They are
@@ -528,7 +566,7 @@ exactly the checks they should. That needs no model, and runs on every pull requ
 seconds and for $0.14 to $1.47 at API prices. Only `use-two-workers` used workers; in the others the manager did all of
 the work itself. The other 16 have never had a real run.
 
-## 9. Not built yet
+## 10. Not built yet
 
 **A consistent architecture (R38) is partly built.** Agents, the code review and the standard's
 automatic checks follow the project's written rules (section 4). The rest is not built. The manager

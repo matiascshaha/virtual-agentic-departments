@@ -434,7 +434,7 @@ class ManagerAtWork:
             where.append(
                 f"The project's requirements: context/{REQUIREMENTS}. Read them before you plan."
                 if (self.context.path / REQUIREMENTS).is_file()
-                else f"The project has no requirements document yet. The first one goes in context/{REQUIREMENTS}."
+                else f"The project has no requirements document yet. The first one goes in context/{REQUIREMENTS}: open the requirements-doc skill before you write it."
             )
         if self.repos:
             where.append(

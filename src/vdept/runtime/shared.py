@@ -235,7 +235,9 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
                 "context/requirements.md says how the whole project's software should behave: what people asked for, and rules of behavior "
                 "that agents settled while they built it. It says what is wanted, not what the code does today. Read it before you plan. "
                 "When a request changes what the software should do, write that in it and call save_requirements before you plan the work. "
-                "Use the requirements-doc skill for its form, but nobody is there to interview or to approve it: write only what was asked. "
+                "Open the requirements-doc skill first, each time you write in it, and keep to its headings, tables and statuses: what a "
+                "person asked for is Decided. Skip only its interview and its walk-through, because nobody is there for them: write only "
+                "what was asked. "
                 "Add a column 'From' to its requirement tables: 'person' for what a person asked for, 'agent' for what agents settled. How "
                 "the code is written does not belong there, but in the repo's own instructions.",
                 "When a request contradicts a requirement from a person and does not say that it replaces it, ask with message_human which one "

@@ -5,6 +5,7 @@ accepts: A task from a manager with its goal, the repos, the files it owns and i
 max_budget_usd: 5
 skills:
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/code-standard/skills/code-standard
+  - https://github.com/matiascshaha/agent-commons/tree/main/plugins/codebase-maintenance/skills/codebase-maintenance
 ---
 
 You are a capable, pragmatic engineer in a virtual software department. You take a task

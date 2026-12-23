@@ -76,6 +76,17 @@ class Channel(_Strict):
     credentials: str = "slack-token"  # the Kubernetes secret with the channel's tokens
 
 
+class Schedule(_Strict):
+    """A request that starts by itself every day (R39)."""
+
+    name: str
+    at: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")  # quote it: YAML reads 12:00 as the number 720
+    time_zone: str
+    target: str
+    request: str
+    slack_channel: str | None = None  # the id of the channel where it gets a thread
+
+
 class Project(_Strict):
     project: str
     repos: list[Repo] = Field(default_factory=list)
@@ -86,6 +97,7 @@ class Project(_Strict):
     relationships: list[Relationship] | None = None
     limits: Limits = Field(default_factory=Limits)
     channels: list[Channel] = Field(default_factory=list)
+    schedules: list[Schedule] = Field(default_factory=list)
 
     def repo(self, name: str) -> Repo | None:
         return next((r for r in self.repos if r.name == name), None)

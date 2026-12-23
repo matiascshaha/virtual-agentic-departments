@@ -291,6 +291,21 @@ async def test_a_conversation_is_about_its_latest_request(records):
     assert (await records.first_manager("req-3")).id == "manager-3" and await records.first_manager("req-9") is None
 
 
+async def test_a_request_whose_id_is_taken_changes_nothing(records):
+    again = replace(BOSS, id="manager-again")
+    assert not await records.create_request("Build it again", again, Task(again.id, "x"), "terminal:mac:/a")
+    assert await records.get_agent(again.id) is None and await records.latest_request("terminal:mac:/a") is None
+
+
+async def test_the_latest_request_of_a_schedule_and_where_it_goes_on(records):
+    for number, id_ in enumerate(("req-tidy-2026-12-31", "req-tidy-2027-01-01", "req-tidy-up-2027-01-02")):
+        boss = Agent(id=f"manager-{number}", request_id=id_, role="manager", branch=f"{id_}/main")
+        assert await records.create_request("x", boss, Task(boss.id, "x"), "slack-channel:C7")
+    assert await records.latest_dated("req-tidy") == "req-tidy-2027-01-01" and await records.latest_dated("req-ti") is None
+    await records.set_conversation("req-tidy-2027-01-01", "slack:T1:C7:9.9")
+    assert await records.latest_request("slack:T1:C7:9.9") == "req-tidy-2027-01-01"
+
+
 async def test_a_message_to_a_finished_manager_is_its_next_task_and_opens_the_request_again(records):
     lock = await records.take(BOSS.id, "a")
     first, second = from_person(text="first"), from_person()

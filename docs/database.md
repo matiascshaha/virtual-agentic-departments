@@ -244,6 +244,8 @@ conversation.
 
 - **Slack:** a new message starts a request, and a reply in its thread goes to that request. The conversation is
   `slack:<workspace>:<channel>:<thread>`, which also tells the adapter where to post the answers.
+- **A schedule (R39):** the conversation is `slack-channel:<channel>` until the first message about the request opens a
+  thread there, and then that thread's. Without a Slack channel it is empty.
 - **Terminal:** `vd ask` starts a request. `vd reply "Also add refunds"` goes to the latest request
   sent from that folder on that computer. `--to` names another request, or one agent.
 

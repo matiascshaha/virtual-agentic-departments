@@ -65,16 +65,29 @@ class PostgresRecords:
     def __init__(self, pool: asyncpg.Pool, lock_seconds: float = LOCK_SECONDS):
         self.pool, self.lock_seconds = pool, lock_seconds
 
-    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> None:
+    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> bool:
         async with self._changing() as db:
-            await db.execute("insert into requests (id, text, conversation) values ($1, $2, $3)", manager.request_id, text, conversation)
-            await _add(db, manager, task)
+            is_new = await db.fetchval(
+                "insert into requests (id, text, conversation) values ($1, $2, $3) on conflict (id) do nothing returning true",
+                manager.request_id,
+                text,
+                conversation,
+            )
+            if is_new:
+                await _add(db, manager, task)
+            return bool(is_new)
 
     async def latest_request(self, conversation: str) -> str | None:
         return await self.pool.fetchval("select id from requests where conversation = $1 order by created_at desc limit 1", conversation)
 
     async def conversation(self, request_id: str) -> str | None:
         return await self.pool.fetchval("select conversation from requests where id = $1", request_id)
+
+    async def set_conversation(self, request_id: str, conversation: str) -> None:
+        await self.pool.execute("update requests set conversation = $2 where id = $1", request_id, conversation)
+
+    async def latest_dated(self, prefix: str) -> str | None:
+        return await self.pool.fetchval("select id from requests where id like $1 order by id desc limit 1", f"{prefix}-____-__-__")
 
     async def first_manager(self, request_id: str) -> Agent | None:
         row = await self.pool.fetchrow(f"select {AGENT} from agents where request_id = $1 and manager_id is null", request_id)

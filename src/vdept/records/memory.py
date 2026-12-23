@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Sequence
 from copy import deepcopy
@@ -70,18 +71,27 @@ class MemoryRecords:
         self._tasks[task.id] = deepcopy(task)
         self._created[task.id] = time.monotonic()
 
-    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> None:
+    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> bool:
+        if manager.request_id in self._requests:
+            return False
         self._requests[manager.request_id] = Request(manager.request_id, text, "working")
         if conversation:
-            self._conversations[conversation] = manager.request_id
-            self._sent_from[manager.request_id] = conversation
+            await self.set_conversation(manager.request_id, conversation)
         self._add(manager, task)
+        return True
 
     async def latest_request(self, conversation: str) -> str | None:
         return self._conversations.get(conversation)
 
     async def conversation(self, request_id: str) -> str | None:
         return self._sent_from.get(request_id)
+
+    async def set_conversation(self, request_id: str, conversation: str) -> None:
+        self._conversations[conversation] = request_id
+        self._sent_from[request_id] = conversation
+
+    async def latest_dated(self, prefix: str) -> str | None:
+        return max((id_ for id_ in self._requests if re.fullmatch(rf"{prefix}-\d{{4}}-\d\d-\d\d", id_)), default=None)
 
     async def first_manager(self, request_id: str) -> Agent | None:
         first = [agent.id for agent in self._agents.values() if agent.request_id == request_id and agent.manager_id is None]

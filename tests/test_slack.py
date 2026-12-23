@@ -77,7 +77,7 @@ class FakeSlack:
         await self.until(lambda: envelope in self.confirmed)
 
     def texts(self, thread: str) -> list[str]:
-        return [post["markdown_text"] for post in self.posts if post["thread_ts"] == thread]
+        return [post["markdown_text"] for post in self.posts if post.get("thread_ts") == thread]
 
 
 @pytest.fixture

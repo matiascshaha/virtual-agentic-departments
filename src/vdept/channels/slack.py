@@ -32,6 +32,7 @@ MAX_TEXT = 12_000  # characters in one Slack message with Markdown
 MAX_RETRY_SECONDS = 300
 FROM_PEOPLE = {None, "file_share", "thread_broadcast"}  # other kinds are edits, joins and the like
 GONE = {"channel_not_found", "is_archived", "not_in_channel", "cannot_reply_to_message"}  # trying again does not help
+TO_OPEN = "slack-channel:"  # then a channel id: the conversation of a scheduled request (R39) until its first message opens a thread
 
 log = logging.getLogger("vdept")
 
@@ -123,11 +124,12 @@ class SlackChannel:
             log.error("slack: dropping a message that is not a valid envelope")
             return await delivery.ack()
         conversation = await self.backend.records.conversation(env.request_id) or ""
-        if not conversation.startswith(f"slack:{self.team}:"):
+        if not conversation.startswith((f"slack:{self.team}:", TO_OPEN)):
             return await delivery.ack()  # another channel's
-        _, _, channel, thread = conversation.split(":")
+        channel, _, thread = conversation.removeprefix(TO_OPEN).removeprefix(f"slack:{self.team}:").partition(":")
         manager = await self.backend.records.first_manager(env.request_id)
         try:
+            thread = thread or await self._open_thread(channel, env.request_id)
             await self._post(channel, thread, render(env, is_manager=env.reply_to == manager.id))
         except SlackApiError as e:
             if e.response["error"] in GONE:
@@ -140,6 +142,13 @@ class SlackChannel:
             await self._later(delivery, e)
         else:
             await delivery.ack()
+
+    async def _open_thread(self, channel: str, request_id: str) -> str:
+        """A thread for a request that no person's message started. What people write in it goes to that request."""
+        text = f"`{request_id}` of {self.names.project} started on schedule. Write in this thread to add something or to answer a question."
+        thread = (await self.web.chat_postMessage(channel=channel, markdown_text=text))["ts"]
+        await self.backend.records.set_conversation(request_id, f"slack:{self.team}:{channel}:{thread}")
+        return thread
 
     async def _later(self, delivery: Delivery, error: Exception, at_least: int = 0) -> None:
         delay = max(at_least, min(5 * 2 ** min(delivery.num_delivered - 1, 10), MAX_RETRY_SECONDS))

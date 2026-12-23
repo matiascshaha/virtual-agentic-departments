@@ -43,7 +43,13 @@ uv run vd reply --to manager-1a2b3c4d5e "Yes, return the build version too"
 uv run vd reply "Also add it to the docs"   # go on with your latest request from this folder, also when it is done
 uv run vd status                        # who is working on what, how it went, and the cost
 uv run vd status req-1a2b3c4d5e         # every run of one request
+uv run vd watch                         # the same, live, on http://localhost:4280
 ```
+
+`vd watch` shows each open request with its manager in the middle and its agents around it. Blue is at work, a ring with a
+dot is in code review, an empty circle waits, and orange has trouble or needs you: a question to answer or a pull request to merge.
+Click a request to see its agents over time, and an agent for its messages and errors. The page only looks, and only your own
+machine can open it.
 
 An agent sees a new message after its current step, so you, its manager or another agent can also
 correct it while it works.
@@ -382,7 +388,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `records/` | Requests, agents, tasks, runs, pull requests, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
 | `backends/` | The bus: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
-| `channels/` | The terminal channel and the status view |
+| `channels/` | The terminal channel, the status view and the live page (`vd watch`) |
 | `deploy/` | The base image, one image per environment and one per agent; the Helm chart; deploy and ship |
 | `templates/` | The department `vd init` creates, and the chart's fixed templates |
 

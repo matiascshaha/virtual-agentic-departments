@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Virtual Department</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #121216); --ink: light-dark(#121216, #f3f3f6); --dim: light-dark(#62636e, #a0a1ad);
+  --line: light-dark(#dcdde4, #33343d); --work: light-dark(#1746e0, #86a2ff); --you: light-dark(#c94a00, #ff9147);
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 16px/1.4 "Instrument Sans", system-ui, sans-serif; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--work); outline-offset: 3px; border-radius: 6px; }
+header { padding: 22px 28px 6px; }
+h1 { margin: 0; font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -.01em; }
+h1 button { color: var(--you); border-bottom: 2px solid; }
+#sub { margin: 4px 0 0; min-height: 24px; color: var(--dim); }
+#sub button { color: var(--work); font-weight: 500; min-height: 32px; }
+#stage { position: relative; flex: 1; min-height: 420px; overflow: hidden; }
+#lines { position: absolute; inset: 0; width: 100%; height: 100%; }
+#lines path { fill: none; stroke-linejoin: round; }
+.node, .title, .tick { position: absolute; left: 0; top: 0; white-space: nowrap; }
+.node { width: 0; height: 0; z-index: 2; }
+.node .hit { position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; display: grid; place-items: center; }
+.stream .node .hit { top: -13px; height: 26px; }
+.node i { width: var(--size); height: var(--size); border-radius: 50%; border: 2.5px solid var(--dim); background: var(--bg); transition: width .3s, height .3s, background .3s; }
+.node .label { position: absolute; padding: 0 3px; font-size: 14px; text-shadow: 0 0 3px var(--bg), 0 0 3px var(--bg), 0 0 6px var(--bg); font-weight: 500; line-height: 1.25; }
+.node small { display: block; font-size: 13px; font-weight: 400; color: var(--dim); overflow: hidden; text-overflow: ellipsis; max-width: 210px; }
+.below .label { top: calc(var(--size) / 2 + 7px); transform: translateX(-50%); text-align: center; }
+.above .label { bottom: calc(var(--size) / 2 + 7px); transform: translateX(-50%); text-align: center; }
+.right .label { left: 16px; transform: translateY(-50%); max-width: var(--room); overflow: hidden; text-overflow: ellipsis; }
+.right small { display: inline; margin-left: 5px; }
+.quiet .label { display: none; }
+.quiet:hover, .quiet:focus-visible { z-index: 4; }
+.quiet:hover .label, .quiet:focus-visible .label { display: block; border-radius: 4px; background: var(--bg); }
+.work i { border-color: var(--work); background: var(--work); animation: work 1.9s ease-out infinite; }
+.review i { border-color: var(--work); background: var(--work); box-shadow: inset 0 0 0 4px var(--bg); }
+.idle i { border-color: var(--work); }
+.wait i { border-style: dashed; }
+.fail i, .ask i { border-color: var(--you); background: var(--you); }
+.ask i { animation: ask 1.6s ease-out infinite; }
+.merge i { border-color: var(--you); }
+.fail small, .ask small, .merge small { color: var(--you); }
+.done i { width: 14px; height: 14px; border-color: var(--dim); background: var(--dim); }
+.done .label { color: var(--dim); }
+.chosen i { outline: 2px solid var(--ink); outline-offset: 4px; }
+@keyframes work { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--work) 45%, transparent); } to { box-shadow: 0 0 0 13px transparent; } }
+@keyframes ask { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--you) 55%, transparent); } to { box-shadow: 0 0 0 16px transparent; } }
+.title { z-index: 3; text-align: center; font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.title small { display: block; font-size: 14px; font-weight: 400; color: var(--dim); }
+.tick { font-size: 13px; color: var(--dim); }
+#card { position: absolute; z-index: 5; width: 320px; max-width: calc(100% - 24px); padding: 16px 18px; background: var(--bg); border: 1px solid var(--ink); border-radius: 14px; overflow-wrap: anywhere; }
+#card h2 { margin: 0 32px 2px 0; font-size: 18px; }
+#card p { margin: 0 0 8px; }
+#card code { display: block; margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: 13px/1.4 ui-monospace, monospace; user-select: all; }
+#card a { color: var(--work); }
+#card ul { list-style: none; margin: 8px 0 0; padding: 0; font-size: 14px; }
+#card li { padding: 7px 0; border-top: 1px solid var(--line); }
+#card time { margin-right: 8px; color: var(--dim); font-variant-numeric: tabular-nums; }
+#close { position: absolute; right: 4px; top: 4px; width: 44px; height: 44px; font-size: 20px; }
+#done { padding: 10px 28px 20px; display: flex; flex-wrap: wrap; gap: 4px 28px; font-size: 14px; color: var(--dim); }
+#done button { min-height: 32px; text-align: left; }
+#done button:hover { color: var(--ink); }
+[hidden] { display: none !important; }
+@media (max-width: 560px) { header, #done { padding-inline: 16px; } h1 { font-size: 24px; } }
+@media (prefers-reduced-motion: reduce) { .node i { animation: none !important; } }
+</style>
+</head>
+<body>
+<header><h1 id="now">Looking at the records</h1><p id="sub"></p></header>
+<main id="stage"><svg id="lines" aria-hidden="true"></svg><div id="items"></div><section id="card" aria-label="Agent" hidden></section></main>
+<nav id="done" aria-label="Finished requests"></nav>
+<script src="/watch.js"></script>
+</body>
+</html>

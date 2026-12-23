@@ -1,0 +1,294 @@
+// Draws what /data says: every open request as a swarm, or one request as a stream over time (its id is in the address).
+// Text from the records is always escaped: agents and strangers wrote it.
+"use strict";
+
+const EVERY = 2000; // milliseconds between two looks at the records
+const AT_WORK = ["work", "review"];
+const NEEDS_YOU = ["ask", "merge"];
+const $ = (id) => document.getElementById(id);
+const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const money = (agents) => `$${agents.reduce((sum, agent) => sum + agent.cost, 0).toFixed(2)}`;
+const clock = (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+let data = null;
+let lost = false; // whether the last look failed
+let received = 0; // when the last answer came, on this page's clock
+let chosen = null; // the id of the agent whose card is open
+let pulses = []; // messages on their way: {from, to, start}
+let seen = null; // ids of the messages that were there before
+const at = {}; // agent id to where it is drawn now
+const elements = {}; // key to element
+
+const now = () => data.now + (performance.now() - received) / 1000;
+const focused = () => data?.requests.find((request) => request.id === location.hash.slice(1));
+
+async function look() {
+  try {
+    const answer = await fetch("/data");
+    if (!answer.ok) throw new Error(answer.status);
+    data = await answer.json();
+    received = performance.now();
+    lost = false;
+    const messages = data.requests.flatMap((request) => request.messages);
+    if (seen) for (const m of messages) if (!seen.has(m.id)) pulses.push({ from: m.from, to: m.to, start: received });
+    seen = new Set(messages.map((m) => m.id));
+  } catch {
+    lost = true;
+  }
+  setTimeout(look, EVERY);
+}
+
+// Swarm: an agent sits outside the manager that started it, and the agents share the circle evenly.
+function swarm(width, room) {
+  const open = data.requests.filter((request) => !request.is_done).reverse();
+  const targets = {}, titles = [], lines = [];
+  const columns = Math.max(1, Math.min(Math.floor(width / 420), Math.ceil(Math.sqrt(open.length))));
+  const rows = [];
+  for (let i = 0; i < open.length; i += columns) rows.push(open.slice(i, i + columns));
+  const weight = (request) => Math.min(6, 2 + request.agents.length * 0.6);
+  const heights = rows.map((row) => Math.max(...row.map((request) => 230 + Math.min(26, request.agents.length) * 14)));
+  const spare = Math.max(0, room - heights.reduce((a, b) => a + b, 0)) / Math.max(1, rows.length);
+  let top = 0;
+  rows.forEach((row, i) => {
+    const height = heights[i] + spare, total = row.reduce((sum, request) => sum + weight(request), 0);
+    let left = 0;
+    for (const request of row) {
+      const cell = (width * weight(request)) / total;
+      titles.push({ request, x: left + cell / 2, y: top + 8, width: cell - 24 });
+      place(request, left + cell / 2, top + (height + 52) / 2, Math.max(60, Math.min(cell / 2 - (request.agents.length > 16 ? 40 : 115), 100 + request.agents.length * 28, 340)), Math.min((height - 52) / 2 - 58, 80 + request.agents.length * 25, 300), targets);
+      left += cell;
+    }
+    top += height;
+  });
+  for (const request of open)
+    for (const agent of request.agents) {
+      const from = at[agent.manager], to = at[agent.id];
+      if (!from || !to) continue;
+      const works = AT_WORK.includes(agent.state);
+      lines.push(`<path d="M${from}L${to}" stroke="var(--${works ? "work" : "line"})" stroke-width="${works ? 2 : 1.5}"/>`);
+    }
+  pulses = pulses.filter((pulse) => performance.now() - pulse.start < 2000);
+  for (const pulse of pulses) {
+    const from = at[pulse.from], to = at[pulse.to], part = (performance.now() - pulse.start) / 2000;
+    if (!from || !to || !targets[pulse.from] || !targets[pulse.to]) continue;
+    const k = part * part * (3 - 2 * part);
+    lines.push(`<path d="M${from}L${to}" stroke="var(--work)" stroke-width="1.5" stroke-dasharray="2 6"/>`);
+    lines.push(`<circle r="5" cx="${from[0] + (to[0] - from[0]) * k}" cy="${from[1] + (to[1] - from[1]) * k}" fill="var(--ink)"/>`);
+  }
+  return { targets, titles, lines, ticks: [], height: Math.max(top, room) };
+}
+
+function place(request, x, y, wide, high, targets) {
+  const team = (id) => request.agents.filter((agent) => agent.manager === id);
+  const ends = (agent) => { const under = team(agent.id); return under.length ? under.flatMap(ends) : [agent]; };
+  const depth = (agent) => 1 + Math.max(0, ...team(agent.id).map(depth));
+  const first = request.agents.find((agent) => !agent.manager);
+  if (!first) return;
+  const leaves = ends(first).filter((agent) => agent !== first), n = leaves.length, levels = depth(first) - 1;
+  const angle = {};
+  leaves.forEach((agent, i) => { angle[agent.id] = n === 1 ? Math.PI / 2 : (i / n) * 2 * Math.PI + (n === 2 ? 0 : Math.PI / n) - (n % 2 ? Math.PI / 2 : 0); });
+  targets[first.id] = { x, y, side: "below", size: 36, first: true };
+  const spread = (agent, level) => {
+    for (const under of team(agent.id)) {
+      const angles = ends(under).map((leaf) => angle[leaf.id]);
+      const middle = Math.atan2(angles.reduce((s, a) => s + Math.sin(a), 0), angles.reduce((s, a) => s + Math.cos(a), 0));
+      const far = team(under.id).length ? level / levels : 1;
+      const target = { x: x + Math.cos(middle) * wide * far, y: y + Math.sin(middle) * high * far, size: 26 };
+      target.side = target.y < targets[agent.id].y - 24 ? "above" : "below";
+      target.crowd = n;
+      targets[under.id] = target;
+      spread(under, level + 1);
+    }
+  };
+  spread(first, 1);
+}
+
+// Stream: one lane for each agent, its runs drawn over time. A long time in which nobody ran is cut short.
+function stream(request, width, room) {
+  const lines = [], ticks = [], targets = {}, small = width < 700;
+  const order = [], add = (agent) => { order.push(agent); request.agents.filter((a) => a.manager === agent.id).forEach(add); };
+  request.agents.filter((agent) => !agent.manager).forEach(add);
+  const runs = {};
+  for (const agent of order)
+    runs[agent.id] = agent.runs.map((run, i) => ({ ...run, end: run.end ?? (run.result === "working" ? now() : agent.runs[i + 1]?.start ?? run.start) }));
+  const all = Object.values(runs).flat().sort((a, b) => a.start - b.start);
+  const left = small ? 16 : 28, right = width - (small ? 140 : 330), lane = Math.max(26, Math.min(38, (room - 60) / Math.max(1, order.length)));
+  if (!all.length) all.push({ start: now(), end: now() });
+  const scale = timescale(all, request.is_done ? 0 : now(), left, right);
+  for (const gap of scale.gaps) {
+    ticks.push({ x: gap.x, y: 8, middle: true, text: span(gap.seconds) });
+    lines.push(`<path d="M${gap.x} 30V${40 + order.length * lane}" stroke="var(--line)" stroke-dasharray="2 5"/>`);
+  }
+  ticks.push({ x: left, y: 8, text: clock(all[0].start) }, { x: right, y: 8, text: request.is_done ? "Done" : "Now" });
+  lines.push(`<path d="M${right} 30V${40 + order.length * lane}" stroke="var(--line)"/>`);
+  const y = {};
+  order.forEach((agent, i) => { y[agent.id] = 48 + i * lane; });
+  for (const agent of order) {
+    const mine = runs[agent.id], row = y[agent.id], from = y[agent.manager] ?? row, bend = 12;
+    const start = mine.length ? scale.x(mine[0].start) : right - bend, last = mine.length ? scale.x(mine.at(-1).end) : right;
+    const end = agent.state === "done" ? Math.min(last, right) : right;
+    if (from !== row) lines.push(`<path d="M${start - bend} ${from}C${start} ${from} ${start - bend} ${row} ${start} ${row}" stroke="var(--line)" stroke-width="2"/>`);
+    lines.push(`<path d="M${start} ${row}H${end}" stroke="var(--line)" stroke-width="2"/>`);
+    if (from !== row && agent.state === "done" && end + bend <= right)
+      lines.push(`<path d="M${end} ${row}C${end + bend} ${row} ${end} ${from} ${end + bend} ${from}" stroke="var(--line)" stroke-width="2"/>`);
+    for (const run of mine) {
+      const a = scale.x(run.start), b = Math.max(a + 3, scale.x(run.end)), bad = ["failed", "crashed"].includes(run.result);
+      lines.push(`<path d="M${a} ${row}H${b}" stroke="var(--${bad ? "you" : "work"})" stroke-width="${run.is_review ? 3 : 7}"${run.is_review ? ' stroke-dasharray="3 4"' : ""}/>`);
+    }
+    targets[agent.id] = { x: end, y: row, side: "right", size: 14 };
+  }
+  for (const m of request.messages)
+    if (y[m.from] !== undefined && y[m.to] !== undefined)
+      lines.push(`<path d="M${scale.x(m.at)} ${y[m.from]}V${y[m.to]}" stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="2 5"/>`);
+  return { targets, titles: [], lines, ticks, height: Math.max(room, 70 + order.length * lane) };
+}
+
+function timescale(runs, until, left, right) {
+  const busy = [];
+  for (const { start, end } of runs) {
+    if (busy.length && start <= busy.at(-1)[1]) busy.at(-1)[1] = Math.max(busy.at(-1)[1], end);
+    else busy.push([start, end]);
+  }
+  if (until > busy.at(-1)[1]) busy.push([until, until]);
+  const longest = Math.max(20, busy.reduce((sum, [start, end]) => sum + end - start, 0) * 0.08);
+  const points = [[busy[0][0], 0]], cuts = [];
+  busy.forEach(([start, end], i) => {
+    if (i) {
+      const quiet = start - busy[i - 1][1], before = points.at(-1)[1], shown = Math.min(quiet, longest);
+      if (quiet > longest * 2) cuts.push({ middle: before + shown / 2, seconds: quiet });
+      points.push([start, before + shown]);
+    }
+    points.push([end, points.at(-1)[1] + end - start]);
+  });
+  const total = points.at(-1)[1] || 1, pixel = (length) => left + ((right - left) * length) / total;
+  const x = (time) => {
+    const i = points.findIndex(([t]) => t >= time);
+    if (i < 0) return right;
+    if (i === 0) return left;
+    const [[t0, l0], [t1, l1]] = [points[i - 1], points[i]];
+    return pixel(t1 > t0 ? l0 + ((l1 - l0) * (time - t0)) / (t1 - t0) : l1);
+  };
+  return { x, gaps: cuts.map((cut) => ({ x: pixel(cut.middle), seconds: cut.seconds })) };
+}
+
+const span = (seconds) => (seconds < 3600 ? `${Math.round(seconds / 60)} min` : seconds < 172800 ? `${Math.round(seconds / 3600)} h` : `${Math.round(seconds / 86400)} days`);
+
+function element(key, tag, used) {
+  used.add(key);
+  if (!elements[key]) $("items").append((elements[key] = document.createElement(tag)));
+  return elements[key];
+}
+
+function write(node, html) {
+  if (node.written !== html) node.innerHTML = node.written = html;
+}
+
+let before = 0, drawnFor = null;
+function draw(time) {
+  requestAnimationFrame(draw);
+  if (lost || !data) {
+    if (lost) write($("sub"), "Cannot read VD's records. Trying again.");
+    if (!data) return;
+  }
+  const request = focused(), stage = $("stage"), view = request?.id ?? "";
+  const moved = drawnFor !== view, step = moved ? 1 : 1 - Math.exp(-Math.min(0.1, (time - before) / 1000) * 5);
+  before = time;
+  drawnFor = view;
+  if (moved) stage.style.height = "";
+  const width = stage.clientWidth, room = Math.max(420, innerHeight - $("done").offsetHeight - stage.offsetTop);
+  const picture = request ? stream(request, width, room) : swarm(width, room);
+  const used = new Set();
+  stage.className = request ? "stream" : "swarm";
+  stage.style.flex = "none";
+  stage.style.height = `${picture.height}px`;
+
+  for (const agent of data.requests.flatMap((r) => r.agents)) {
+    const target = picture.targets[agent.id];
+    if (!target) { delete at[agent.id]; continue; }
+    const p = (at[agent.id] ??= at[agent.manager] && !request ? [...at[agent.manager]] : [target.x, target.y]);
+    [target.x, target.y].forEach((goal, i) => { p[i] = request || Math.abs(goal - p[i]) < 0.3 ? goal : p[i] + (goal - p[i]) * step; });
+    const node = element(agent.id, "button", used), loud = (agent.state === "fail" && !(target.crowd > 16)) || NEEDS_YOU.includes(agent.state);
+    const quiet = target.crowd > 16 && !loud, name = `<span>${esc(agent.name)}</span>`;
+    const says = agent.state !== "done" && (loud || !(target.crowd > 8)) && !(request && width < 700) ? `<small>${esc(agent.doing)}</small>` : "";
+    node.className = `node ${agent.state} ${target.side}${quiet ? " quiet" : ""}${agent.id === chosen ? " chosen" : ""}`;
+    node.dataset.agent = agent.id;
+    node.style.transform = `translate(${p[0]}px,${p[1]}px)`;
+    node.style.setProperty("--size", `${target.size}px`);
+    node.style.setProperty("--room", `${width - target.x - 24}px`);
+    node.setAttribute("aria-label", `${agent.name}: ${agent.doing || agent.state}`);
+    const hide = target.first && ["idle", "wait"].includes(agent.state);
+    write(node, `<span class="hit"><i></i></span>${hide ? "" : `<span class="label">${target.first && says ? says : name + says}</span>`}`);
+  }
+  for (const { request: r, x, y, width: wide } of picture.titles) {
+    const title = element(`title ${r.id}`, "button", used), working = r.agents.filter((agent) => AT_WORK.includes(agent.state)).length;
+    title.className = "title";
+    title.dataset.request = r.id;
+    title.style.maxWidth = `${wide}px`;
+    title.style.transform = `translate(${x}px,${y}px) translateX(-50%)`;
+    write(title, `${esc(r.text)}<small>${count(working, "agent")} working, ${money(r.agents)}</small>`);
+  }
+  picture.ticks.forEach((tick, i) => {
+    const node = element(`tick ${i}`, "span", used);
+    node.className = "tick";
+    node.style.transform = `translate(${tick.x}px,${tick.y}px)${tick.middle ? " translateX(-50%)" : ""}`;
+    write(node, esc(tick.text));
+  });
+  for (const key of Object.keys(elements)) if (!used.has(key)) { elements[key].remove(); delete elements[key]; }
+  write($("lines"), picture.lines.join(""));
+  words(request);
+  card(width, picture.height);
+}
+
+function words(request) {
+  const agents = (request ? [request] : data.requests).flatMap((r) => r.agents);
+  const working = agents.filter((agent) => AT_WORK.includes(agent.state)).length;
+  const asks = agents.filter((agent) => agent.state === "ask").length, merges = agents.filter((agent) => agent.state === "merge").length;
+  const parts = [
+    asks && `<button data-next="ask">${asks} ${asks === 1 ? "needs" : "need"} your answer</button>`,
+    merges && `<button data-next="merge">${count(merges, "pull request")} to merge</button>`,
+  ].filter(Boolean);
+  const open = data.requests.filter((r) => !r.is_done).length;
+  write($("now"), [`${working ? count(working, "agent") : "No agents"} working`, ...parts].join(", "));
+  if (!lost)
+    write($("sub"), request ? `<button data-back>All requests</button> &nbsp; ${esc(request.text)}, ${money(request.agents)}` : open ? "" : 'Nothing is open. Send a request with <b>vd ask "..."</b>');
+  const done = data.requests.filter((r) => r.is_done);
+  write($("done"), request ? "" : done.map((r) => `<button data-request="${esc(r.id)}">${esc(r.text.slice(0, 80))}, ${money(r.agents)}</button>`).join(""));
+}
+
+function card(width, height) {
+  const box = $("card"), request = data.requests.find((r) => r.agents.some((agent) => agent.id === chosen)), p = at[chosen];
+  box.hidden = !request || !p;
+  if (box.hidden) return;
+  const agent = request.agents.find((a) => a.id === chosen);
+  const failed = agent.runs.filter((run) => run.error).slice(-2).map((run) => ({ at: run.start, text: run.error }));
+  const who = (id) => data.requests.flatMap((r) => r.agents).find((a) => a.id === id)?.name ?? (id === "person" ? "You" : id);
+  const said = request.messages.filter((m) => [m.from, m.to].includes(chosen) && m.text !== agent.doing).slice(-3).map((m) => ({ at: m.at, text: `${who(m.from)} to ${who(m.to)}: ${m.text}` }));
+  const link = /^https:\/\//.test(agent.pull ?? "") ? `<p><a href="${esc(agent.pull)}" target="_blank" rel="noreferrer">Open the pull request</a></p>` : "";
+  const reply = agent.state === "ask" ? `<p>Answer in a terminal:</p><code>vd reply --to ${esc(agent.id)} "..."</code>` : "";
+  const news = [...failed, ...said].sort((a, b) => b.at - a.at).map((item) => `<li><time>${clock(item.at)}</time>${esc(item.text)}</li>`).join("");
+  write(box, `<button id="close" aria-label="Close">×</button><h2>${esc(agent.name)}</h2><p>${esc(agent.doing)}</p>${reply}${link}<ul>${news}<li>${count(agent.runs.length, "run")}, ${money([agent])}</li></ul>`);
+  const beside = p[0] + 360 > width ? p[0] - 350 : p[0] + 30;
+  box.style.left = `${Math.max(12, Math.min(width - box.offsetWidth - 12, beside))}px`;
+  box.style.top = `${Math.max(8, Math.min(height - box.offsetHeight - 8, p[1] - 60))}px`;
+}
+
+document.addEventListener("click", (event) => {
+  const on = (selector) => event.target.closest(selector);
+  if (on("#close")) chosen = null;
+  else if (on("#card")) return;
+  else if (on("[data-back]")) { location.hash = ""; chosen = null; }
+  else if (on("[data-request]")) { location.hash = on("[data-request]").dataset.request; chosen = null; }
+  else if (on("[data-next]")) next(on("[data-next]").dataset.next);
+  else chosen = on("[data-agent]") && on("[data-agent]").dataset.agent !== chosen ? on("[data-agent]").dataset.agent : null;
+});
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") chosen = null; });
+
+function next(state) {
+  const request = focused(), agents = (request ? [request] : data.requests).flatMap((r) => r.agents).filter((agent) => agent.state === state);
+  chosen = agents[(agents.findIndex((agent) => agent.id === chosen) + 1) % agents.length]?.id ?? null;
+  elements[chosen]?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+look();
+requestAnimationFrame(draw);

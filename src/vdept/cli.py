@@ -1,4 +1,4 @@
-"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, status, dev-server."""
+"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, status, watch, dev-server."""
 
 from __future__ import annotations
 
@@ -486,6 +486,34 @@ def status(
         typer.echo(render_request(overview) if request else render(overview))
 
     asyncio.run(main())
+
+
+@app.command()
+def watch(
+    path: Path = PathArg,
+    database: str = DatabaseOpt,
+    port: int = typer.Option(4280, help="The page's port on this machine."),
+) -> None:
+    """Show the agents at work on a live web page, for this machine only (R36). It only looks: nothing on it changes the work."""
+    from .channels.watch import serve
+    from .records.postgres import RecordsUnavailable, open_records
+
+    async def main() -> None:
+        try:
+            records = await open_records(database, Names(load_project(path.resolve()).project).schema)
+        except (ConfigError, RecordsUnavailable) as e:
+            _fail(str(e))
+        try:
+            server = await serve(records, port)
+        except OSError as e:
+            await records.aclose()
+            _fail(f"Cannot use port {port}: {e.strerror or e}. Pick another one with --port.")
+        typer.echo(f"Open http://localhost:{port} to watch the department. Ctrl-C to stop.")
+        async with server:
+            await server.serve_forever()
+
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(main())
 
 
 @app.command("dev-server")

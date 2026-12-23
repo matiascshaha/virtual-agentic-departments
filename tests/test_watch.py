@@ -1,0 +1,122 @@
+"""The live page (R36): how it says each agent stands, and who can open it."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from vdept.channels.watch import action, describe, serve
+from vdept.records.base import PERSON, Agent, Member, Message, Overview, Pull, Request, Run, Task
+from vdept.records.memory import MemoryRecords
+
+START = datetime(2026, 12, 18, 12, tzinfo=UTC)
+
+
+def a_run(result=None, seconds: float | None = 60.0, **more) -> Run:
+    return Run("worker", "abc", "a", "worker-1", started_at=START, seconds=seconds, result=result, **more)
+
+
+def a_worker(status="working", runs=(), machine: str | None = "a", is_open=True, **more) -> Member:
+    agent = Agent("worker-1", "req-1", "worker", "b", manager_id="manager-1", name="api", status=status, machine=machine, **more)
+    return Member(agent, Task(agent.id, "Build it", status=status, result="Built it" if status == "done" else ""), is_open, list(runs))
+
+
+def a_boss(status="working", result="") -> Member:
+    agent = Agent("manager-1", "req-1", "manager", "b", status=status)
+    return Member(agent, Task(agent.id, "Build it", status=status, result=result), True, [])
+
+
+def shown(worker: Member, boss: Member | None = None, messages=(), pulls=(), entries=None) -> dict[str, tuple[str, str]]:
+    overview = Overview([Request("req-1", "Build it", "working")], [boss or a_boss(), worker], list(pulls))
+    [request] = describe(overview, messages, entries or {})["requests"]
+    return {agent["id"]: (agent["state"], agent["doing"]) for agent in request["agents"]}
+
+
+def used(tool: str, **given) -> dict:
+    return {
+        "type": "assistant",
+        "message": {"content": [{"type": "text", "text": "Now"}, {"type": "tool_use", "name": tool, "input": given}]},
+    }
+
+
+@pytest.mark.parametrize(
+    ("worker", "state", "doing"),
+    [
+        (a_worker(runs=[a_run()]), "work", "Thinking"),
+        (a_worker(runs=[a_run("done"), a_run(about="code review")]), "review", "Code review"),
+        (a_worker(runs=[a_run("failed")], machine=None), "fail", "Its last run failed, trying again"),
+        (a_worker(runs=[a_run()], machine=None), "wait", "Was cut off, waits to go on"),
+        (a_worker("waiting", machine=None), "wait", "Waits to start"),
+        (a_worker("waiting", failed_starts=2), "fail", "Cannot prepare its workspace, trying again"),
+        (a_worker("blocked", machine=None), "idle", "Waits for its manager to decide"),
+        (a_worker("done", [a_run("done")], machine=None, is_open=False), "done", "Built it"),
+    ],
+)
+def test_how_an_agent_stands(worker, state, doing):
+    assert shown(worker)["worker-1"] == (state, doing)
+
+
+def test_a_manager_waits_for_its_team():
+    assert shown(a_worker())["manager-1"] == ("idle", "Waits for 1 report")
+    done = a_worker("done", machine=None, is_open=False)
+    pull = Pull("https://github.com/acme/web/pull/7", "worker-1", "web", 7, "b", "c")
+    assert shown(done, pulls=[pull]) == {"manager-1": ("idle", "Waits for 1 merge"), "worker-1": ("merge", "Merge web #7")}
+    pull.is_held = True
+    assert shown(done, pulls=[pull])["worker-1"][0] == "done", "nobody should merge what did not pass"
+
+
+def test_a_question_waits_for_the_person_until_they_write():
+    question = Message("req-1", "manager-1", PERSON, "Which colour?", expects_reply=True, created_at=START)
+    update = Message("req-1", "manager-1", PERSON, "Started", created_at=START)
+    answer = Message("req-1", PERSON, "manager-1", "Blue", created_at=START)
+    assert shown(a_worker(), messages=[question, update])["manager-1"] == ("ask", "Which colour?")
+    assert shown(a_worker(), messages=[question, answer])["manager-1"][0] == "idle"
+    assert shown(a_worker(), messages=[update])["manager-1"][0] == "idle"
+    assert shown(a_worker(), a_boss("blocked", "I need a key"))["manager-1"] == ("ask", "I need a key")
+
+
+def test_a_run_that_nobody_saw_end_has_no_end():
+    overview = Overview([Request("req-1", "x", "working")], [a_worker(runs=[a_run("done"), a_run("crashed", None), a_run()])])
+    [request] = describe(overview, [], {})["requests"]
+    runs = [(run["end"], run["result"]) for run in request["agents"][0]["runs"]]
+    assert runs == [(START.timestamp() + 60, "done"), (None, "crashed"), (None, "working")]
+
+
+def test_what_an_agent_does_is_its_newest_tool():
+    assert action([used("Read", file_path="/a/b.py"), used("Edit", file_path="/a/c.py"), {"type": "user"}]) == "Editing c.py"
+    assert action([used("Bash", command="pytest", description="Run the tests")]) == "Run the tests"
+    assert action([used("Bash", command="curl -H 'token: x'")]) == "Running a command", "a command can hold a secret"
+    assert action([used("mcp__vdept__assign_task", task="x")]) == "Assign task"
+    assert action([]) == action([{"type": "assistant", "message": {"content": "Hi"}}]) == "Thinking"
+
+
+async def get(port: int, path: str, host: str = "localhost") -> tuple[int, str]:
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
+    head, _, body = (await reader.read()).decode().partition("\r\n\r\n")
+    writer.close()
+    return int(head.split()[1]), body
+
+
+async def test_the_page_is_for_this_machine_only_and_survives_a_database_that_is_away():
+    records = MemoryRecords()
+    boss = Agent("manager-1", "req-1", "manager", "b")
+    await records.create_request("Build it", boss, Task(boss.id, "Build it"))
+    async with await serve(records, 0) as server:
+        [(address, port)] = [socket.getsockname() for socket in server.sockets]
+        assert address == "127.0.0.1"
+        assert "<title>Virtual Department</title>" in (await get(port, "/"))[1]
+        assert (await get(port, "/watch.js"))[0] == 200
+        status, body = await get(port, "/data")
+        assert status == 200 and json.loads(body)["requests"][0]["agents"][0]["doing"] == "Waits to start"
+        assert (await get(port, "/data", host="evil.example"))[0] == 403
+        assert (await get(port, "/../cli.py"))[0] == 404
+
+        async def away(request_id=None):
+            raise OSError("connection refused")
+
+        records.overview = away
+        assert (await get(port, "/data"))[0] == 503

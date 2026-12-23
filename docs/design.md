@@ -480,7 +480,7 @@ asks the person, who is involved only for decisions or when limits are hit (R35)
 
 **Every runner reports what it does as events.** Each start, finish, block, failure and manager
 turn becomes an event with the agent's id, its role and the cost. Nothing in VD reads them yet. They are
-for a web dashboard, planned for later (R36).
+for the web dashboard of a deployed department, planned for later (R36).
 
 **`vd status` reads the records.** It shows each agent on the open requests, and on those that finished in the
 last 7 days: its state, how often Claude ran for it, the cost and the last report. `vd status <request id>`
@@ -488,6 +488,11 @@ shows every run of one request, however old: how long it took, how it ended and 
 `no machine` means that work has started but no machine has it now: it is about to be retried or taken
 over, or VD is not running. A cost that nobody knows, after a crash, shows as `-`, and the total says
 how many are missing.
+
+**`vd watch` shows it live.** It serves one page on 127.0.0.1, which asks for the records every 2 seconds and draws every open
+request as a swarm, or one request as a stream over time. It reads the same records as `vd status`, plus the messages and the
+newest tool in each working agent's session. A question counts as open until the person writes to the agent that asked. The page
+has no sign-in, so it answers only when it is opened as localhost, and it cannot change anything.
 
 **A manager can look too.** `check_agents` shows it the same about the agents it started, in the middle
 of its own turn. Each new turn also starts with that list.
@@ -573,6 +578,6 @@ holds up.
 | `git.py` | Clones, branches, commits and pushes |
 | `github.py` | Pull requests on GitHub, through `gh` |
 | `files.py` | Writing a file in one step |
-| `channels/` | The terminal channel (`vd ask`, `vd reply`) and `vd status` |
+| `channels/` | The terminal channel (`vd ask`, `vd reply`), `vd status` and the live page (`vd watch`) |
 | `deploy/` | Images, the Helm chart, deploy and ship |
 | `templates/` | The starter department and the chart's fixed templates |

@@ -16,6 +16,7 @@ import asyncpg
 
 from .base import (
     LOCK_SECONDS,
+    MAIN,
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
@@ -40,7 +41,9 @@ AGENT = """id, request_id, role, branch, manager_id, name, status, failed_starts
     case when locked_until > now() then machine end as machine"""
 PULL = "url, agent_id, repo, number, branch, commit, status, is_held, told, failed_rounds"
 TASK = "id, agent_id, instructions, details, status, result, sent_at is not null as is_sent, finished_at is not null as is_finished"
-MESSAGE = "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read"
+MESSAGE = (
+    "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read, created_at"
+)
 RUN = """id, agent_id, task_id, role, version, about, machine, started_at, result, error, cost_usd::float8 as cost_usd,
     case when result is null or ended_at is not null then extract(epoch from coalesce(ended_at, now()) - started_at)::float8 end as seconds"""
 
@@ -366,6 +369,26 @@ class PostgresRecords:
     async def session_parts(self, agent_id: str) -> list[str]:
         rows = await self.pool.fetch("select distinct part from session_entries where agent_id = $1 order by part", agent_id)
         return [row["part"] for row in rows]
+
+    async def messages(self, request_ids: list[str]) -> list[Message]:
+        rows = await self.pool.fetch(
+            f"select {MESSAGE} from messages where request_id = any($1::text[]) order by created_at, id", request_ids
+        )
+        return [Message(**dict(row)) for row in rows]
+
+    async def last_entries(self, agent_ids: list[str], count: int) -> dict[str, list[dict[str, Any]]]:
+        rows = await self.pool.fetch(
+            """select wanted.id, last.entry from unnest($1::text[]) as wanted(id) cross join lateral
+                   (select position, entry from session_entries where agent_id = wanted.id and part = $2 order by position desc limit $3) as last
+               order by wanted.id, last.position""",
+            agent_ids,
+            MAIN,
+            count,
+        )
+        entries: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            entries.setdefault(row["id"], []).append(json.loads(row["entry"]))
+        return entries
 
     @contextlib.asynccontextmanager
     async def _changing(self) -> AsyncIterator[asyncpg.Connection]:

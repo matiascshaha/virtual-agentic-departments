@@ -576,3 +576,17 @@ async def test_news_for_an_agent_that_had_finished_is_its_next_task(records):
     [following] = await records.update_pull(pull(status="merged"), [], [Message("req-1", GITHUB, BOSS.id, "It was merged")])
     assert isinstance(following, Task) and following.details["from"] == GITHUB
     assert await records.request_status("req-1") == "working"
+
+
+async def test_the_live_page_gets_what_was_said_and_the_newest_steps(records):
+    lock = await records.take(BOSS.id, "a")
+    await records.add_message(Message("req-1", BOSS.id, PERSON, "Which colour?", expects_reply=True), lock)
+    await records.add_message(from_person())
+    said = await records.messages(["req-1"])
+    assert [(m.sender, m.text, m.expects_reply) for m in said] == [(BOSS.id, "Which colour?", True), (PERSON, "Also add refunds", False)]
+    assert said[0].created_at <= said[1].created_at
+    assert await records.messages(["req-2"]) == []
+    await records.save_session(lock, MAIN, [{"uuid": str(i), "n": i} for i in range(5)])
+    await records.save_session(lock, "helper", [{"uuid": "9", "n": 9}])
+    entries = await records.last_entries([BOSS.id, "worker-1"], 2)
+    assert {agent: [entry["n"] for entry in last] for agent, last in entries.items()} == {BOSS.id: [3, 4]}

@@ -51,6 +51,14 @@ dot is in code review, an empty circle waits, and orange has trouble or needs yo
 Click a request to see its agents over time, and an agent for its messages and errors. The page only looks, and only your own
 machine can open it.
 
+To open it from your other machines, use a private network such as [Tailscale](https://tailscale.com). Never use a public
+link: the page has no sign-in.
+
+```sh
+tailscale serve --bg --http=80 localhost:4280
+uv run vd watch --name my-machine.my-tailnet.ts.net    # the address that `tailscale serve` prints, without http://
+```
+
 An agent sees a new message after its current step, so you, its manager or another agent can also
 correct it while it works.
 

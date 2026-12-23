@@ -11,6 +11,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const money = (agents) => `$${agents.reduce((sum, agent) => sum + agent.cost, 0).toFixed(2)}`;
+const short = (text) => { const line = text.replace(/\.$/, ""); return line.length > 80 ? `${line.slice(0, 77)}...` : line; };
 const clock = (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 let data = null;
@@ -105,7 +106,7 @@ function around(request, x, y, wide, high, targets) {
   const leaves = ends(request, first).filter((agent) => agent !== first), n = leaves.length, levels = depth(first) - 1;
   const angle = {};
   leaves.forEach((agent, i) => { angle[agent.id] = n === 1 ? Math.PI / 2 : (i / n) * 2 * Math.PI + (n === 2 ? 0 : Math.PI / n) - (n % 2 ? Math.PI / 2 : 0); });
-  targets[first.id] = { x, y, side: "below", size: 36, first: true };
+  targets[first.id] = { x, y, side: "below", size: 36, first: n > 0 };
   const spread = (agent, level) => {
     for (const under of team(request, agent.id)) {
       const angles = ends(request, under).map((leaf) => angle[leaf.id]);
@@ -177,8 +178,9 @@ function stream(request, width, room) {
     lines.push(`<path d="M${start} ${row}H${end}" stroke="var(--line)" stroke-width="2"/>`);
     if (from !== row && agent.state === "done" && end + bend <= right)
       lines.push(`<path d="M${end} ${row}C${end + bend} ${row} ${end} ${from} ${end + bend} ${from}" stroke="var(--line)" stroke-width="2"/>`);
-    for (const run of mine) {
+    for (const run of mine.toSorted((a, b) => a.is_review - b.is_review)) {
       const a = scale.x(run.start), b = Math.max(a + 3, scale.x(run.end)), bad = ["failed", "crashed"].includes(run.result);
+      if (run.is_review) lines.push(`<path d="M${a} ${row}H${b}" stroke="var(--bg)" stroke-width="9"/>`); // it can happen during a run
       lines.push(`<path d="M${a} ${row}H${b}" stroke="var(--${bad ? "you" : "work"})" stroke-width="${run.is_review ? 3 : 7}"${run.is_review ? ' stroke-dasharray="3 4"' : ""}/>`);
     }
     targets[agent.id] = { x: end, y: row, side: "right", size: 14 };
@@ -295,9 +297,9 @@ function words(request) {
   const open = data.requests.filter((r) => !r.is_done).length;
   write($("now"), [`${working ? count(working, "agent") : "No agents"} working`, ...parts].join(", "));
   if (!lost)
-    write($("sub"), request ? `<button data-back>All requests</button> &nbsp; ${esc(request.text)}, ${money(request.agents)}` : open ? "" : 'Nothing is open. Send a request with <b>vd ask "..."</b>');
+    write($("sub"), request ? `<button data-back>All requests</button> &nbsp; ${esc(request.text)} &nbsp; ${money(request.agents)}` : open ? "" : 'Nothing is open. Send a request with <b>vd ask "..."</b>');
   const done = data.requests.filter((r) => r.is_done);
-  write($("done"), request ? "" : done.map((r) => `<button data-request="${esc(r.id)}">${esc(r.text.slice(0, 80))}, ${money(r.agents)}</button>`).join(""));
+  write($("done"), request ? "" : done.map((r) => `<button data-request="${esc(r.id)}">${esc(short(r.text))} &nbsp;${money(r.agents)}</button>`).join(""));
 }
 
 function card(width, height) {

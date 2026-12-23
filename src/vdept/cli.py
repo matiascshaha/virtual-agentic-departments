@@ -493,8 +493,9 @@ def watch(
     path: Path = PathArg,
     database: str = DatabaseOpt,
     port: int = typer.Option(4280, help="The page's port on this machine."),
+    name: list[str] = typer.Option(None, help="Also answer to this address, when a private network passes the page on (repeatable)."),
 ) -> None:
-    """Show the agents at work on a live web page, for this machine only (R36). It only looks: nothing on it changes the work."""
+    """Show the agents at work on a live web page (R36). It only looks: nothing on it changes the work."""
     from .channels.watch import serve
     from .records.postgres import RecordsUnavailable, open_records
 
@@ -504,7 +505,7 @@ def watch(
         except (ConfigError, RecordsUnavailable) as e:
             _fail(str(e))
         try:
-            server = await serve(records, port)
+            server = await serve(records, port, name or ())
         except OSError as e:
             await records.aclose()
             _fail(f"Cannot use port {port}: {e.strerror or e}. Pick another one with --port.")

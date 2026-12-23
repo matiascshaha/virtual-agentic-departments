@@ -1,7 +1,8 @@
 """The live page (R36): each open request with its agents, what every agent does now, and how the work went. It reads only
 the records (R48), and changes nothing.
 
-Only this machine can open it: it shows what people asked for, and it has no sign-in.
+It answers on this machine only, because it shows what people asked for and has no sign-in. To open it from another
+machine, pass it on over a private network and name the address with `vd watch --name`.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import PurePath
@@ -23,7 +24,7 @@ log = logging.getLogger(__name__)
 
 ENTRIES = 40  # how far back in a session to look for what the agent does now
 HEAD_SECONDS = 10
-HOSTS = {"localhost", "127.0.0.1"}  # another name means that a website is trying to read the page through the browser
+HOSTS = {"localhost", "127.0.0.1"}  # another name can mean that a website is trying to read the page through the browser
 FILES = {"/": ("watch.html", "text/html"), "/watch.js": ("watch.js", "text/javascript")}
 HEADERS = (
     "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n"
@@ -31,11 +32,13 @@ HEADERS = (
 )
 
 
-async def serve(records: Records, port: int) -> asyncio.Server:
+async def serve(records: Records, port: int, names: Collection[str] = ()) -> asyncio.Server:
+    """``names``: what else the page may be opened as, for a private network that passes it on."""
+
     async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         with contextlib.suppress(OSError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HEAD_SECONDS)
-            status, kind, body = await _respond(records, head.decode("latin-1"))
+            status, kind, body = await _respond(records, head.decode("latin-1"), {*HOSTS, *names})
             writer.write(
                 f"HTTP/1.1 {status}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {len(body)}\r\n{HEADERS}\r\n".encode()
             )
@@ -46,12 +49,12 @@ async def serve(records: Records, port: int) -> asyncio.Server:
     return await asyncio.start_server(answer, "127.0.0.1", port)
 
 
-async def _respond(records: Records, head: str) -> tuple[str, str, bytes]:
+async def _respond(records: Records, head: str, hosts: Collection[str]) -> tuple[str, str, bytes]:
     first, *lines = head.split("\r\n")
     method, _, target = first.partition(" ")
     path = target.partition(" ")[0].partition("?")[0]
     host = next((line.partition(":")[2].strip() for line in lines if line.lower().startswith("host:")), "")
-    if host.partition(":")[0] not in HOSTS:
+    if host.partition(":")[0] not in hosts:
         return "403 Forbidden", "text/plain", b"Open this page as localhost."
     if method != "GET" or path not in {*FILES, "/data"}:
         return "404 Not Found", "text/plain", b"Not found."

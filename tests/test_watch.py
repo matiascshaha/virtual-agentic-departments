@@ -114,6 +114,11 @@ async def test_the_page_is_for_this_machine_only_and_survives_a_database_that_is
         assert status == 200 and json.loads(body)["requests"][0]["agents"][0]["doing"] == "Waits to start"
         assert (await get(port, "/data", host="evil.example"))[0] == 403
         assert (await get(port, "/../cli.py"))[0] == 404
+    async with await serve(records, 0, ["mini.tail1.ts.net"]) as server:
+        port = server.sockets[0].getsockname()[1]
+        assert (await get(port, "/data", host="mini.tail1.ts.net"))[0] == 200
+        assert (await get(port, "/data", host="evil.example"))[0] == 403
+        assert (await get(port, "/data"))[0] == 200
 
         async def away(request_id=None):
             raise OSError("connection refused")

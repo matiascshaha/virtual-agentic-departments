@@ -8,7 +8,9 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from dataclasses import replace
+from datetime import datetime
 from importlib import resources
 from typing import Any
 
@@ -17,9 +19,11 @@ import asyncpg
 from .base import (
     LOCK_SECONDS,
     MAIN,
+    PERSON,
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
+    Goal,
     Lock,
     LockLost,
     Member,
@@ -45,7 +49,11 @@ MESSAGE = (
     "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read, created_at"
 )
 RUN = """id, agent_id, task_id, role, version, about, machine, started_at, result, error, cost_usd::float8 as cost_usd,
+    max_usd::float8 as max_usd, max_seconds::float8 as max_seconds,
     case when result is null or ended_at is not null then extract(epoch from coalesce(ended_at, now()) - started_at)::float8 end as seconds"""
+
+GOAL = "number, text, conversation, request_id"
+STOPS_AT_LIMIT = "(by_itself and (asked_at is null or asked_at < date_trunc('day', now() at time zone $1) at time zone $1))"
 
 
 class RecordsUnavailable(Exception):
@@ -56,7 +64,7 @@ def _agent(row: asyncpg.Record) -> Agent:
     return Agent(**dict(row))
 
 
-def _task(row: asyncpg.Record) -> Task:
+def _task(row: Mapping[str, Any]) -> Task:
     return Task(**{**dict(row), "details": json.loads(row["details"])})
 
 
@@ -68,17 +76,9 @@ class PostgresRecords:
     def __init__(self, pool: asyncpg.Pool, lock_seconds: float = LOCK_SECONDS):
         self.pool, self.lock_seconds = pool, lock_seconds
 
-    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> bool:
+    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None, by_itself: bool = False) -> bool:
         async with self._changing() as db:
-            is_new = await db.fetchval(
-                "insert into requests (id, text, conversation) values ($1, $2, $3) on conflict (id) do nothing returning true",
-                manager.request_id,
-                text,
-                conversation,
-            )
-            if is_new:
-                await _add(db, manager, task)
-            return bool(is_new)
+            return await _add_request(db, text, manager, task, conversation, by_itself)
 
     async def latest_request(self, conversation: str) -> str | None:
         return await self.pool.fetchval("select id from requests where conversation = $1 order by created_at desc limit 1", conversation)
@@ -91,6 +91,111 @@ class PostgresRecords:
 
     async def latest_dated(self, prefix: str) -> str | None:
         return await self.pool.fetchval("select id from requests where id like $1 order by id desc limit 1", f"{prefix}-____-__-__")
+
+    async def add_goal(self, text: str, conversation: str | None = None, source: str | None = None) -> Goal | None:
+        async with self._changing_goals() as db:
+            row = await db.fetchrow(
+                f"""insert into goals (text, conversation, source, position)
+                    values ($1, $2, $3, (select coalesce(max(position), 0) + 1 from goals))
+                    on conflict (source) do nothing returning {GOAL}""",
+                text,
+                conversation,
+                source,
+            )
+        return row and Goal(**dict(row))
+
+    async def goals(self) -> list[Goal]:
+        rows = await self.pool.fetch(
+            f"""select {GOAL} from goals
+                where request_id is null or exists (select from requests where id = request_id and status <> 'done')
+                order by request_id is null, case when request_id is null then position end, number"""
+        )
+        return [Goal(**dict(row)) for row in rows]
+
+    async def change_goal(self, number: int, text: str) -> bool:
+        return bool(
+            await self.pool.fetchval("update goals set text = $2 where number = $1 and request_id is null returning true", number, text)
+        )
+
+    async def move_goal(self, number: int, place: int) -> bool:
+        async with self._changing_goals() as db:
+            order = [row["number"] for row in await db.fetch("select number from goals where request_id is null order by position, number")]
+            if number not in order:
+                return False
+            order.remove(number)
+            order.insert(place - 1, number)
+            await db.execute(
+                "update goals set position = place from unnest($1::integer[]) with ordinality as t(moved, place) where number = moved",
+                order,
+            )
+            return True
+
+    async def add_to_goal(self, conversation: str, text: str) -> Goal | None:
+        row = await self.pool.fetchrow(
+            f"""update goals set text = case when right(text, length($2::text)) = $2 then text else text || E'\\n\\n' || $2 end
+                where conversation = $1 and request_id is null returning {GOAL}""",
+            conversation,
+            text,
+        )
+        return row and Goal(**dict(row))
+
+    async def remove_goal(self, number: int) -> Goal | None:
+        row = await self.pool.fetchrow(f"delete from goals where number = $1 returning {GOAL}", number)
+        return row and Goal(**dict(row))
+
+    async def start_goal(self, number: int, manager: Agent, task: Task, seen: Collection[str]) -> Task | None:
+        async with self._changing_goals() as db:
+            at_work = await db.fetch("select request_id from goals join requests on requests.id = request_id where status <> 'done'")
+            goal = await db.fetchrow(f"select {GOAL} from goals where number = $1 and request_id is null", number)
+            if goal is None or {row["request_id"] for row in at_work} != set(seen):
+                return None
+            task = replace(task, instructions=goal["text"])
+            await _add_request(db, goal["text"], manager, task, goal["conversation"], by_itself=True)
+            await db.execute("update goals set request_id = $2 where number = $1", number, manager.request_id)
+            return task
+
+    @contextlib.asynccontextmanager
+    async def _changing_goals(self) -> AsyncIterator[asyncpg.Connection]:
+        """One at a time, because the order and who is next depend on all of them."""
+        async with self._changing() as db:
+            await db.execute("lock table goals in exclusive mode")
+            yield db
+
+    async def spent_today(self, time_zone: str) -> float:
+        return await self.pool.fetchval(
+            """select coalesce(sum(coalesce(
+                       cost_usd, max_usd * least(1, extract(epoch from ended_at - started_at) / nullif(max_seconds, 0)))), 0)::float8
+               from runs where ended_at is not null and started_at >= date_trunc('day', now() at time zone $1) at time zone $1""",
+            time_zone,
+        )
+
+    async def may_wait(self, request_id: str, time_zone: str) -> bool:
+        return bool(await self.pool.fetchval(f"select {STOPS_AT_LIMIT} from requests where id = $2", time_zone, request_id))
+
+    async def hold_task(self, task_id: str) -> None:
+        await self.pool.execute("update tasks set resend_at = now() where id = $1 and finished_at is null", task_id)
+
+    async def due_tasks(self, asked_today_in: str | None = None) -> list[tuple[Task, datetime]]:
+        rows = await self.pool.fetch(
+            f"""update tasks set resend_at = now() + interval '1 minute' where id in (
+                    select tasks.id from tasks join agents on agents.id = agent_id join requests on requests.id = request_id
+                    where resend_at <= now() and tasks.finished_at is null and ($1::text is null or not {STOPS_AT_LIMIT})
+                    for update of tasks skip locked)
+                returning {TASK}, resend_at""",
+            asked_today_in,
+        )
+        return [(_task({key: value for key, value in row.items() if key != "resend_at"}), row["resend_at"]) for row in rows]
+
+    async def task_resent(self, task_id: str, claimed: datetime) -> None:
+        await self.pool.execute("update tasks set resend_at = null where id = $1 and resend_at = $2", task_id, claimed)
+
+    async def add_notice(self, message: Message) -> bool:
+        try:
+            async with self._changing() as db:
+                await _add_message(db, message)
+        except asyncpg.UniqueViolationError:
+            return False
+        return True
 
     async def first_manager(self, request_id: str) -> Agent | None:
         row = await self.pool.fetchrow(f"select {AGENT} from agents where request_id = $1 and manager_id is null", request_id)
@@ -118,7 +223,7 @@ class PostgresRecords:
     async def overview(self, request_id: str | None = None) -> Overview:
         async with self._reading() as db:
             requests = await db.fetch(
-                """select id, text, status from requests
+                """select id, text, status, by_itself from requests
                    where case when $1::text is null then finished_at is null or finished_at > now() - make_interval(days => $2)
                          else id = $1 end
                    order by created_at desc, id""",
@@ -173,10 +278,13 @@ class PostgresRecords:
         async with self._holding(lock, message.recipient) if lock else self._changing() as db:
             if not lock:
                 await _keep(db, message.recipient)
+                if message.sender == PERSON:
+                    await db.execute("update requests set asked_at = now() where id = $1", message.request_id)
             return await _deliver(db, message)
 
     async def take(self, agent_id: str, machine: str) -> Lock | None:
         async with self.pool.acquire() as db, db.transaction():
+            held_until = await db.fetchval("select locked_until from agents where id = $1 for no key update", agent_id)
             number = await db.fetchval(
                 """update agents
                    set machine = $2, locked_until = now() + make_interval(secs => $3), lock_number = lock_number + 1
@@ -188,7 +296,7 @@ class PostgresRecords:
             )
             if number is None:
                 return None
-            await _mark_crashed(db, agent_id)
+            await _mark_crashed(db, agent_id, held_until)
         return Lock(agent_id, number)
 
     async def renew(self, lock: Lock) -> bool:
@@ -239,7 +347,7 @@ class PostgresRecords:
 
     async def begin(self, lock: Lock, task_id: str) -> None:
         async with self._holding(lock) as db:
-            await db.execute("update tasks set status = 'working' where id = $1", task_id)
+            await db.execute("update tasks set status = 'working', resend_at = null where id = $1", task_id)
             await _set_status(db, lock, "working")
 
     async def report(
@@ -259,7 +367,7 @@ class PostgresRecords:
         async with self._holding(lock, *(message.recipient for message in tell)) as db:
             await db.execute(
                 """update tasks set status = $2, result = $3, details = (details - 'failure') || $4::jsonb,
-                   finished_at = case when $5 then now() end where id = $1""",
+                   finished_at = case when $5 then now() end, resend_at = null where id = $1""",
                 task_id,
                 status,
                 result,
@@ -340,7 +448,8 @@ class PostgresRecords:
     async def start_run(self, run: Run, lock: Lock) -> None:
         async with self._holding(lock) as db:
             await db.execute(
-                "insert into runs (id, agent_id, task_id, role, version, about, machine) values ($1, $2, $3, $4, $5, $6, $7)",
+                """insert into runs (id, agent_id, task_id, role, version, about, machine, max_usd, max_seconds)
+                   values ($1, $2, $3, $4, $5, $6, $7, $8::float8, $9::float8)""",
                 run.id,
                 run.agent_id,
                 run.task_id,
@@ -348,6 +457,8 @@ class PostgresRecords:
                 run.version,
                 run.about,
                 run.machine,
+                run.max_usd,
+                run.max_seconds,
             )
 
     async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", *, lock: Lock) -> None:
@@ -413,6 +524,19 @@ class PostgresRecords:
 
     async def aclose(self) -> None:
         await self.pool.close()
+
+
+async def _add_request(db: asyncpg.Connection, text: str, manager: Agent, task: Task, conversation: str | None, by_itself: bool) -> bool:
+    is_new = await db.fetchval(
+        "insert into requests (id, text, conversation, by_itself) values ($1, $2, $3, $4) on conflict (id) do nothing returning true",
+        manager.request_id,
+        text,
+        conversation,
+        by_itself,
+    )
+    if is_new:
+        await _add(db, manager, task)
+    return bool(is_new)
 
 
 async def _add(db: asyncpg.Connection, agent: Agent, task: Task) -> None:
@@ -521,9 +645,14 @@ async def _members(db: asyncpg.Connection, which: str, value: Any) -> list[Membe
     return [Member(_agent(row), latest[row["id"]], row["id"] in still_open, runs[row["id"]]) for row in agents]
 
 
-async def _mark_crashed(db: asyncpg.Connection, agent_id: str) -> None:
-    """No ended_at: nobody saw when it ended."""
-    await db.execute("update runs set result = 'crashed' where agent_id = $1 and result is null", agent_id)
+async def _mark_crashed(db: asyncpg.Connection, agent_id: str, held_until: datetime | None = None) -> None:
+    """It ended now or, when its machine vanished, by the time that machine's lock ran out."""
+    await db.execute(
+        """update runs set result = 'crashed', ended_at = greatest(started_at, least(now(), $2::timestamptz))
+           where agent_id = $1 and result is null""",
+        agent_id,
+        held_until,
+    )
 
 
 async def _set_status(db: asyncpg.Connection, lock: Lock, status: Status) -> None:

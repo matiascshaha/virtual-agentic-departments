@@ -667,11 +667,13 @@ async def test_a_goal_starts_once_however_many_machines_try(records):
 async def test_a_message_adds_a_goal_once_and_a_reply_adds_to_its_text_once(records):
     first = await records.add_goal("Add refunds", "slack:T1:D1:1.0", source="msg-D1-1.0")
     assert await records.add_goal("Add refunds", "slack:T1:D1:1.0", source="msg-D1-1.0") is None
-    await records.add_to_goal("slack:T1:D1:1.0", "In euros")
-    assert (await records.add_to_goal("slack:T1:D1:1.0", "In euros")).text == "Add refunds\n\nIn euros"
-    assert await records.add_to_goal("slack:T1:D1:2.0", "x") is None
+    await records.add_to_goal("slack:T1:D1:1.0", "In euros", "msg-D1-1.1")
+    await records.add_to_goal("slack:T1:D1:1.0", "euros", "msg-D1-1.2")
+    goal = await records.add_to_goal("slack:T1:D1:1.0", "In euros", "msg-D1-1.1")
+    assert goal.text == "Add refunds\n\nIn euros\n\neuros", "not again, though something else was added since"
+    assert await records.add_to_goal("slack:T1:D1:2.0", "x", "msg-D1-2.1") is None
     await start_a_goal(records, first.number, [])
-    assert await records.add_to_goal("slack:T1:D1:1.0", "too late") is None
+    assert await records.add_to_goal("slack:T1:D1:1.0", "too late", "msg-D1-1.3") is None
 
 
 async def test_what_was_spent_today_counts_a_run_without_a_cost_by_how_long_it_took(records):

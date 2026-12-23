@@ -22,6 +22,7 @@ from .shared import Runtime, log
 
 MOST_WAITING = 5  # goals that wait for the person. It also stops a broken setup from failing the whole list, one by one
 AT_REST = timedelta(minutes=5)
+SETTLED = timedelta(minutes=2)  # a result that a crash kept from the manager has come back by then
 
 
 @dataclass
@@ -42,7 +43,10 @@ async def standing(backend: Backend, names: Names, managers: Collection[str]) ->
 
 async def is_at_work(backend: Backend, names: Names, managers: Collection[str], request_id: str) -> bool:
     """Whether an agent has something to do. Without it, the request waits for the person: for an answer, or for a merge."""
-    for member in (await backend.records.overview(request_id)).members:
+    members = (await backend.records.overview(request_id)).members
+    if not _rests_for(SETTLED, members):
+        return True
+    for member in members:
         if member.agent.role not in managers:
             if member.is_open:
                 return True
@@ -85,20 +89,23 @@ async def tell_what_rests(rt: Runtime) -> None:
         if not request.by_itself or request.status == "done":
             continue
         members = [member for member in overview.members if member.agent.request_id == request.id]
-        runs = [run for member in members for run in member.runs]
-        if not runs or any(run.result is None for run in runs):
+        if not _rests_for(AT_REST, members) or await is_at_work(rt.backend, rt.names, rt.registry.managers(), request.id):
             continue
-        last = max(runs, key=lambda run: run.started_at)
-        if datetime.now(UTC) - last.started_at - timedelta(seconds=last.seconds or 0) < AT_REST:
-            continue
-        if await is_at_work(rt.backend, rt.names, rt.registry.managers(), request.id):
-            continue
+        last = max((run for member in members for run in member.runs), key=lambda run: run.started_at)
         boss = next(member for member in members if member.agent.manager_id is None)
         messages = await rt.records.messages([request.id])
-        text, asks = _unsaid(boss, open_pulls(overview, members), messages)
+        text, asks = _unsaid(boss, members, open_pulls(overview, members), messages)
         if text:
             notice = Message(request.id, boss.agent.id, PERSON, text, expects_reply=asks, id=f"msg-rest-{last.id}")
             await rt.tell_person_once(notice)
+
+
+def _rests_for(time: timedelta, members: list[Member]) -> bool:
+    """Whether the last run ended at least this long ago. Before the first one, nothing rests."""
+    runs = [run for member in members for run in member.runs]
+    if not runs or any(run.result is None for run in runs):
+        return False
+    return datetime.now(UTC) - max(run.started_at + timedelta(seconds=run.seconds or 0) for run in runs) >= time
 
 
 def open_pulls(overview: Overview, members: list[Member]) -> list[Pull]:
@@ -107,22 +114,31 @@ def open_pulls(overview: Overview, members: list[Member]) -> list[Pull]:
     return [pull for pull in overview.open_pulls if pull.agent_id in ids and not pull.is_held]
 
 
-def _unsaid(boss: Member, pulls: list[Pull], messages: list[Message]) -> tuple[str, bool]:
+def _unsaid(boss: Member, members: list[Member], pulls: list[Pull], messages: list[Message]) -> tuple[str, bool]:
     """What the person was not told, and whether it needs an answer."""
     said = [boss.task.result, *(message.text for message in messages if message.recipient == PERSON)]
     untold = [pull.url for pull in pulls if not any(re.search(rf"{re.escape(pull.url)}(?!\d)", text) for text in said)]
     if untold:
         return "Waiting for you to merge:\n" + "\n".join(f"- {url}" for url in untold), False
-    if pulls or boss.agent.status == "blocked" or open_questions(messages):
+    if pulls or boss.agent.status == "blocked" or _unanswered(boss, members, messages):
         return "", False
     return "This work stopped without a result, a question or a pull request to merge. Write here what to do, such as: go on.", True
+
+
+def _unanswered(boss: Member, members: list[Member], messages: list[Message]) -> dict[str, str]:
+    """The open questions, without those that no longer wait: the person answered the request's manager instead, or the agent has
+    finished without an answer."""
+    told_boss = [i for i, message in enumerate(messages) if (message.sender, message.recipient) == (PERSON, boss.agent.id)]
+    questions = open_questions(messages[told_boss[-1] + 1 if told_boss else 0 :])
+    done = {member.agent.id for member in members if member.agent.status == "done"}
+    return {agent_id: text for agent_id, text in questions.items() if agent_id not in done}
 
 
 def waits_for(request_id: str, overview: Overview, messages: list[Message]) -> str:
     """What the person has to do for a goal that is not at work, in a few words."""
     members = [member for member in overview.members if member.agent.request_id == request_id]
     boss = next(member for member in members if member.agent.manager_id is None)
-    if questions := open_questions(messages):
+    if questions := _unanswered(boss, members, messages):
         return f"asks: {first_line(list(questions.values())[-1], 200)}"
     if pulls := open_pulls(overview, members):
         return "merge " + ", ".join(pull.url for pull in pulls)

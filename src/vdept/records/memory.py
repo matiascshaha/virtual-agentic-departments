@@ -51,7 +51,7 @@ class MemoryRecords:
         self._locks: dict[str, tuple[int, float]] = {}  # agent id to lock number and when it runs out
         self._goals: list[Goal] = []  # in their order
         self._last_goal = 0
-        self._sources: set[str] = set()  # the messages that added a goal
+        self._sources: set[str] = set()  # the messages that added a goal or to one
         self._asked: dict[str, datetime] = {}  # request id to when the person last wrote to it
         self._resend: dict[str, datetime] = {}  # the tasks on hold, and when each is due
         self._sessions: dict[tuple[str, str], list[dict[str, Any]]] = {}  # agent id and part to entries
@@ -134,9 +134,10 @@ class MemoryRecords:
         self._goals = [other for other in self._goals if other.request_id] + others
         return True
 
-    async def add_to_goal(self, conversation: str, text: str) -> Goal | None:
+    async def add_to_goal(self, conversation: str, text: str, source: str) -> Goal | None:
         goal = next((goal for goal in self._waiting_goals() if goal.conversation == conversation), None)
-        if goal and not goal.text.endswith(text):
+        if goal and source not in self._sources:
+            self._sources.add(source)
             goal.text += f"\n\n{text}"
         return goal and replace(goal)
 

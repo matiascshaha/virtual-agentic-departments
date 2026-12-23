@@ -99,12 +99,14 @@ class SlackChannel:
             answer = await self.backlog.answer(parse(words), its_thread, source=f"msg-{channel}-{event['ts']}")
             return answer and f"{answer} {note}".strip()
         if is_about_goal and request_id is None:
-            if goal := await self.backend.records.add_to_goal(conversation, text):
+            if goal := await self.backend.records.add_to_goal(conversation, text, f"msg-{channel}-{event['ts']}"):
                 return f"Added to goal {goal.number}. {note}".strip()
             request_id = await self.backend.records.latest_request(conversation)  # it has just started
         if request_id is None:
             earlier = await self._earlier(channel, thread, event["ts"]) if in_thread else []
-            if earlier and after_the_word(plain(earlier[0].get("text", "").replace(mention, ""))) is not None:
+            opening = earlier[0].get("text", "") if earlier else ""
+            was_for_us = event.get("channel_type") == "im" or mention in opening
+            if was_for_us and after_the_word(plain(opening.replace(mention, ""))) is not None:
                 return f"This thread is about the backlog, so nothing started. {self.backlog.help()}"
             text += _as_context(earlier)
             request_id = await send_request(self.backend, self.names, self.target, text, "slack", conversation)

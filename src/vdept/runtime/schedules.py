@@ -6,18 +6,15 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from ..channels.terminal import send_request
-from .daily_limit import over_limit
 from .shared import Runtime, log
 
 
 async def start_due(rt: Runtime, role: str) -> None:
-    """Start the role's schedules whose time has passed today, unless the last request of one is still open
-    or the daily limit is reached (R62).
+    """Start the role's schedules whose time has passed today, unless the last request of one is still open.
 
-    The id holds the date, so however many copies look, a day has one request.
+    The id holds the date, so however many copies look, a day has one request. At the daily limit it starts too, and
+    waits like other work (R62): tomorrow, today's would be forgotten.
     """
-    if not rt.project.schedules or await over_limit(rt):
-        return
     for schedule in rt.project.schedules:
         now = datetime.now(ZoneInfo(schedule.time_zone))
         if schedule.target != role or f"{now:%H:%M}" < schedule.at:

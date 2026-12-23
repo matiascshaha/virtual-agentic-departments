@@ -218,8 +218,8 @@ class Records(Protocol):
 
     async def move_goal(self, number: int, place: int) -> bool: ...
 
-    async def add_to_goal(self, conversation: str, text: str) -> Goal | None:
-        """Add to the text of the goal that waits and was written in this conversation. The same text is added once."""
+    async def add_to_goal(self, conversation: str, text: str, source: str) -> Goal | None:
+        """Add to the text of the goal that waits and was written in this conversation. The message ``source`` adds once."""
 
     async def remove_goal(self, number: int) -> Goal | None:
         """Take it off the list. The request of a goal that has started goes on."""

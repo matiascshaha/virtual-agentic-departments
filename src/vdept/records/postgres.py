@@ -130,12 +130,14 @@ class PostgresRecords:
             )
             return True
 
-    async def add_to_goal(self, conversation: str, text: str) -> Goal | None:
+    async def add_to_goal(self, conversation: str, text: str, source: str) -> Goal | None:
         row = await self.pool.fetchrow(
-            f"""update goals set text = case when right(text, length($2::text)) = $2 then text else text || E'\\n\\n' || $2 end
+            f"""update goals set replies = array_append(array_remove(replies, $3), $3),
+                    text = case when $3 = any(replies) then text else text || E'\\n\\n' || $2 end
                 where conversation = $1 and request_id is null returning {GOAL}""",
             conversation,
             text,
+            source,
         )
         return row and Goal(**dict(row))
 

@@ -12,9 +12,12 @@ from conftest import make_backend, make_runtime
 from test_crashes import fail_once
 from test_flow import running
 from test_pull_requests import PASS, a_manager, a_worker, until
+from test_slack import connected, workspace  # noqa: F401  a fixture
+from typer.testing import CliRunner
 
 from vdept.channels.backlog import BacklogCommands, after_the_word, parse
 from vdept.channels.terminal import send_reply, send_request
+from vdept.cli import app
 from vdept.department.validate import validate
 from vdept.records.base import PERSON
 from vdept.runtime import backlog as goals
@@ -33,6 +36,11 @@ async def backend(request):
     b = await make_backend(request, request.param, lock_seconds=2.0, ack_wait=3.0)
     yield b
     await b.close()
+
+
+@pytest.fixture(autouse=True)
+def settled_soon(monkeypatch):
+    monkeypatch.setattr(goals, "SETTLED", timedelta(seconds=0.5))
 
 
 def turn_on(department, usd: float = OFF, **backlog) -> None:
@@ -189,6 +197,31 @@ async def test_a_goal_that_was_saved_but_not_sent_is_not_started_again(departmen
     assert len(turns) == 1 and len((await rt.records.overview()).requests) == 1
 
 
+async def test_a_result_that_a_crash_kept_from_the_manager_does_not_make_room(department, backend, monkeypatch):
+    turn_on(department)
+    monkeypatch.setattr(goals, "SETTLED", timedelta(seconds=10))
+    order = []
+
+    async def manager(request, call):
+        if is_new(request):
+            order.append(goal_in(request.prompt))
+            if "goal a" in request.prompt:
+                return await call("assign_task", role="worker", task="Build it")
+        else:
+            order.append("report")
+        return await finish(call)
+
+    async def worker(request, call):
+        return await call("finish_task", status="done", summary="built")
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend)
+    fail_once(monkeypatch, rt, "report_back")  # the message about the task comes back after 3 seconds
+    await add(rt, "goal a", "goal b")
+    async with running(rt):
+        await until(lambda: is_empty(rt))
+    assert order == ["goal a", "report", "goal b"]
+
+
 async def test_a_restart_in_the_middle_goes_on_with_the_same_goal(department, backend):
     turn_on(department)
     order, first = [], asyncio.Event()
@@ -306,6 +339,27 @@ async def test_at_the_limit_what_the_person_asks_for_and_what_they_wrote_to_toda
     assert len(notices) == 1 and "of $0.01" in notices[0] and ZONE in notices[0]
 
 
+async def test_a_schedule_that_is_due_at_the_limit_waits_and_is_not_forgotten(department, backend):
+    nightly = {"name": "night", "at": "00:00", "time_zone": ZONE, "target": "manager", "request": "goal nightly"}
+    turn_on(department)
+    file = department / "project.yaml"
+    file.write_text(yaml.safe_dump(yaml.safe_load(file.read_text()) | {"schedules": [nightly]}))
+    turns = []
+
+    async def manager(request, call):
+        turns.append(goal_in(request.prompt))
+        return await finish(call)
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend)
+    rt.spent, rt.spent_at = OFF, float("inf")  # as if today had cost that
+    async with running(rt, ["manager"]):
+        await until(lambda: started(rt, "goal nightly"))
+        await asyncio.sleep(1)
+        assert turns == []
+        rt.spent_at = float("-inf")
+        await until(lambda: turns)
+
+
 # --- what the person hears ---
 
 
@@ -316,7 +370,7 @@ async def test_while_claude_cannot_be_reached_one_goal_waits_and_goes_on_afterwa
     async def manager(request, call):
         attempts.append(goal_in(request.prompt))
         if is_down:
-            raise RuntimeError("the model API is down")
+            raise RuntimeError("API Error: Request timed out.")
         return await finish(call)
 
     rt, _ = make_runtime(department, {"manager": manager}, backend, outage_delay=0.3)
@@ -364,6 +418,31 @@ async def test_work_that_stops_without_a_result_is_not_forgotten(department, bac
         [goal] = await rt.records.goals()
         await send_reply(rt.backend, rt.names, rt.registry.managers(), goal.request_id, "Go on")
         await until(lambda: is_empty(rt))
+
+
+async def test_a_question_answered_through_the_manager_does_not_hide_that_work_stopped(department, monkeypatch):
+    monkeypatch.setattr(goals, "AT_REST", timedelta(seconds=0.5))
+    turn_on(department)
+
+    async def manager(request, call):
+        if is_new(request):
+            return await call("assign_task", role="worker", task="Build it")
+        return "I have read it"
+
+    async def worker(request, call):
+        await call("message_human", text="Which one?", expects_reply=True)
+        return await call("finish_task", status="blocked", summary="I need an answer")
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker})
+    await add(rt, "goal a")
+    async with running(rt):
+        await until(lambda: told(rt))
+        await asyncio.sleep(1.5)
+        assert await told(rt) == ["Which one?"] and "asks: Which one?" in await ask(rt, "")
+        [goal] = await rt.records.goals()
+        await send_reply(rt.backend, rt.names, rt.registry.managers(), goal.request_id, "The first")
+        await until(lambda: told_of(rt, "stopped without a result"))
+        assert "Which one?" not in await ask(rt, "")
 
 
 @pytest.mark.parametrize("says_so", [True, False])
@@ -438,6 +517,81 @@ async def test_the_answers_say_what_happened(department):
     assert await ask(rt, "remove 1") == "Goal 1 is removed: goal c"
     assert "No goal 1 is waiting" in await ask(rt, "remove 1")
     assert "You can write:" in await ask(rt, "grooming")
+
+
+async def test_a_goal_has_a_thread_in_slack_from_the_message_that_added_it(department, workspace, backend):  # noqa: F811
+    turn_on(department)
+    prompts = []
+
+    async def manager(request, call):
+        prompts.append(request.prompt)
+        return await finish(call, f"{goal_in(request.prompt)} is done")
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend)
+    async with connected(rt):
+        for _ in range(2):  # Slack sends it again
+            await workspace.say("backlog: goal a &amp; more", "1.0")
+            await workspace.say("In euros", "1.1", thread="1.0")
+        await workspace.say("backlog add goal b", "1.2", thread="1.0")  # it gets a thread of its own
+        assert workspace.texts("1.0")[:2] == ["Added as goal 1, the next one.", "Added to goal 1."]
+        assert "number 2 in line." in workspace.texts("1.0")[-1]
+        assert [goal.text for goal in await rt.records.goals()] == ["goal a & more\n\nIn euros", "goal b"]
+        assert await statuses(rt) == {}, "nothing started"
+        async with running(rt, ["manager"]):
+            await workspace.until(lambda: "**Done.** goal b is done" in workspace.texts("9.9"))
+        assert "**Done.** goal a is done" in workspace.texts("1.0") and "In euros" in prompts[0]
+        [opening] = [post for post in workspace.posts if "thread_ts" not in post]
+        assert "started by itself: goal b" in opening["markdown_text"]
+
+
+async def test_in_slack_what_is_written_about_the_backlog_starts_nothing(department, workspace):  # noqa: F811
+    turn_on(department)
+    rt, _ = make_runtime(department, {})
+    async with connected(rt):
+        await workspace.say("backlog", "1.0")
+        assert "The backlog is empty" in workspace.texts("1.0")[0]
+        await workspace.say("Backlog grooming", "2.0")
+        assert "You can write:" in workspace.texts("2.0")[0]
+        workspace.earlier = [{"ts": "1.0", "user": "U1", "text": "backlog"}]
+        await workspace.say("and add refunds", "1.1", thread="1.0")
+        assert "nothing started" in workspace.texts("1.0")[1] and "backlog add <goal>" in workspace.texts("1.0")[1]
+        await workspace.say("backlog add goal a", "3.0", channel="C1")
+        assert workspace.texts("3.0") == [], "people talking to each other"
+        await workspace.say("<@UBOT> backlog add goal a", "4.0", channel="C1")
+        await workspace.say("In euros", "4.1", thread="4.0", channel="C1")
+        assert workspace.texts("4.0") == ["Added as goal 1, the next one.", "Added to goal 1."]
+        assert await statuses(rt) == {}
+        workspace.earlier = [{"ts": "5.0", "user": "U2", "text": "Backlog for this week: the login page"}]
+        await workspace.say("<@UBOT> do the first one", "5.1", thread="5.0", channel="C1")
+        assert "Started `req-" in workspace.texts("5.0")[0], "that was written to a colleague"
+
+
+async def test_in_the_thread_of_a_request_only_a_command_is_about_the_backlog(department, workspace):  # noqa: F811
+    turn_on(department)
+    rt, _ = make_runtime(department, {})
+    async with connected(rt):
+        await workspace.say("Add payments", "1.0")
+        await workspace.say("backlog add goal a", "1.1", thread="1.0")
+        await workspace.say("Backlog items need a date", "1.2", thread="1.0")
+    assert [goal.text for goal in await rt.records.goals()] == ["goal a"]
+    assert await rt.records.get_message("msg-D1-1.1") is None
+    assert (await rt.records.get_message("msg-D1-1.2")).text == "Backlog items need a date"
+
+
+async def test_the_terminal_has_the_same_commands(department, nats_url, database):
+    turn_on(department)
+
+    def vd(*args: str):
+        return CliRunner().invoke(app, ["backlog", *args, "-p", str(department), "--nats", nats_url, "--database", database])
+
+    added = await asyncio.to_thread(vd, "add", "goal a")
+    assert added.exit_code == 0 and "Added as goal 1, the next one." in added.output and "backlog.slack_channel" in added.output
+    await asyncio.to_thread(vd, "add", "goal", "b")
+    assert "Goal 2 is moved." in (await asyncio.to_thread(vd, "move", "2", "1")).output
+    shown = await asyncio.to_thread(vd)
+    assert "1. goal 2: goal b\n2. goal 1: goal a" in shown.output and "Spent today: $0.00" in shown.output
+    wrong = await asyncio.to_thread(vd, "grooming")
+    assert wrong.exit_code == 1 and "`vd backlog add <goal>`" in wrong.output
 
 
 @pytest.mark.parametrize(

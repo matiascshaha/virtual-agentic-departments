@@ -27,7 +27,7 @@ In short:
 **Each agent is one Markdown file, and the department is a folder of them.** The file,
 `agents/<name>.md`, starts with a short header (name, purpose, what it accepts, kind, model,
 limits), and the rest is the agent's system prompt. One `project.yaml` lists the repos, the agents, and
-optional routes, relationships, limits, channels and schedules. `vd validate` checks it all
+optional routes, relationships, limits, channels, schedules, a daily limit and a backlog. `vd validate` checks it all
 and compiles a read-only registry that every agent reads to learn who else is in the department
 (R25 to R28).
 
@@ -161,6 +161,36 @@ same checks, code review and pull request as any other. Only the start is differ
   open until its pull requests are merged or closed, so work never piles up on the person.
 - **In Slack:** the first message about the request opens a thread in the schedule's channel. From then on
   the thread is the request's conversation, so what people write in it goes to the manager.
+
+**The backlog starts the next goal when there is room (R61).** The person's list is a table in the records, and
+`backlog ...` in Slack and `vd backlog ...` in the terminal edit it with the same code, without a model. The sweep of
+one manager role starts goals, as it does for schedules:
+
+- **When there is room:** fewer goals are *at work* than `at_once` allows, which is 1 by default, and fewer than 5 wait
+  for the person. A goal is at work while one of its workers has an unfinished task, or one of its managers has a task it has
+  not begun or mail, and for 2 minutes after its last run, so that a result a crash held back can arrive. After that, only the person can move it on: with an answer, or by merging.
+- **Never twice:** a copy says which goals it saw open. One transaction locks the list, checks that these are still the
+  open ones and that the goal has not started, and saves its request, manager and task. A crash before that changes
+  nothing. A crash after it leaves a task that was not sent, which every sweep looks for anyway.
+- **In Slack:** the thread of the message that added a goal is the goal's conversation. What is written there is added to
+  its text until it starts, and goes to its manager after. A goal added from inside another thread, or from the terminal
+  with `slack_channel` set, gets its thread like a schedule does.
+
+**What starts by itself stops at the daily limit (R62).** A request that no person asked for at that moment, from the
+backlog or a schedule, is marked in the records. Once the runs that started today cost more than `daily_limit`, a marked
+request is held, unless the person wrote to it today. No goal starts then. A schedule does, and its request is held, so that day is not lost:
+
+- **A manager does not take its next message.** The message stays in the mailbox, and no try is used up.
+- **A worker puts its task on hold** in the records and takes it off the queue, so it is free for other work. When the day is over
+  or the limit is raised, a sweep sends the task again.
+- **What a run cost** is known at its end. One that ended without saying so counts as its cap times the share of its time
+  limit it used, so a crash loop adds up and a restart costs little.
+- **It is checked between pieces of work,** so what is under way ends first: up to about $19 for a worker's task whose
+  every try and review reaches its cap.
+
+**Work that nobody watches says when it needs someone.** Its agents are told to write only for a decision and in the
+last summary. VD checks what they may forget: when a marked request has been at rest for 5 minutes, it names the pull requests
+that wait and that no message mentioned, or says that the work stopped without a result.
 
 ## 3. Managers are held with locks, so any copy can take over
 
@@ -487,6 +517,7 @@ the worker's rules but leaves the manager open.
 | What fails | What happens |
 | --- | --- |
 | A model run errors or times out | Retried 3 times after 5, 10 and 20 s, then reported as blocked |
+| Claude cannot be reached, for a manager of work that started by itself (R61) | After those tries, once every 15 minutes for two hours, and the person is told once. Only then reported as blocked, so an outage does not end one goal after the other |
 | A run hits its budget | Not retried; blocked, suggesting a bigger budget or a smaller task |
 | A worker copy crashes | The task returns after 60 s; the agent's lock runs out after 30 s |
 | A copy freezes or loses its network, and comes back after another took over | It stops the agent's run, pushes nothing more and drops the result |
@@ -576,6 +607,9 @@ to a project, kept in the records. `project.yaml` is then to become `department.
 `codebase-maintenance` skill also merges duplicated code and compares the written rules with the code, and
 those jobs come after the first proves useful. A repo that no department works on can run the same skill from a
 GitHub workflow that agent-commons shares. This repo has that workflow, started by hand only.
+
+**The backlog and the daily limit (R61, R62) are built, but have not run for real yet.** A goal cannot wait for another
+goal, agents cannot add goals, and the list is not on the live page. Changing the limit takes a restart.
 
 **The PR bot (R40) is a separate project.** Until it is there, a person reviews and merges the pull requests. The reviewer
 that used to be part of VD was removed on Dec 21, and the last version with

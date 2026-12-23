@@ -19,6 +19,7 @@ create table if not exists goals (
     position integer not null,
     conversation text,
     source text unique,
+    replies text[] not null default '{}',
     request_id text unique references requests,
     created_at timestamptz not null default now()
 );

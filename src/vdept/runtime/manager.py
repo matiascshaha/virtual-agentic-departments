@@ -362,7 +362,7 @@ class ManagerAtWork:
         """Whether to go on trying, slowly. An outage would otherwise end one goal of the backlog after the other within minutes,
         and none of them would go on by itself afterwards. Its mail keeps the goal at work, so no other one starts meanwhile."""
         slow_tries = attempts - self.agent.header.retries
-        is_final = "budget" in error.lower() or "timed out" in error
+        is_final = "budget" in error.lower() or "timed out after" in error  # the run's own limits
         if is_final or slow_tries > OUTAGE_TRIES or not await self.rt.records.started_by_itself(me.request_id):
             return False
         if slow_tries == 1:

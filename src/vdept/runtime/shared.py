@@ -185,8 +185,8 @@ async def run_agent(turn: Turn, request: HarnessRequest, task_id: str | None) ->
 
 
 UNWATCHED = (
-    "This work started by itself, and nobody is watching it. Write to the person only for a decision that only they can make, {more}"
-    "and in the summary you finish with. Send no progress updates."
+    "This work started by itself, and nobody is watching it. Write to the person only to answer them, for a decision that only they can "
+    "make, {more}and in the summary you finish with. Send no progress updates."
 )
 
 

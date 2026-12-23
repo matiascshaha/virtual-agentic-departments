@@ -31,14 +31,21 @@ def generate(department, *args: str):
 
 def test_generate_writes_one_chart_for_the_department(department):
     out, values, output = generate(department, "--registry", "ghcr.io/me")
-    assert {p.name for p in (out / "templates").iterdir()} == {"_helpers.tpl", "agents.yaml", "nats.yaml", "secrets.yaml", "setup-job.yaml"}
+    assert {p.name for p in (out / "templates").iterdir()} == {
+        "_helpers.tpl",
+        "agents.yaml",
+        "channels.yaml",
+        "nats.yaml",
+        "secrets.yaml",
+        "setup-job.yaml",
+    }
     meta = yaml.safe_load((out / "Chart.yaml").read_text())
     assert (meta["name"], meta["appVersion"]) == ("demo", "v1")
     assert values["image"] == {"registry": "ghcr.io/me", "version": "v1", "pullPolicy": "IfNotPresent", "pullSecrets": []}
     assert values["project"] == "demo"
     assert values["nats"]["enabled"] is True
     assert "helm upgrade --install demo" in output
-    assert "slack" in output  # the template's channel is not deployed yet, and generate says so
+    assert values["channels"] == {}
 
 
 def test_managers_stay_on_and_workers_scale_from_zero(department):
@@ -114,6 +121,23 @@ def test_a_chart_from_before_always_on_follows_the_agents_file(department):
     assert (again["agents"]["manager"]["minReplicas"], again["agents"]["worker"]["minReplicas"]) == (0, 2)
 
 
+def with_slack(department, **settings) -> None:
+    project = yaml.safe_load((department / "project.yaml").read_text())
+    project["channels"] = [{"adapter": "slack", "target": "manager", **settings}]
+    (department / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
+
+
+def test_a_channel_follows_the_department_and_keeps_its_resources(department):
+    with_slack(department)
+    out, values, _ = generate(department)
+    assert values["channels"] == {"slack": {"target": "manager", "secret": "slack-token", "resources": {}}}
+    values["channels"]["slack"]["resources"] = {"limits": {"memory": "256Mi"}}
+    (out / "values.yaml").write_text(yaml.safe_dump(values))
+    with_slack(department, credentials="my-slack")
+    _, again, _ = generate(department)
+    assert again["channels"]["slack"] == {"target": "manager", "secret": "my-slack", "resources": {"limits": {"memory": "256Mi"}}}
+
+
 def test_build_and_push_read_the_registry_from_values(department, monkeypatch):
     monkeypatch.delenv("VD_REGISTRY", raising=False)
     generate(department, "--registry", "ghcr.io/me")
@@ -165,6 +189,19 @@ def test_helm_renders_the_chart(department):
     assert env == {"VD_NATS": "nats://demo-nats:4222", "VD_NATS_WAIT": "300"}
     secrets = [source["secretRef"]["name"] for source in manager["spec"]["template"]["spec"]["containers"][0]["envFrom"]]
     assert secrets == ["demo-secrets", "demo-manager-secrets"], "its own keys come last, so they win"
+
+
+@pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
+def test_helm_runs_the_slack_channel_without_the_agents_keys(department):
+    with_slack(department)
+    out, _, _ = generate(department, "--registry", "ghcr.io/me")
+    subprocess.run(["helm", "lint", str(out)], check=True)
+    rendered = subprocess.run(["helm", "template", "demo", str(out)], check=True, capture_output=True, text=True).stdout
+    [pod] = [d["spec"]["template"]["spec"] for d in yaml.safe_load_all(rendered) if d and d["metadata"]["name"] == "demo-channel-slack"]
+    [container] = pod["containers"]
+    assert container["image"] == "ghcr.io/me/demo-manager:v1" and container["command"] == ["vd", "slack", "--path", "/dept"]
+    assert [e["name"] for e in container["env"]] == ["VD_NATS", "VD_NATS_WAIT", "VD_DATABASE"]
+    assert container["envFrom"] == [{"secretRef": {"name": "slack-token"}}]
 
 
 @pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")

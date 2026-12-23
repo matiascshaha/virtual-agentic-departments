@@ -164,6 +164,9 @@ class Records(Protocol):
     async def latest_request(self, conversation: str) -> str | None:
         """The id of the newest request that was sent in this conversation (R47)."""
 
+    async def conversation(self, request_id: str) -> str | None:
+        """Where a request was sent from, so that its channel can answer there."""
+
     async def first_manager(self, request_id: str) -> Agent | None: ...
 
     async def get_agent(self, agent_id: str) -> Agent | None: ...

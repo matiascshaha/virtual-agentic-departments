@@ -71,9 +71,9 @@ class Limits(_Strict):
 class Channel(_Strict):
     """A channel adapter and the manager it points at (R31)."""
 
-    adapter: str
+    adapter: Literal["slack"]
     target: str
-    credentials: str | None = None
+    credentials: str = "slack-token"  # the Kubernetes secret with the channel's tokens
 
 
 class Project(_Strict):

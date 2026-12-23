@@ -36,7 +36,8 @@ limits:
   max_depth: 3      # levels of managers
   max_reports: 10   # agents a manager can have at work at once
 
-channels:
-  - adapter: slack
-    target: manager
-    credentials: slack-token   # a Kubernetes secret
+# Where people write to the department, besides `vd ask` (R31). The README says how to connect Slack.
+# channels:
+#   - adapter: slack
+#     target: manager            # the manager that gets the requests
+#     credentials: slack-token   # the Kubernetes secret with SLACK_BOT_TOKEN and SLACK_APP_TOKEN

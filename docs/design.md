@@ -137,6 +137,15 @@ correct a running task, using the agent id that `assign_task` returns. Mail is a
 the run has succeeded, so a retry gets it again. A message that arrives after a worker's last check
 waits for that worker's next task.
 
+**Slack is a second way in (R31).** `vd slack` is a small program next to the agents that opens a
+connection to Slack (Socket Mode), so nothing has to reach it from the internet. A direct message to the
+app, or a mention in a channel, starts a request; what is written in its thread goes to that request's
+manager, and everything for the person is posted there. Which thread belongs to which request is in the
+records. Slack sends a message again until the adapter confirms it, which it does only once the message
+is saved, and a repeat is recognised by its time in Slack. The adapter keeps its own place in the human
+outbox, so what agents say while it is down is posted when it is back. If a message cannot be saved,
+the person is told in the thread.
+
 ## 3. Managers are held with locks, so any copy can take over
 
 **A copy runs many managers, but each manager is run by exactly one copy.** For each new request or
@@ -390,8 +399,9 @@ refuses unless the criteria pass (R33) and every pull request of the scope is me
 
 ## 6. One folder is built into images and run on Kubernetes
 
-**Locally, the department runs in one process.** `vd dev-server` starts NATS, `vd run` starts every
-agent, and `vd ask` sends a request. The cluster runs the same code; only where it runs changes.
+**Locally, the department runs in one process.** `vd dev-server` starts NATS, which
+answers only on that machine because it has no password. `vd run` starts every agent, and `vd ask`
+sends a request. The cluster runs the same code; only where it runs changes.
 
 **Each agent's file lists its own skills and MCP servers.** A skill is a folder in the department or
 a link to a folder in any GitHub repo (R10). `vd` records the exact commit of each link in
@@ -547,9 +557,9 @@ the person's corrections. How often it runs, and what starts it, is not decided.
 that used to be part of VD was removed on Dec 21, and the last version with
 its code is [`85d5ce1`](https://github.com/matiascshaha/virtual-agentic-departments/tree/85d5ce1).
 
-**The Slack channel comes next.** `project.yaml` already accepts channels, and the starter
-department names a Slack channel (R31), but no adapter exists yet. People use `vd ask`, `vd reply`
-and `vd status`.
+**The Slack channel is built, but has not met a real workspace yet (R31).** It connects one workspace,
+passes on text but no files, and takes requests from everyone who can write to the app. `vd status` has
+no Slack version.
 
 **The central database (R48) is built, apart from its password.** Postgres keeps the requests, agents,
 tasks, runs, messages, locks and sessions; [Database design](database.md) has the tables. How to keep the database
@@ -578,6 +588,6 @@ whether it holds up.
 | `git.py` | Clones, branches, commits and pushes |
 | `github.py` | Pull requests on GitHub, through `gh` |
 | `files.py` | Writing a file in one step |
-| `channels/` | The terminal channel (`vd ask`, `vd reply`) and `vd status` |
+| `channels/` | The terminal channel (`vd ask`, `vd reply`), the Slack channel (`vd slack`) and `vd status` |
 | `deploy/` | Images, the Helm chart, deploy and ship |
 | `templates/` | The starter department and the chart's fixed templates |

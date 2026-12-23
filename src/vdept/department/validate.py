@@ -127,6 +127,8 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
             if target != HUMAN and target not in listed:
                 issues.append(Issue(f"project.yaml relationships[{i}]", f"can_message target {target!r} is not a listed agent"))
 
+    if len({channel.adapter for channel in project.channels}) != len(project.channels):
+        issues.append(Issue("project.yaml channels", "an adapter can be listed only once: it connects one workspace to one manager"))
     for i, channel in enumerate(project.channels):
         if channel.target not in listed:
             issues.append(Issue(f"project.yaml channels[{i}]", f"target {channel.target!r} is not a listed agent"))

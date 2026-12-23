@@ -35,6 +35,7 @@ class MemoryRecords:
         self._requests: dict[str, Request] = {}
         self._finished: dict[str, datetime] = {}  # request id to time
         self._conversations: dict[str, str] = {}  # conversation to its newest request id
+        self._sent_from: dict[str, str] = {}  # request id to its conversation
         self._runs: dict[str, Run] = {}
         self._messages: dict[str, Message] = {}
         self._pulls: dict[str, Pull] = {}
@@ -73,10 +74,14 @@ class MemoryRecords:
         self._requests[manager.request_id] = Request(manager.request_id, text, "working")
         if conversation:
             self._conversations[conversation] = manager.request_id
+            self._sent_from[manager.request_id] = conversation
         self._add(manager, task)
 
     async def latest_request(self, conversation: str) -> str | None:
         return self._conversations.get(conversation)
+
+    async def conversation(self, request_id: str) -> str | None:
+        return self._sent_from.get(request_id)
 
     async def first_manager(self, request_id: str) -> Agent | None:
         first = [agent.id for agent in self._agents.values() if agent.request_id == request_id and agent.manager_id is None]

@@ -2,7 +2,9 @@
 // Text from the records is always escaped: agents and strangers wrote it.
 "use strict";
 
-const EVERY = 2000; // milliseconds between two looks at the records
+const EVERY = 1000; // milliseconds between two looks at the records
+const CROWD = 10; // more agents than this do not fit around a circle with their names, so they go in rows
+const ROW = 28;
 const AT_WORK = ["work", "review"];
 const NEEDS_YOU = ["ask", "merge"];
 const $ = (id) => document.getElementById(id);
@@ -39,15 +41,28 @@ async function look() {
   setTimeout(look, EVERY);
 }
 
-// Swarm: an agent sits outside the manager that started it, and the agents share the circle evenly.
+const team = (request, id) => request.agents.filter((agent) => agent.manager === id);
+const isCrowd = (request) => request.agents.length > CROWD;
+
+// The agents without a team of their own.
+function ends(request, agent) {
+  const under = team(request, agent.id);
+  return under.length ? under.flatMap((one) => ends(request, one)) : [agent];
+}
+
+// Swarm: a small team sits around its manager, a crowd in rows beside it.
 function swarm(width, room) {
   const open = data.requests.filter((request) => !request.is_done).reverse();
   const targets = {}, titles = [], lines = [];
   const columns = Math.max(1, Math.min(Math.floor(width / 420), Math.ceil(Math.sqrt(open.length))));
   const rows = [];
-  for (let i = 0; i < open.length; i += columns) rows.push(open.slice(i, i + columns));
+  for (const request of open) {
+    const last = rows.at(-1);
+    if (last && last.length < columns && !isCrowd(request) && !isCrowd(last[0])) last.push(request);
+    else rows.push([request]);
+  }
   const weight = (request) => Math.min(6, 2 + request.agents.length * 0.6);
-  const heights = rows.map((row) => Math.max(...row.map((request) => 230 + Math.min(26, request.agents.length) * 14)));
+  const heights = rows.map((row) => Math.max(...row.map((request) => (isCrowd(request) ? inRows(request, width, 0, {}) : 230 + request.agents.length * 14))));
   const spare = Math.max(0, room - heights.reduce((a, b) => a + b, 0)) / Math.max(1, rows.length);
   let top = 0;
   rows.forEach((row, i) => {
@@ -56,7 +71,11 @@ function swarm(width, room) {
     for (const request of row) {
       const cell = (width * weight(request)) / total;
       titles.push({ request, x: left + cell / 2, y: top + 8, width: cell - 24 });
-      place(request, left + cell / 2, top + (height + 52) / 2, Math.max(60, Math.min(cell / 2 - (request.agents.length > 16 ? 40 : 115), 100 + request.agents.length * 28, 340)), Math.min((height - 52) / 2 - 58, 80 + request.agents.length * 25, 300), targets);
+      if (isCrowd(request)) inRows(request, width, top, targets);
+      else {
+        const wide = Math.max(60, Math.min(cell / 2 - 115, 100 + request.agents.length * 28));
+        around(request, left + cell / 2, top + (height + 52) / 2, wide, Math.min((height - 52) / 2 - 58, 80 + request.agents.length * 25), targets);
+      }
       left += cell;
     }
     top += height;
@@ -79,29 +98,55 @@ function swarm(width, room) {
   return { targets, titles, lines, ticks: [], height: Math.max(top, room) };
 }
 
-function place(request, x, y, wide, high, targets) {
-  const team = (id) => request.agents.filter((agent) => agent.manager === id);
-  const ends = (agent) => { const under = team(agent.id); return under.length ? under.flatMap(ends) : [agent]; };
-  const depth = (agent) => 1 + Math.max(0, ...team(agent.id).map(depth));
+function around(request, x, y, wide, high, targets) {
   const first = request.agents.find((agent) => !agent.manager);
   if (!first) return;
-  const leaves = ends(first).filter((agent) => agent !== first), n = leaves.length, levels = depth(first) - 1;
+  const depth = (agent) => 1 + Math.max(0, ...team(request, agent.id).map(depth));
+  const leaves = ends(request, first).filter((agent) => agent !== first), n = leaves.length, levels = depth(first) - 1;
   const angle = {};
   leaves.forEach((agent, i) => { angle[agent.id] = n === 1 ? Math.PI / 2 : (i / n) * 2 * Math.PI + (n === 2 ? 0 : Math.PI / n) - (n % 2 ? Math.PI / 2 : 0); });
   targets[first.id] = { x, y, side: "below", size: 36, first: true };
   const spread = (agent, level) => {
-    for (const under of team(agent.id)) {
-      const angles = ends(under).map((leaf) => angle[leaf.id]);
+    for (const under of team(request, agent.id)) {
+      const angles = ends(request, under).map((leaf) => angle[leaf.id]);
       const middle = Math.atan2(angles.reduce((s, a) => s + Math.sin(a), 0), angles.reduce((s, a) => s + Math.cos(a), 0));
-      const far = team(under.id).length ? level / levels : 1;
+      const far = team(request, under.id).length ? level / levels : 1;
       const target = { x: x + Math.cos(middle) * wide * far, y: y + Math.sin(middle) * high * far, size: 26 };
       target.side = target.y < targets[agent.id].y - 24 ? "above" : "below";
-      target.crowd = n;
       targets[under.id] = target;
       spread(under, level + 1);
     }
   };
   spread(first, 1);
+}
+
+// Returns the height it needs. The first manager is in the middle, with half of the agents on each side, or on the left of a small screen.
+function inRows(request, width, top, targets) {
+  const first = request.agents.find((agent) => !agent.manager);
+  if (!first) return 0;
+  const small = width < 700, sides = [{ rows: 0, way: 1, agents: [] }];
+  if (!small) sides.push({ rows: 0, way: -1, agents: [] });
+  for (const agent of team(request, first.id)) {
+    const side = sides.reduce((a, b) => (b.rows < a.rows ? b : a));
+    side.agents.push(agent);
+    side.rows += ends(request, agent).length;
+  }
+  const longest = Math.max(...sides.map((side) => side.rows)), middle = small ? 30 : width / 2, start = top + 84;
+  targets[first.id] = { x: middle, y: start + (longest * ROW) / 2, side: "below", size: 36, first: true };
+  for (const side of sides) {
+    let row = (longest - side.rows) / 2;
+    const step = small ? 62 : Math.min(150, width / 9);
+    const set = (agent, level) => {
+      const under = team(request, agent.id), x = middle + side.way * step * level;
+      if (under.length) {
+        const from = row;
+        under.forEach((one) => set(one, level + 1));
+        targets[agent.id] = { x, y: start + ((from + row) / 2) * ROW, side: "below", size: 22, brief: true };
+      } else targets[agent.id] = { x, y: start + (row++ + 0.5) * ROW, side: side.way > 0 ? "right" : "left", size: 18, brief: small };
+    };
+    side.agents.forEach((agent) => set(agent, 1));
+  }
+  return 84 + longest * ROW + 40;
 }
 
 // Stream: one lane for each agent, its runs drawn over time. A long time in which nobody ran is cut short.
@@ -208,14 +253,13 @@ function draw(time) {
     if (!target) { delete at[agent.id]; continue; }
     const p = (at[agent.id] ??= at[agent.manager] && !request ? [...at[agent.manager]] : [target.x, target.y]);
     [target.x, target.y].forEach((goal, i) => { p[i] = request || Math.abs(goal - p[i]) < 0.3 ? goal : p[i] + (goal - p[i]) * step; });
-    const node = element(agent.id, "button", used), loud = (agent.state === "fail" && !(target.crowd > 16)) || NEEDS_YOU.includes(agent.state);
-    const quiet = target.crowd > 16 && !loud, name = `<span>${esc(agent.name)}</span>`;
-    const says = agent.state !== "done" && (loud || !(target.crowd > 8)) && !(request && width < 700) ? `<small>${esc(agent.doing)}</small>` : "";
-    node.className = `node ${agent.state} ${target.side}${quiet ? " quiet" : ""}${agent.id === chosen ? " chosen" : ""}`;
+    const node = element(agent.id, "button", used), name = `<span>${esc(agent.name)}</span>`;
+    const says = agent.state !== "done" && !target.brief && !(request && width < 700) ? `<small>${esc(agent.doing)}</small>` : "";
+    node.className = `node ${agent.state} ${target.side}${agent.id === chosen ? " chosen" : ""}`;
     node.dataset.agent = agent.id;
     node.style.transform = `translate(${p[0]}px,${p[1]}px)`;
     node.style.setProperty("--size", `${target.size}px`);
-    node.style.setProperty("--room", `${width - target.x - 24}px`);
+    node.style.setProperty("--room", `${(target.side === "left" ? target.x : width - target.x) - 24}px`);
     node.setAttribute("aria-label", `${agent.name}: ${agent.doing || agent.state}`);
     const hide = target.first && ["idle", "wait"].includes(agent.state);
     write(node, `<span class="hit"><i></i></span>${hide ? "" : `<span class="label">${target.first && says ? says : name + says}</span>`}`);

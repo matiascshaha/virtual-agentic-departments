@@ -25,17 +25,15 @@ h1 button { color: var(--you); border-bottom: 2px solid; }
 .node, .title, .tick { position: absolute; left: 0; top: 0; white-space: nowrap; }
 .node { width: 0; height: 0; z-index: 2; }
 .node .hit { position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; display: grid; place-items: center; }
-.stream .node .hit { top: -13px; height: 26px; }
+.stream .hit, .left .hit, .right .hit { top: -13px; height: 26px; }
 .node i { width: var(--size); height: var(--size); border-radius: 50%; border: 2.5px solid var(--dim); background: var(--bg); transition: width .3s, height .3s, background .3s; }
 .node .label { position: absolute; padding: 0 3px; font-size: 14px; text-shadow: 0 0 3px var(--bg), 0 0 3px var(--bg), 0 0 6px var(--bg); font-weight: 500; line-height: 1.25; }
 .node small { display: block; font-size: 13px; font-weight: 400; color: var(--dim); overflow: hidden; text-overflow: ellipsis; max-width: 210px; }
 .below .label { top: calc(var(--size) / 2 + 7px); transform: translateX(-50%); text-align: center; }
 .above .label { bottom: calc(var(--size) / 2 + 7px); transform: translateX(-50%); text-align: center; }
 .right .label { left: 16px; transform: translateY(-50%); max-width: var(--room); overflow: hidden; text-overflow: ellipsis; }
-.right small { display: inline; margin-left: 5px; }
-.quiet .label { display: none; }
-.quiet:hover, .quiet:focus-visible { z-index: 4; }
-.quiet:hover .label, .quiet:focus-visible .label { display: block; border-radius: 4px; background: var(--bg); }
+.left .label { right: 16px; transform: translateY(-50%); max-width: var(--room); overflow: hidden; text-overflow: ellipsis; }
+.right small, .left small { display: inline; margin-left: 5px; }
 .work i { border-color: var(--work); background: var(--work); animation: work 1.9s ease-out infinite; }
 .review i { border-color: var(--work); background: var(--work); box-shadow: inset 0 0 0 4px var(--bg); }
 .idle i { border-color: var(--work); }

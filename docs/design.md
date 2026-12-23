@@ -489,7 +489,7 @@ shows every run of one request, however old: how long it took, how it ended and 
 over, or VD is not running. A cost that nobody knows, after a crash, shows as `-`, and the total says
 how many are missing.
 
-**`vd watch` shows it live.** It serves one page on 127.0.0.1, which asks for the records every 2 seconds and draws every open
+**`vd watch` shows it live.** It serves one page on 127.0.0.1, which asks for the records every second and draws every open
 request as a swarm, or one request as a stream over time. It reads the same records as `vd status`, plus the messages and the
 newest tool in each working agent's session. A question counts as open until the person writes to the agent that asked. The page
 has no sign-in, so it answers only when it is opened as localhost, and its database connection is read-only.

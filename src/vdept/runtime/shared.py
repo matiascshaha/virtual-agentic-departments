@@ -51,6 +51,9 @@ class Runtime:
     poll_timeout: float = 1.0
     pulls_every: float = 60.0  # seconds between looks at an open pull request on GitHub (R51)
     retry_base: float = 5.0  # first retry delay in seconds; doubles each attempt, capped at 60
+    outage_delay: float = 900.0  # then, for work that started by itself: seconds between tries while Claude does not answer
+    spent: float = 0.0  # today, in dollars, when daily_limit last looked
+    spent_at: float = float("-inf")
 
     @property
     def names(self) -> Names:
@@ -75,6 +78,11 @@ class Runtime:
 
     async def send_saved(self, item: Task | Message) -> None:
         await send_saved(self.backend, self.names, self.registry.managers(), item)
+
+    async def tell_person_once(self, message: Message) -> None:
+        """Something VD itself has to say, in the name of an agent. The same id is told once, however many copies say it."""
+        if await self.records.add_notice(message):
+            await self.send_saved(message)
 
     async def send_to_agent(self, agent_id: str, env: Envelope) -> None:
         await send_to_agent(self.backend, self.names, self.registry.managers(), agent_id, env)
@@ -165,7 +173,8 @@ class Turn:
 async def run_agent(turn: Turn, request: HarnessRequest, task_id: str | None) -> HarnessResult:
     """Start Claude once, and keep in the records how it went and what it cost."""
     rt = turn.rt
-    run = Run(turn.agent.name, turn.agent.version, rt.copy_id, turn.me.id, task_id)
+    limits = {"max_usd": request.max_budget_usd, "max_seconds": request.timeout_s}
+    run = Run(turn.agent.name, turn.agent.version, rt.copy_id, turn.me.id, task_id, **limits)
     await rt.records.start_run(run, turn.lock)
     result = await rt.harness.run(request)
     if result.is_error:
@@ -173,6 +182,12 @@ async def run_agent(turn: Turn, request: HarnessRequest, task_id: str | None) ->
     else:
         await rt.end_run(run, turn.outcome.status if turn.outcome else "done", result.cost_usd, lock=turn.lock)
     return result
+
+
+UNWATCHED = (
+    "This work started by itself, and nobody is watching it. Write to the person only for a decision that only they can make, {more}"
+    "and in the summary you finish with. Send no progress updates."
+)
 
 
 def system_prompt(rt: Runtime, agent: AgentSpec) -> str:

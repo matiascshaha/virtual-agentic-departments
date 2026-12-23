@@ -22,16 +22,20 @@ from ..harness.base import HarnessRequest
 from ..messages.envelope import Envelope
 from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
+from .backlog import start_next, tell_what_rests
+from .daily_limit import is_held, send_held, tell_limit_reached
 from .heartbeat import heartbeat, while_locked
 from .plan import REQUIREMENTS, plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
 from .schedules import start_due
 from .sending import send_unsent
-from .shared import Runtime, Turn, log, run_agent, system_prompt
+from .shared import UNWATCHED, Runtime, Turn, log, run_agent, system_prompt
 from .team import describe
 from .tools import manager_tools
 from .worker import backoff, checkout_repos, merged_commits
+
+OUTAGE_TRIES = 8  # two hours
 
 
 class ManagerRunner:
@@ -98,7 +102,7 @@ class ManagerRunner:
 
     async def _sweep(self, stop: asyncio.Event) -> None:
         """Send tasks that were saved but not sent, and take over managers that have mail and whose lock has run out.
-        Also start the requests that are due by now."""
+        Also start what is due: schedules, tasks on hold and the next goal of the backlog."""
         while not stop.is_set():
             await asyncio.sleep(self.rt.renew_every)
             try:
@@ -107,6 +111,10 @@ class ManagerRunner:
                     if agent_id not in self.active and await self.rt.backend.bus.has_messages(self.rt.names.mailbox(agent_id)):
                         self.try_take(agent_id)
                 await start_due(self.rt, self.role)
+                await send_held(self.rt)
+                await start_next(self.rt, self.role)
+                await tell_limit_reached(self.rt)
+                await tell_what_rests(self.rt)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -162,6 +170,9 @@ class ManagerAtWork:
                     return
                 await rt.agent_event("started", me, summary="took the scope")
                 while not closed:
+                    if await is_held(rt, me.request_id):
+                        await asyncio.sleep(rt.poll_timeout)
+                        continue
                     delivery = await rt.backend.bus.pull(mailbox, consumer, rt.poll_timeout)
                     if delivery is not None:
                         closed = await self.handle(delivery)
@@ -325,6 +336,9 @@ class ManagerAtWork:
                 log.warning("%s: turn failed (attempt %d): %s; retrying", self.id, attempts, result.error)
                 await delivery.nak(delay=backoff(attempts, rt.retry_base))
                 return False
+            if await self.waits_out(me, env, attempts, result.error or ""):
+                await delivery.nak(delay=rt.outage_delay)
+                return False
             failure = {"tried": f"{attempts} attempt(s)", "failed": result.error}
             error = f"Manager turn failed after {attempts} attempt(s): {result.error}"
             await self.report(me, task, "blocked", error, {"failure": failure}, env.message_id)
@@ -343,6 +357,18 @@ class ManagerAtWork:
         summary = outcome.summary if outcome else f"handled {env.type} from {env.from_}"
         await rt.agent_event(outcome.status if outcome else "turn", me, env.task_id, summary, result.cost_usd or 0.0)
         return turn.closed
+
+    async def waits_out(self, me: Agent, env: Envelope, attempts: int, error: str) -> bool:
+        """Whether to go on trying, slowly. An outage would otherwise end one goal of the backlog after the other within minutes,
+        and none of them would go on by itself afterwards. Its mail keeps the goal at work, so no other one starts meanwhile."""
+        slow_tries = attempts - self.agent.header.retries
+        is_final = "budget" in error.lower() or "timed out" in error
+        if is_final or slow_tries > OUTAGE_TRIES or not await self.rt.records.started_by_itself(me.request_id):
+            return False
+        if slow_tries == 1:
+            text = f"This work cannot go on right now: {error}\n\nNothing is lost. VD tries again every 15 minutes, for two hours."
+            await self.rt.tell_person_once(Message(me.request_id, me.id, PERSON, text, id=f"msg-outage-{env.id}"))
+        return True
 
     async def report(self, me: Agent, task: Task, status: str, summary: str, details: dict | None = None, read: str | None = None) -> bool:
         """Save and send how it went. Returns True when the scope closed. A blocked one stays open: it goes on once it has its answer."""
@@ -370,6 +396,7 @@ class ManagerAtWork:
 
     async def prompt(self, env: Envelope, message: Message | None, me: Agent, task: Task, is_retry: bool = False) -> str:
         p, team = env.payload, await self.rt.records.team(me.id)
+        is_unwatched = await self.rt.records.started_by_itself(me.request_id)
         if env.task_id == task.id and task.details.get("from") == GITHUB:
             head = (
                 f"News from GitHub:\n\n{task.instructions}\n\nYou had finished this {'scope' if me.manager_id else 'request'}, and it is open "
@@ -395,6 +422,8 @@ class ManagerAtWork:
                 f"The person wrote:\n\n{message.text}\n\nIf they ask for something new, put it in your plan with success criteria of its "
                 "own. Answer a question with message_human."
             )
+            if is_unwatched:  # it can come before the first turn about the work itself has succeeded
+                head += f"\n\nThe work this is about:\n\n{task.instructions}"
         elif message:
             head = f"Message from {env.from_} (agent {env.reply_to}):\n\n{message.text}\n\nReply with send_message to {env.reply_to} if it needs an answer."
         elif env.type == "task.assigned":
@@ -445,4 +474,6 @@ class ManagerAtWork:
                 "While you have no change of your own there, that is the latest main. Changes you commit are pushed at the end of your "
                 "turn; open_pull_request hands them in."
             )
+        if is_unwatched:
+            where.append(UNWATCHED.format(more="once when pull requests wait for them to be merged, "))
         return head + "\n\n" + "\n".join(where)

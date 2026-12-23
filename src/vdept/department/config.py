@@ -87,6 +87,21 @@ class Schedule(_Strict):
     slack_channel: str | None = None  # the id of the channel where it gets a thread
 
 
+class DailyLimit(_Strict):
+    """Once the department has spent this much today, work that VD started by itself waits until tomorrow (R62)."""
+
+    usd: float = Field(gt=0)
+    time_zone: str
+
+
+class Backlog(_Strict):
+    """VD starts the goals on the person's list by itself (R61)."""
+
+    target: str = "manager"
+    at_once: int = Field(default=1, ge=1)  # goals that agents work on at the same time
+    slack_channel: str | None = None  # where a goal that was added in the terminal gets a thread
+
+
 class Project(_Strict):
     project: str
     repos: list[Repo] = Field(default_factory=list)
@@ -98,6 +113,8 @@ class Project(_Strict):
     limits: Limits = Field(default_factory=Limits)
     channels: list[Channel] = Field(default_factory=list)
     schedules: list[Schedule] = Field(default_factory=list)
+    daily_limit: DailyLimit | None = None
+    backlog: Backlog | None = None
 
     def repo(self, name: str) -> Repo | None:
         return next((r for r in self.repos if r.name == name), None)

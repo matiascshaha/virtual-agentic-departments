@@ -1,7 +1,7 @@
 """Validation before shipping (R26).
 
 Checks every agent file, unique names, that every reference exists (routes,
-relationships, channel and schedule targets, repos, environments) and that the department has a manager role.
+relationships, channel, schedule and backlog targets, repos, environments) and that the department has a manager role.
 Any error stops build, deploy and run.
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ..github import github_name
-from .config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, Project, Schedule, load_agent, load_environment, load_project
+from .config import NAME_RE, NAME_RULE, AgentSpec, Backlog, ConfigError, Project, Schedule, load_agent, load_environment, load_project
 from .environments import ENVIRONMENTS_DIR, Environment
 from .mcp_servers import OWN_SERVER
 from .routing import HUMAN
@@ -54,19 +54,31 @@ def _load_environments(files: list[Path], issues: list[Issue]) -> dict[str, Envi
 
 
 def _schedule_problems(schedule: Schedule, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
-    problems = []
-    if not NAME_RE.match(schedule.name):
-        problems.append(f"name {schedule.name!r} {NAME_RULE}")
+    problems = [] if NAME_RE.match(schedule.name) else [f"name {schedule.name!r} {NAME_RULE}"]
+    return problems + _time_zone_problems(schedule.time_zone) + _starter_problems(schedule, project, agents, "looks at the clock (R39)")
+
+
+def _backlog_problems(backlog: Backlog, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
+    problems = [] if project.daily_limit else ["needs a daily_limit, because goals start while nobody is watching (R62)"]
+    return problems + _starter_problems(backlog, project, agents, "looks at the list (R61)")
+
+
+def _time_zone_problems(time_zone: str) -> list[str]:
     try:
-        ZoneInfo(schedule.time_zone)
+        ZoneInfo(time_zone)
     except (OSError, ValueError, LookupError):
-        problems.append(f"time_zone {schedule.time_zone!r} is not a time zone such as America/New_York")
-    target = agents.get(schedule.target)
-    if schedule.target not in project.agents:
-        problems.append(f"target {schedule.target!r} is not a listed agent")
+        return [f"time_zone {time_zone!r} is not a time zone such as America/New_York"]
+    return []
+
+
+def _starter_problems(starter: Schedule | Backlog, project: Project, agents: dict[str, AgentSpec], why: str) -> list[str]:
+    """What starts requests by itself needs a manager that is always there to do it."""
+    problems, target = [], agents.get(starter.target)
+    if starter.target not in project.agents:
+        problems.append(f"target {starter.target!r} is not a listed agent")
     elif target and not (target.is_manager and target.is_always_on):
-        problems.append(f"target {schedule.target!r} must be a manager that is always on: it looks at the clock (R39)")
-    if schedule.slack_channel and not any(channel.adapter == "slack" for channel in project.channels):
+        problems.append(f"target {starter.target!r} must be a manager that is always on: it {why}")
+    if starter.slack_channel and not any(channel.adapter == "slack" for channel in project.channels):
         problems.append("slack_channel needs the slack adapter under channels")
     return problems
 
@@ -158,6 +170,11 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
         issues.append(Issue("project.yaml schedules", "two schedules have the same name"))
     for i, schedule in enumerate(project.schedules):
         issues += [Issue(f"project.yaml schedules[{i}]", problem) for problem in _schedule_problems(schedule, project, active)]
+
+    if project.daily_limit:
+        issues += [Issue("project.yaml daily_limit", problem) for problem in _time_zone_problems(project.daily_limit.time_zone)]
+    if project.backlog:
+        issues += [Issue("project.yaml backlog", problem) for problem in _backlog_problems(project.backlog, project, active)]
 
     environment_files = sorted([*(root / ENVIRONMENTS_DIR).glob("*.yaml"), *(root / ENVIRONMENTS_DIR).glob("*.Dockerfile")])
     environments = _load_environments(environment_files, issues)

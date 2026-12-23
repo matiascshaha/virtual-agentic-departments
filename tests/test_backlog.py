@@ -1,0 +1,463 @@
+"""Goals that VD works through by itself (R61), and the daily limit that stops work nobody asked for at that moment (R62)."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from datetime import timedelta
+
+import pytest
+import yaml
+from conftest import make_backend, make_runtime
+from test_crashes import fail_once
+from test_flow import running
+from test_pull_requests import PASS, a_manager, a_worker, until
+
+from vdept.channels.backlog import BacklogCommands, after_the_word, parse
+from vdept.channels.terminal import send_reply, send_request
+from vdept.department.validate import validate
+from vdept.records.base import PERSON
+from vdept.runtime import backlog as goals
+from vdept.runtime.backlog import standing, start_next
+from vdept.runtime.daily_limit import over_limit
+from vdept.runtime.department import start
+from vdept.runtime.manager import OUTAGE_TRIES
+
+ZONE = "America/New_York"
+DONE = "## Success criteria\n\n- [x] review: ok\n"
+OFF = 1e9  # dollars that no test reaches
+
+
+@pytest.fixture(params=["memory", "real"])
+async def backend(request):
+    b = await make_backend(request, request.param, lock_seconds=2.0, ack_wait=3.0)
+    yield b
+    await b.close()
+
+
+def turn_on(department, usd: float = OFF, **backlog) -> None:
+    file = department / "project.yaml"
+    settings = {"daily_limit": {"usd": usd, "time_zone": ZONE}, "backlog": backlog}
+    file.write_text(yaml.safe_dump(yaml.safe_load(file.read_text()) | settings))
+
+
+def is_new(request) -> bool:
+    return "A person sent a new request" in request.prompt or "their list of work" in request.prompt
+
+
+async def finish(call, summary: str = "ok") -> str:
+    await call("update_plan", markdown=DONE)
+    return await call("finish", status="done", summary=summary)
+
+
+def goal_in(prompt: str) -> str:
+    return re.search(r"goal \w+", prompt)[0]
+
+
+async def add(rt, *texts: str) -> None:
+    for text in texts:
+        await rt.records.add_goal(text)
+
+
+async def statuses(rt) -> dict[str, str]:
+    return {request.text: request.status for request in (await rt.records.overview()).requests}
+
+
+async def told(rt) -> list[str]:
+    requests = [request.id for request in (await rt.records.overview()).requests]
+    return [message.text for message in await rt.records.messages(requests) if message.recipient == PERSON]
+
+
+async def ask(rt, words: str) -> str:
+    return await BacklogCommands(rt.backend, rt.project, rt.registry.managers()).answer(parse(words))
+
+
+# --- starting goals ---
+
+
+async def test_goals_run_in_order_one_at_a_time_and_once_with_three_copies(department, backend):
+    turn_on(department)
+    order, at_work, most = [], 0, 0
+
+    async def manager(request, call):
+        nonlocal at_work, most
+        at_work += 1
+        most = max(most, at_work)
+        order.append(goal_in(request.prompt))
+        await asyncio.sleep(0.1)
+        await finish(call)
+        at_work -= 1
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend)
+    await add(rt, "goal a", "goal b", "goal c", "goal d")
+    await ask(rt, "move 4 1")
+    stop = asyncio.Event()
+    tasks = start(rt, stop, ["manager"], copies=3)
+    try:
+        await until(lambda: len(order) == 4)
+        await until(lambda: is_empty(rt))
+    finally:
+        stop.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert order == ["goal d", "goal a", "goal b", "goal c"] and most == 1
+
+
+async def is_empty(rt) -> bool:
+    return not await rt.records.goals()
+
+
+async def test_a_goal_that_waits_for_an_answer_makes_room_until_five_wait(department, backend):
+    turn_on(department)
+
+    async def manager(request, call):
+        if is_new(request):
+            await call("message_human", text="Which one?", expects_reply=True)
+            return "waiting"
+        return await finish(call)
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend)
+    await add(rt, *(f"goal {name}" for name in "abcdef"))
+    async with running(rt, ["manager"]):
+
+        async def five_wait() -> bool:
+            now = await standing(rt.backend, rt.names, rt.registry.managers())
+            return len(now.waiting_for_person) == 5 and len(await told(rt)) == 5
+
+        await until(five_wait)
+        await asyncio.sleep(1)
+        assert "goal f" not in await statuses(rt)
+        shown = await ask(rt, "")
+        assert "Waits for you:" in shown and "asks: Which one?" in shown and "1. goal 6: goal f" in shown
+        assert "No goal starts now: 5 goals wait for you" in shown
+
+        first = (await rt.records.overview()).requests[-1]
+        await send_reply(rt.backend, rt.names, rt.registry.managers(), first.id, "The first")
+        await until(lambda: started(rt, "goal f"))
+    assert (await statuses(rt))["goal a"] == "done"
+
+
+async def started(rt, text: str) -> bool:
+    return text in await statuses(rt)
+
+
+async def test_a_goal_whose_pull_request_waits_for_the_person_makes_room(department, remotes, on_github, backend):
+    turn_on(department)
+    turns = []
+    one = a_manager(turns, "a")
+
+    async def manager(request, call):
+        if "goal b" in request.prompt:
+            return await finish(call, "goal b is done")
+        if "their list of work" in request.prompt:
+            request.prompt = request.prompt.replace("goal", "A person sent a new request", 1)
+        return await one(request, call)
+
+    rt, harness = make_runtime(department, {"manager": manager, "worker": a_worker}, backend, pulls_every=0.1)
+    harness.answers = lambda question: PASS
+    await add(rt, "goal a", "goal b")
+    async with running(rt):
+        await until(lambda: on_github.pulls)
+        await until(lambda: told_of(rt, "goal b is done"))
+        assert (await statuses(rt))["goal a"] != "done"
+        [pull] = on_github.pulls.values()
+        assert f"merge {pull['html_url']}" in await ask(rt, "")
+        on_github.merge(pull["number"])
+        await until(lambda: is_empty(rt))
+
+
+async def told_of(rt, text: str) -> bool:
+    overview = await rt.records.overview()
+    results = [member.task.result for member in overview.members]
+    return any(text in said for said in [*results, *await told(rt)])
+
+
+async def test_a_goal_that_was_saved_but_not_sent_is_not_started_again(department, backend, monkeypatch):
+    turn_on(department)
+    turns = []
+
+    async def manager(request, call):
+        turns.append(1)
+        return await finish(call)
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend)
+    await add(rt, "goal a")
+    fail_once(monkeypatch, rt, "send_saved")
+    with pytest.raises(ConnectionError):
+        await start_next(rt, "manager")
+    async with running(rt, ["manager"]):
+        await until(lambda: is_empty(rt))
+    assert len(turns) == 1 and len((await rt.records.overview()).requests) == 1
+
+
+async def test_a_restart_in_the_middle_goes_on_with_the_same_goal(department, backend):
+    turn_on(department)
+    order, first = [], asyncio.Event()
+
+    async def hangs(request, call):
+        first.set()
+        await asyncio.Event().wait()
+
+    async def manager(request, call):
+        order.append(goal_in(request.prompt))
+        return await finish(call)
+
+    rt, _ = make_runtime(department, {"manager": hangs}, backend)
+    await add(rt, "goal a", "goal b")
+    async with running(rt, ["manager"]):
+        await asyncio.wait_for(first.wait(), 30)
+    rt, _ = make_runtime(department, {"manager": manager}, backend)
+    async with running(rt, ["manager"]):
+        await until(lambda: is_empty(rt))
+    assert order == ["goal a", "goal b"]
+
+
+async def test_without_the_setting_or_for_another_role_nothing_starts(department):
+    rt, _ = make_runtime(department, {})
+    await add(rt, "goal a")
+    await start_next(rt, "manager")
+    assert await statuses(rt) == {}
+    assert "The backlog is off" in await ask(rt, "") and "The backlog is off" in await ask(rt, "add goal b")
+    turn_on(department)
+    rt, _ = make_runtime(department, {}, rt.backend)
+    await start_next(rt, "worker")
+    assert await statuses(rt) == {}
+    await start_next(rt, "manager")
+    assert list(await statuses(rt)) == ["goal a"]
+
+
+async def test_the_agent_knows_that_nobody_is_watching(department):
+    turn_on(department)
+    prompts = {}
+
+    async def manager(request, call):
+        prompts[goal_in(request.prompt)] = request.prompt
+        return await finish(call)
+
+    rt, _ = make_runtime(department, {"manager": manager})
+    await add(rt, "goal a")
+    async with running(rt, ["manager"]):
+        await send_request(rt.backend, rt.names, "manager", "goal asked")
+        await until(lambda: len(prompts) == 2)
+    assert "nobody is watching" in prompts["goal a"] and "nobody is watching" not in prompts["goal asked"]
+
+
+# --- the daily limit ---
+
+
+async def test_at_the_limit_a_worker_and_then_a_manager_wait(department, backend):
+    turn_on(department)
+    runs = []
+
+    async def manager(request, call):
+        if "goal asked" in request.prompt:
+            return await finish(call)
+        runs.append("manager")
+        if is_new(request):
+            reach_limit(len(runs) == 1)
+            return await call("assign_task", role="worker", task="Build it")
+        return await finish(call)
+
+    async def worker(request, call):
+        runs.append("worker")
+        reach_limit(len(runs) == 2)
+        return await call("finish_task", status="done", summary="built")
+
+    def reach_limit(now: bool) -> None:
+        rt.project.daily_limit.usd = 0.005 if now else OFF  # what one run costs is more
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend)
+    async with running(rt):
+        await send_request(rt.backend, rt.names, "manager", "goal asked")
+        await until(lambda: rt.spent)
+        await add(rt, "goal a", "goal b")
+        for so_far in (["manager"], ["manager", "worker"]):
+            await until(lambda: runs == so_far)  # noqa: B023
+            await asyncio.sleep(1.5)
+            assert runs == so_far
+            assert "No goal starts now: today's limit is reached" in await ask(rt, "")
+            reach_limit(False)
+        await until(lambda: is_empty(rt))
+    assert runs == ["manager", "worker", "manager"] * 2
+
+
+async def test_at_the_limit_what_the_person_asks_for_and_what_they_wrote_to_today_goes_on(department, backend):
+    turn_on(department, usd=0.005)
+    turns = []
+
+    async def manager(request, call):
+        turns.append(goal_in(request.prompt))
+        if is_new(request) and "goal a" in request.prompt:
+            return await call("message_human", text="Which one?", expects_reply=True)
+        return await finish(call)
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend)
+    goal = await rt.records.add_goal("goal a", "slack:T1:D1:1.0")
+    async with running(rt, ["manager"]):
+        await until(lambda: over_limit(rt))
+        await send_request(rt.backend, rt.names, "manager", "goal asked")
+        await until(lambda: "goal asked" in turns)
+        [goal] = await rt.records.goals()
+        await until(lambda: told_of(rt, "Today's limit is reached"))
+        assert turns == ["goal a", "goal asked"]
+        await send_reply(rt.backend, rt.names, rt.registry.managers(), goal.request_id, "The first")
+        await until(lambda: is_empty(rt))
+        await asyncio.sleep(0.5)
+    notices = [text for text in await told(rt) if "limit" in text]
+    assert len(notices) == 1 and "of $0.01" in notices[0] and ZONE in notices[0]
+
+
+# --- what the person hears ---
+
+
+async def test_while_claude_cannot_be_reached_one_goal_waits_and_goes_on_afterwards(department, backend):
+    turn_on(department)
+    is_down, attempts = True, []
+
+    async def manager(request, call):
+        attempts.append(goal_in(request.prompt))
+        if is_down:
+            raise RuntimeError("the model API is down")
+        return await finish(call)
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend, outage_delay=0.3)
+    await add(rt, "goal a", "goal b")
+    async with running(rt, ["manager"]):
+        await until(lambda: len(attempts) == 6)
+        assert set(attempts) == {"goal a"} and list(await statuses(rt)) == ["goal a"]
+        is_down = False
+        await until(lambda: is_empty(rt))
+    assert [("cannot go on right now" in text) for text in await told(rt)] == [True], "told once"
+
+
+async def test_a_goal_that_never_succeeds_is_blocked_in_the_end_and_the_next_one_starts(department):
+    turn_on(department)
+    attempts = []
+
+    async def manager(request, call):
+        if "goal b" in request.prompt:
+            return await finish(call)
+        attempts.append(1)
+        raise RuntimeError("something is broken")
+
+    rt, _ = make_runtime(department, {"manager": manager}, outage_delay=0.01)
+    await add(rt, "goal a", "goal b")
+    async with running(rt, ["manager"]):
+        await until(lambda: started(rt, "goal b"))
+    assert len(attempts) == 4 + OUTAGE_TRIES and "blocked: Manager turn failed" in await ask(rt, "")
+
+
+async def test_work_that_stops_without_a_result_is_not_forgotten(department, backend, monkeypatch):
+    monkeypatch.setattr(goals, "AT_REST", timedelta(seconds=0.5))
+    turn_on(department)
+
+    async def manager(request, call):
+        if "Go on" in request.prompt:
+            return await finish(call)
+        return "I have looked at it"
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend)
+    await add(rt, "goal a")
+    async with running(rt, ["manager"]):
+        await until(lambda: told(rt))
+        await asyncio.sleep(1.5)
+        assert [text.partition(" without")[0] for text in await told(rt)] == ["This work stopped"], "once, not each time VD looks"
+        [goal] = await rt.records.goals()
+        await send_reply(rt.backend, rt.names, rt.registry.managers(), goal.request_id, "Go on")
+        await until(lambda: is_empty(rt))
+
+
+@pytest.mark.parametrize("says_so", [True, False])
+async def test_a_pull_request_that_nobody_mentioned_is_named_once(department, remotes, on_github, monkeypatch, says_so):
+    monkeypatch.setattr(goals, "AT_REST", timedelta(seconds=0.5))
+    turn_on(department)
+
+    async def manager(request, call):
+        if is_new(request):
+            return await call("assign_task", role="worker", task="Write a.txt", repos=["backend"], name="a")
+        if says_so:
+            [url] = [pull["html_url"] for pull in on_github.pulls.values()]
+            await call("message_human", text=f"Please merge {url}")
+        return "waiting"
+
+    rt, harness = make_runtime(department, {"manager": manager, "worker": a_worker}, pulls_every=0.1)
+    harness.answers = lambda question: PASS
+    await add(rt, "goal a")
+    async with running(rt):
+        await until(lambda: told(rt))
+        await asyncio.sleep(1.5)
+    [pull] = on_github.pulls.values()
+    assert await told(rt) == [f"Please merge {pull['html_url']}" if says_so else f"Waiting for you to merge:\n- {pull['html_url']}"]
+
+
+# --- the commands ---
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("backlog", ("list", ())),
+        ("Backlog list", ("list", ())),
+        ("`backlog move 12 1`", ("move", ("12", "1"))),
+        ("backlog move goal 12 to 1", ("move", ("12", "1"))),
+        ("backlog add Add refunds\nin euros", ("add", ("Add refunds\nin euros",))),
+        ("backlog add: Add refunds", ("add", ("Add refunds",))),
+        ("backlog: Add refunds", ("add", ("Add refunds",))),
+        ("backlog: add refunds", ("add", ("add refunds",))),
+        ("backlog: remove the old page", ("add", ("remove the old page",))),
+        ("backlog change #12 Refunds in euros", ("change", ("12", "Refunds in euros"))),
+        ("backlog remove 12", ("remove", ("12",))),
+    ],
+)
+def test_the_commands_in_words(text, expected):
+    command = parse(after_the_word(text))
+    assert (command.name, command.args) == expected
+
+
+@pytest.mark.parametrize("text", ["backlog grooming is needed", "backlog remove", "backlog move 12", "backlog add"])
+def test_what_is_not_a_command(text):
+    assert parse(after_the_word(text)) is None
+
+
+@pytest.mark.parametrize("text", ["Clean up the backlog", "backlogs are long", "backlog-page is broken"])
+def test_a_message_that_only_mentions_it_is_an_ordinary_one(text):
+    assert after_the_word(text) is None
+
+
+async def test_the_answers_say_what_happened(department):
+    turn_on(department)
+    rt, _ = make_runtime(department, {})
+    assert "The backlog is empty" in await ask(rt, "")
+    assert await ask(rt, "add goal a") == "Added as goal 1, the next one."
+    assert await ask(rt, "add goal b") == "Added as goal 2, number 2 in line. To make it the next one: `backlog move 2 1`."
+    assert "Goal 2 is moved." in (moved := await ask(rt, "move 2 1")) and moved.index("goal b") < moved.index("goal a")
+    assert await ask(rt, "change 1 goal c") == "Goal 1 is changed." and "goal 1: goal c" in await ask(rt, "")
+    await start_next(rt, "manager")
+    assert "At work:\n- goal 2: goal b (`req-" in (shown := await ask(rt, "")) and "No goal starts now: 1 of 1 at work." in shown
+    assert "has started cannot be changed" in await ask(rt, "change 2 x")
+    assert "Its work goes on as `req-" in await ask(rt, "remove 2")
+    assert await ask(rt, "remove 1") == "Goal 1 is removed: goal c"
+    assert "No goal 1 is waiting" in await ask(rt, "remove 1")
+    assert "You can write:" in await ask(rt, "grooming")
+
+
+@pytest.mark.parametrize(
+    "settings, problem",
+    [
+        ({"backlog": {}}, "needs a daily_limit"),
+        ({"backlog": {"target": "worker"}}, "must be a manager that is always on"),
+        ({"backlog": {"target": "nobody"}}, "is not a listed agent"),
+        ({"backlog": {"slack_channel": "C7"}}, "needs the slack adapter"),
+        ({"backlog": {"at_once": 0}}, "at_once"),
+        ({"daily_limit": {"usd": 5, "time_zone": "New York"}}, "is not a time zone"),
+        ({"daily_limit": {"usd": 0, "time_zone": ZONE}}, "usd"),
+    ],
+)
+def test_wrong_settings_are_errors(department, settings, problem):
+    file = department / "project.yaml"
+    file.write_text(yaml.safe_dump(yaml.safe_load(file.read_text()) | settings))
+    assert problem in "\n".join(map(str, validate(department)[1]))
+
+
+def test_right_settings_are_not(department):
+    turn_on(department)
+    assert validate(department)[1] == []

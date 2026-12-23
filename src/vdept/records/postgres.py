@@ -169,6 +169,9 @@ class PostgresRecords:
             time_zone,
         )
 
+    async def started_by_itself(self, request_id: str) -> bool:
+        return bool(await self.pool.fetchval("select by_itself from requests where id = $1", request_id))
+
     async def may_wait(self, request_id: str, time_zone: str) -> bool:
         return bool(await self.pool.fetchval(f"select {STOPS_AT_LIMIT} from requests where id = $2", time_zone, request_id))
 

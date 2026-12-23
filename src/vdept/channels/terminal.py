@@ -36,12 +36,14 @@ async def send_request(
     channel: str = "cli",
     conversation: str | None = None,
     request_id: str | None = None,
+    by_itself: bool = False,
 ) -> str:
-    """Start a request. With the id of one that already started, nothing happens."""
+    """Start a request. With the id of one that already started, nothing happens. ``by_itself``: nobody asked for it right now, so
+    it waits when the daily limit is reached (R62)."""
     request_id = request_id or new_id("req")
     manager = Agent(id=new_id(token(target)), request_id=request_id, role=target, branch=f"{request_id}/main")
     task = Task(manager.id, text, {"channel": channel})
-    if await backend.records.create_request(text, manager, task, conversation):
+    if await backend.records.create_request(text, manager, task, conversation, by_itself):
         await send_saved(backend, names, (), task)
     return request_id
 

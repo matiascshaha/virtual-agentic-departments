@@ -676,7 +676,12 @@ async def test_a_message_adds_a_goal_once_and_a_reply_adds_to_its_text_once(reco
 
 async def test_what_was_spent_today_counts_a_run_without_a_cost_by_how_long_it_took(records):
     lock = await records.take(BOSS.id, "a")
-    for cost, limits in ((0.5, {}), (None, {}), (None, {"max_usd": 5.0, "max_seconds": 0.001}), (None, {"max_usd": 5.0, "max_seconds": 1e9})):
+    for cost, limits in (
+        (0.5, {}),
+        (None, {}),
+        (None, {"max_usd": 5.0, "max_seconds": 0.001}),
+        (None, {"max_usd": 5.0, "max_seconds": 1e9}),
+    ):
         run = a_run(**limits)
         await records.start_run(run, lock)
         await asyncio.sleep(0.01)

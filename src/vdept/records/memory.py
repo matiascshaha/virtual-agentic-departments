@@ -14,9 +14,9 @@ from zoneinfo import ZoneInfo
 from .base import (
     LOCK_SECONDS,
     MAIN,
+    PERSON,
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
-    PERSON,
     Agent,
     Goal,
     Lock,
@@ -157,6 +157,9 @@ class MemoryRecords:
     async def spent_today(self, time_zone: str) -> float:
         today = _start_of_day(time_zone)
         return sum((_cost(run) for run in self._runs.values() if run.result and run.started_at >= today), 0.0)
+
+    async def started_by_itself(self, request_id: str) -> bool:
+        return self._requests[request_id].by_itself
 
     async def may_wait(self, request_id: str, time_zone: str) -> bool:
         asked = self._asked.get(request_id)

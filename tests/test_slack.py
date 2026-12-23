@@ -110,7 +110,7 @@ async def backend(request):
 
 @asynccontextmanager
 async def connected(rt):
-    channel, client = await slack.connect(rt.backend, rt.names, rt.registry.managers(), "manager", "xoxb-1", "xapp-1")
+    channel, client = await slack.connect(rt.backend, rt.project, rt.registry.managers(), "manager", "xoxb-1", "xapp-1")
     delivering = asyncio.create_task(channel.deliver_forever())
     try:
         yield channel

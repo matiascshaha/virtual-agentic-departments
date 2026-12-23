@@ -232,6 +232,8 @@ class Records(Protocol):
     async def spent_today(self, time_zone: str) -> float:
         """What the runs that started today and have ended cost. An unknown cost is estimated from how long the run took."""
 
+    async def started_by_itself(self, request_id: str) -> bool: ...
+
     async def may_wait(self, request_id: str, time_zone: str) -> bool:
         """Whether a request stops at the limit: it started by itself, and the person has not written to it today."""
 

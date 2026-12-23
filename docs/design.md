@@ -548,12 +548,35 @@ to scan each change for secrets before it pushes it (R58).
 projects, each with its own repos, requests and records, and each channel maps its places, such as a Slack workspace,
 to a project, kept in the records. `project.yaml` is then to become `department.yaml`, which holds only the team (R13).
 
-**The recurring cleanup job (R39) has not run yet.** It is not an agent of the department. A GitHub
-workflow in the repo, `.github/workflows/maintenance.yml`, starts one Claude run every night. It calls
-a workflow in agent-commons that every repo shares, which loads the `codebase-maintenance` skill. A run
-does one job on the whole main branch and opens at most one pull request, which is checked like any
-other. This repo runs only the job for unused code so far. The `repo-setup` skill (R52) is to add the
-file to every repo a department creates. The manager does not know about these runs.
+**The nightly cleanup (R39) is decided, not built.** It is ordinary work: a schedule sends a manager a
+request, the manager gives each repo to a worker with the `codebase-maintenance` skill, and the change
+goes through the same checks, code review and pull request as any other. Only the schedule is new:
+
+```yaml
+schedules:                       # in project.yaml
+  - name: maintenance
+    at: "02:00"
+    time_zone: America/New_York
+    target: manager
+    slack_channel: C0123456789   # where it is told; leave it out to see it only in vd status
+    request: Do the dead-code job of the codebase-maintenance skill on each of our repos.
+```
+
+- **Who looks at the clock:** the manager's sweep, which runs every 10 seconds in every always-on
+  copy. So there is no new process to run or keep alive.
+- **Never twice:** the request's id is made from the schedule's name and the date, and a request is
+  saved before it is sent. When two copies are due at once, the second finds the id taken.
+- **Missed nights:** a schedule is due when today's time has passed and today's request does not
+  exist. If the machine was off at 02:00, it starts when the machine is back, once.
+- **One at a time:** nothing starts while the schedule's last request is not done. A manager's
+  request stays open until its pull requests are merged or closed, so work never piles up on the
+  person.
+- **In Slack:** the Slack channel opens a thread for the request and answers there, so a person can
+  write in it as in any other. Today a request always starts from a person's message, so this part of
+  the channel is new.
+
+A repo that no department works on can run the same skill from a GitHub workflow that agent-commons
+shares. This repo has that workflow, started by hand only.
 
 **The PR bot (R40) is a separate project.** Until it is there, a person reviews and merges the pull requests. The reviewer
 that used to be part of VD was removed on Dec 21, and the last version with

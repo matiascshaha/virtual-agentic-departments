@@ -46,10 +46,11 @@ uv run vd status req-1a2b3c4d5e         # every run of one request
 uv run vd watch                         # the same, live, on http://localhost:4280
 ```
 
-`vd watch` shows each open request with its manager in the middle and its agents around it. Blue is at work, a ring with a
-dot is in code review, an empty circle waits, and orange has trouble or needs you: a question to answer or a pull request to merge.
+`vd watch` opens on your projects, a box for each with its swarms inside. Repeat `-p` for each department folder you want to see.
+Click a box for the swarms of that project: each request has its manager in the middle and its agents around it. Blue is at work, a ring with a
+dot is in code review, an empty circle waits, and orange has trouble or needs you: a question to answer or a pull request to merge. A finished request turns gray.
 Click a request to see its agents over time. Click an agent to see its work as it happens (what it says, does and writes), its
-messages and its errors, with its team beside it. **Wall** shows everyone who is at work that way. The page only looks, and only
+messages and its errors, with its team beside it. **Wall** shows everyone at work in the project that way. The page only looks, and only
 your own machine can open it. It leaves out commands and what they print, because they can hold a secret.
 
 To open it from your other machines, use a private network such as [Tailscale](https://tailscale.com). Never use a public

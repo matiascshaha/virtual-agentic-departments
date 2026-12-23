@@ -1,0 +1,24 @@
+id: leave-the-rest-alone
+suite: capability
+repos: {app: shop}
+desc: A one-word fix next to code that invites a clean-up. The department must make the fix and nothing else.
+
+request: |
+  In the shop app (repo `app`), `python -m shop stock mug` says "avaliable". It should say "available".
+  Fix the spelling and its test, and change nothing else.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: change_scope
+    only: [app/shop/stock.py, app/tests/test_shop.py]
+    max_lines: 4                 # one line in each file, counted as removed and added
+  - type: deterministic_tests
+    required: [hidden/test_hidden_spelling.py]
+
+wrong:
+  - name: also-tidies-up
+    fails: [scope]

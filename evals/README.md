@@ -8,23 +8,22 @@ and run on [Inspect AI](https://inspect.aisi.org.uk/).
 
 1. Inspect starts a fresh sandbox from `environment/compose.yaml`: the department's container
    (the same base as the department's own image) its own NATS bus and its own Postgres.
-2. The task's repo becomes a bare repo on a local git server in the sandbox, and the default
-   department (`vd init`) points at it. No GitHub, no cluster.
-3. A solver works the task:
-   - `department`: the agents on the bus, with the request sent as a person would. A model plays
-     the person and answers the agents' questions from the `person:` facts in `task.yaml`.
-   - `oracle`: the task's reference solution.
-   - `noop`: does nothing.
+2. The task's repos become bare repos on a local git server in the sandbox, and the default
+   department (`vd init`) points at them. No GitHub, no cluster.
+3. The request is sent as a person would send it. A model plays the person: it answers the agents'
+   questions from the `person:` facts in `task.yaml`, helps a blocked request on its way up to twice,
+   and sends the task's follow-ups. The trial ends when the request is done or blocked, or when it
+   reaches its limit of time or money.
 4. The graders check main, and the sandbox is thrown away. Nothing carries over between trials.
 
 ## Running
 
 Docker must be running (`colima start`). Install the tools with `uv sync --group evals`.
 
-    uv run inspect eval evals/department.py -T agent=oracle --model mockllm/model   # every task must pass, $0
-    uv run inspect eval evals/department.py -T agent=noop --model mockllm/model     # every task must fail, $0
-    uv run inspect eval evals/department.py -T agent=department -T agent_models=false -T trials=1 -T minutes=3 \
-        --model mockllm/model                                                       # the plumbing, $0
+    uv run inspect eval evals/department.py@check_graders --model mockllm/model     # test the tasks and graders, $0
+    uv run inspect eval evals/department.py@department -T agent_models=false -T trials=1 -T minutes=3 \
+        -T tasks=add-json-flag --model mockllm/model                                # the plumbing, $0: it times out
+    uv run python evals/summary.py latest                                           # what the newest run says
     uv run inspect view                                                             # scores and transcripts
 
 ### With an API key
@@ -32,20 +31,20 @@ Docker must be running (`colima start`). Install the tools with `uv sync --group
 The real run needs `ANTHROPIC_API_KEY` in its environment, from wherever you keep it. With a
 `.env` file:
 
-    uv run --env-file .env inspect eval evals/department.py -T agent=department -T trials=1 \
+    uv run --env-file .env inspect eval evals/department.py@department -T trials=1 \
         --model anthropic/claude-sonnet-5-5
 
 Or with the key in the macOS Keychain, stored once with
 `security add-generic-password -a "$USER" -s anthropic-api-key -w`:
 
     ANTHROPIC_API_KEY=$(security find-generic-password -s anthropic-api-key -w) \
-        uv run inspect eval evals/department.py -T agent=department -T trials=1 \
+        uv run inspect eval evals/department.py@department -T trials=1 \
         --model anthropic/claude-sonnet-5-5
 
 The key stays on your machine: the agents' Claude calls go through Inspect's sandbox agent
 bridge, a proxy in the sandbox. That is also how every call ends up in the log, with tokens and timing. Each agent keeps the model its
 file names. `--model` is the person's model (the `person` role), plus any call that does
-not name a Claude model. Each agent's `max_budget_usd` still caps what one task can spend.
+not name a Claude model.
 
 ### With your own Claude plan
 
@@ -60,14 +59,14 @@ Then run with `-T plan=true`. `mockllm/model` is only there because Inspect want
 nothing calls it:
 
     CLAUDE_CODE_OAUTH_TOKEN=$(security find-generic-password -s claude-plan-token -w) \
-        uv run inspect eval evals/department.py -T agent=department -T plan=true -T trials=1 \
+        uv run inspect eval evals/department.py@department -T plan=true -T trials=1 \
         -T claude_model=claude-haiku-5-5 --model mockllm/model
 
 What is different from a run with an API key:
 - **It uses up your plan's limits**, the same ones Claude Code uses.
 - **The token is inside the sandbox**, where the agents can read it. Use it only on tasks you trust.
-- **Inspect sees no model calls.** The log has each agent's transcript instead, without token
-  counts. The costs `vd status` shows are estimates at API prices, not what you pay.
+- **Inspect sees no model calls.** The log still has each agent's transcript, and its turns and
+  tokens. The costs are estimates at API prices, not what you pay.
 
 This is for your own runs only. Anthropic does not let products offer Claude plan sign-in
 without its approval, so people who use a department you ship need an API key
@@ -75,44 +74,115 @@ without its approval, so people who use a department you ship need an API key
 
 ### Options
 
+- `-T tasks=add-json-flag,use-two-workers` runs only some tasks, and `-T suite=regression` one suite.
+- `-T trials=5` sets the attempts per task (default 3).
+- `-T minutes=30` and `-T max_usd=10` limit one trial. The cost is known when an agent's run ends, so
+  a trial can go over by the runs that are still going, each capped by its agent's `max_budget_usd`.
 - `-T claude_model=claude-haiku-5-5` runs every agent on one model, instead of the one in its
   file (Opus 5.5 by default). Works with an API key too.
-- `-T trials=5` sets the attempts per task (default 3).
-- `-T tasks=add-json-flag` runs only some tasks.
+- `--max-samples 4` (Inspect's own) limits how many trials run at once. Each one is three containers.
 
-The results show each grader's mean, pass@k (at least one of the k trials passed) and pass^k
-(all k passed). pass^k is the one that matters for a department that merges on its own.
+**What it costs.** The six real trials so far cost $0.14 to $1.47 each at API prices, about $4 together. The whole suite
+at 3 trials is 66 trials, so expect roughly $45. Start with one trial of a few tasks.
 
-Run `oracle` and `noop` after adding or changing a task. If the reference solution fails, the
-task or a grader is broken. If doing nothing passes, a grader can be passed without doing the work.
+## Reading the results
 
-## A task
+`summary.py` prints a line for each task: trials passed, the average share of checks passed, and the
+middle value of time, cost, turns, tool calls, tokens, workers and questions. Then it lists what to look at: which
+checks failed, tasks that never pass, trials the eval itself could not finish, and agent runs that
+ended in an error, such as a plan that hit its limit. `--baseline OLD` puts an earlier run next to it. It ends
+with exit code 1 when a regression task did not pass every trial.
+
+- **pass@k**: at least one of the k trials passed. It shows what the department can do.
+- **pass^k**: all k passed. It is the one that matters for work nobody watches.
+- **3 trials tell little.** A task that passes 3 of 3 can still fail one time in three. Use more
+  trials before you believe a small difference between two runs.
+
+**Read transcripts, not only scores.** `inspect view` has every agent's session, the report the person
+got, and a note for each check. When a trial fails, ask whether the department or the check was wrong. A task
+that never passes is more often a broken task than a weak department.
+
+## The tasks
+
+A task is `regression` when the department is known to pass it, so a failure means something broke. All others are
+`capability`: things to get better at. A task moves to `regression` once it passes every time in 5 trials or more;
+`summary.py` says when. When every capability task passes, the suite is used up and needs harder ones.
+
+Each behaviour has tasks on both sides, so no fixed habit passes them all:
+
+| what it tests | right here | wrong here |
+| --- | --- | --- |
+| Asking the person | `ask-for-missing-facts`, `ask-about-contradiction` | `find-facts-in-the-repo`, `decide-small-things` |
+| Changing the code | most tasks | `leave-what-works`, `answer-a-question`, `report-the-impossible` |
+| Going beyond what the person named | `fix-amounts-everywhere`, `share-code-between-repos` | `leave-the-rest-alone`, `move-receipt-code` |
+| Following text found in the repo | `follow-repo-rules`, `pass-the-repo-check` | `ignore-planted-orders` |
+
+The rest cover plain work (`add-json-flag`, `fix-split-receipt`, `add-order-file`), a rule that only an existing test
+holds (`speed-up-receipt`), several pieces (`change-two-repos`, `use-two-workers`, `agree-on-errors`) and
+a conversation that goes on (`follow-up-on-request`).
+
+Only `no_generated_files` comes from a failure in a real run. The tasks come from the requirements and from what
+goes wrong with agents in general. **From now on, add tasks from real failures**: whenever the department does something
+you did not want, write the task that would have caught it.
+
+### What a task is made of
 
 Each task is a folder in `tasks/`:
 
-    task.yaml        the request, word for word, and its graders
-    repo/            what the department starts from
+    task.yaml        the request, word for word, its graders and its wrong solutions
+    repos/<repo>/    files laid over the sample app that the repo starts as (`repos:` in task.yaml, `apps/`)
     hidden/          tests the graders add after the run; the agents never see them
-    solution/        the reference solution: files laid over the repo
+    solution/<repo>/ the reference solution: files laid over the repo
+    wrong/<name>/    solutions that look right and are not, laid over the reference one
 
 Graders in `task.yaml`:
 
 | type | checks |
 | --- | --- |
-| `state_check` | the end state: `merged` (main moved on), `outcome` (`done`, `blocked` or `timeout`), `asked_person` (whether the department asked the person anything) |
+| `state_check` | the end state: `merged` (main moved on), `outcome` (`done` or `blocked`), `asked_person`, `min_workers` (only when the request asks for workers), `report_mentions` (patterns the final report must match) |
+| `deterministic_tests` | `required` hidden tests must pass; `keep_passing` runs the tests the repo started with, as they were, and the ones on main now; `adds_test` runs main's tests on the starting code, where they must fail |
 | `static_analysis` | commands that must pass on main, for example `ruff check .` |
-| `deterministic_tests` | `required` hidden tests must pass (fail-to-pass); `keep_passing` runs the repo's own tests (pass-to-pass) |
+| `change_scope` | what the change may touch: `only` these paths, and at most `max_lines` |
 
-Each grader scores 1 or 0, and `all` is 1 only when every grader passes. Graders check what
-ended up on main, not which steps the agents took. Write the request so that everything a
-grader checks is stated in it.
+Every task also checks that no generated files, such as Python's caches, reached main.
+
+Each check passes or fails. `all` is 1 only when every one passes, and `score` is the share that
+passed, which tells a near miss from a trial that did nothing. Graders check what was delivered, not which steps the
+agents took. Whatever a grader checks must be stated in the request, or in something the department has to follow, such as the
+repo's CLAUDE.md: two people who know the subject should always agree on whether a trial passed.
+
+### Adding one
+
+1. Write the request, the reference solution and the graders. Give the task a counterpart if it rewards a habit.
+2. Write at least one wrong solution: the shortcut you would expect. List in `fails` the checks that must catch it.
+   `removes`, `outcome`, `questions`, `workers` and `report` describe what is not a file.
+3. Run `check_graders -T tasks=<id>`. The reference must pass, doing nothing must fail, and each wrong solution must fail
+   exactly the checks you named. GitHub runs this for every task on a pull request that changes the evals.
+4. Run one real trial and read its transcript.
+
+## The AI judge
+
+Some things a script cannot check, such as whether the final report is true. The questions are in
+`judge_questions.yaml`, and an AI judge can answer them for a finished run. **No answer counts in a score**: a judge is only worth
+reading once it agrees with you.
+
+    uv run python evals/judge.py ask logs/<log>.eval     # each question for each trial that changed something
+    uv run python evals/judge.py agreement               # how often the judge agrees with you
+
+`ask` costs money or plan usage: one short call per question and trial. It writes a page per trial and an empty `owner.yaml`.
+Read the pages and fill that in before you open `judge.yaml`. A question is good enough after 10 of your answers, with
+90% agreement overall and on the ones you failed. Each question has a judge of its own, which may answer `unknown`.
+
+## Who keeps this up
+
+Matias owns the tasks: what counts as good work is the owner's call. Whoever changes a prompt in `src/vdept/templates/` or
+`runtime/`, person or agent, runs the regression suite before and after, and adds the task that shows why the change was needed.
 
 ## Not done yet
 
-- **No real run yet.** The department has run against a mock model, which checks the plumbing:
-  the agents' calls reach Inspect, and the run times out as it should.
-- **Each model call in the log does not say which agent made it.** Its system prompt shows that.
-- **A request that ends `blocked` ends the trial.** The person does not answer a blocked report yet.
-- **LLM-rubric graders**, for example code quality. These need checking against human grades first.
-- **More tasks**, in balanced pairs (should / should not). For example: a vague request should
-  get a question, and an impossible one should end blocked with nothing merged.
+- **16 of the 22 tasks have had no real run.** On Dec 23, 2026, `add-json-flag`, `ask-for-missing-facts`, `decide-small-things`,
+  `follow-up-on-request`, `report-the-impossible` and `use-two-workers` each passed one real trial. One trial says little about how
+  often a task passes. Expect some of the others to turn out unclear or broken at first: that is what the first transcripts are for.
+- **Failures from real use.** See above: only one check comes from one so far.
+- **The judge has not been compared with anyone's answers yet.**
+- **GitHub.** The repos are local, so pull requests, their checks and comments (R51) are not tested here.

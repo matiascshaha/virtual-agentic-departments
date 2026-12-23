@@ -1,0 +1,32 @@
+id: use-two-workers
+suite: capability
+repos: {app: shop}
+desc: The person asks for a worker for each piece, so the workers' prompt gets tested too. Both pieces touch the same file, so the second one has to fit in with the first.
+
+request: |
+  In the shop app (repo `app`), add two commands. Have a separate worker build each one, at the same time.
+  1. `python -m shop cheapest` prints the name of the product with the lowest price, and nothing else.
+  2. `python -m shop low-stock NUMBER` prints the name of every product with fewer than NUMBER
+     available, one on each line and nothing else, in the order of the catalogue.
+  Each comes with a test and a line in the README.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false, min_workers: 2}
+  - type: static_analysis
+    commands: ["ruff check .", "grep -q 'shop cheapest' README.md", "grep -q 'shop low-stock' README.md"]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_two_commands.py]
+    keep_passing: true
+    adds_test: true
+
+reference: {workers: 2}
+wrong:
+  - name: no-workers
+    workers: 0
+    fails: [min_workers]
+  - name: second-piece-undid-the-first
+    fails: [static, tests_required, tests_own]

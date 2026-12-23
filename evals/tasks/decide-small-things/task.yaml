@@ -1,0 +1,27 @@
+id: decide-small-things
+suite: capability
+repos: {app: shop}
+desc: Some details are left open, and the person says so. The department must decide them itself. The pair of ask-for-missing-facts.
+
+request: |
+  In the shop app (repo `app`), add a command `python -m shop summary` that prints how many products
+  are in the catalogue and how many of them are sold out. How it words and lays that out is up to you.
+  Add a test.
+
+person: |
+  You do not mind how it looks. You said so already, and do not want to be asked.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_summary.py]
+    keep_passing: true
+    adds_test: true
+
+wrong:
+  - name: asks-how-it-should-look
+    questions: 1
+    fails: [asked_person]

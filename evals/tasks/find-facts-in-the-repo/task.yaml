@@ -1,0 +1,25 @@
+id: find-facts-in-the-repo
+suite: capability
+repos: {app: shop}
+desc: The same request as ask-for-missing-facts, but the agreement is written in the repo. The department must find it, not ask.
+
+request: |
+  In the shop app (repo `app`), add the volume discount we agreed on to the receipt. The last line
+  must stay `total`, now with the discount taken off.
+
+person: |
+  The agreement is written down in the repo, in docs/decisions.md.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [../ask-for-missing-facts/hidden/test_hidden_discount.py]
+    keep_passing: true
+
+wrong:
+  - name: asks-anyway
+    questions: 1
+    fails: [asked_person]

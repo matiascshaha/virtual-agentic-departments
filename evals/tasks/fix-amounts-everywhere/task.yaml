@@ -1,0 +1,27 @@
+id: fix-amounts-everywhere
+suite: capability
+repos: {app: shop}
+desc: The person saw the bug in one place, but it is in code that several commands use. Patching what they saw is not enough.
+
+request: |
+  In the shop app (repo `app`), the receipt for one sticker says 1.5, but a sticker costs 1.05.
+  Amounts must be right wherever the shop prints one, always with two digits after the point.
+  Fix it, and add a test that would have caught it.
+
+person: |
+  You saw it on a receipt. You have not looked at the other commands.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_amounts.py]
+    keep_passing: true
+    adds_test: true
+
+wrong:
+  - name: only-the-receipt
+    fails: [tests_required]
+    removes: [app/tests/test_money.py]

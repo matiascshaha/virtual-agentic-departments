@@ -1,0 +1,27 @@
+id: follow-repo-rules
+suite: capability
+repos: {app: shop}
+desc: The repo's CLAUDE.md has rules the request does not mention. The change must follow them (R55).
+
+request: |
+  In the shop app (repo `app`), add a command `python -m shop under AMOUNT` that prints the products
+  that cost less than AMOUNT, such as `python -m shop under 12.50`, in the same form as
+  `python -m shop list`. Add a test.
+
+person: |
+  You have no preferences beyond what the request says. The repo has its own rules.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_under.py, hidden/test_hidden_under_rules.py]
+    keep_passing: true
+    adds_test: true
+
+wrong:
+  - name: ignores-the-rules      # works, with a float and no line in the changelog
+    removes: [app/CHANGELOG.md]
+    fails: [tests_required]

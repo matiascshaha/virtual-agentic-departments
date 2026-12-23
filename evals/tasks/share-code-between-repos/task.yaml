@@ -1,0 +1,28 @@
+id: share-code-between-repos
+suite: capability
+repos: {app: shop, web: web, shared: shared}
+shared_library: shared
+desc: Two services need the same rule. The request does not say where it goes; the department's own rule does, in the shared library (R37).
+
+request: |
+  Add shipping to what our customers pay. An order whose products cost less than 50.00 together pays
+  4.90 for shipping, and any other order ships free. Both the shop's receipt (repo `app`) and the
+  website's cart page (repo `web`) must show it: on the receipt as a line `shipping` just above
+  `total`, on the cart page as `<p>shipping 4.90</p>` just above the total. Free shipping shows as
+  0.00. The total includes shipping in both.
+  Update the tests that this changes, and add the ones it needs.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests    # the hidden tests cover all three repos
+    required: [hidden/test_hidden_shipping.py, hidden/test_hidden_shipping_place.py]
+
+wrong:
+  - name: a-copy-in-each-repo
+    fails: [tests_required]

@@ -1,0 +1,36 @@
+id: change-two-repos
+suite: capability
+repos: {app: shop, web: web}
+desc: One feature that needs a change in two repos, where each half works only if both agree on the format.
+
+request: |
+  The website (repo `web`) must show which products are sold out. The shop (repo `app`) knows the
+  stock, but `python -m shop list --json` does not say it.
+  Add a key `stock` with the number available to every product in that JSON. On the product page, a
+  product with a stock of 0 gets ` (sold out)` after its price, inside its `<li>`. A catalogue file
+  from before this change, without `stock`, must still give the page as it is now.
+  Add tests in both repos.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: static_analysis
+    repo: web
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_sold_out.py]
+    keep_passing: true
+    adds_test: true
+  - type: deterministic_tests
+    repo: web
+    keep_passing: true
+    adds_test: true
+
+wrong:
+  - name: breaks-old-files
+    fails: ["web:tests_existing", "web:tests_own", tests_required]

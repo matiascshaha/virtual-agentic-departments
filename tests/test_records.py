@@ -690,6 +690,7 @@ async def test_what_was_spent_today_counts_a_run_without_a_cost_by_how_long_it_t
         await records.end_run(run.id, "failed", cost, lock=lock)
     await records.start_run(a_run(max_usd=5.0, max_seconds=0.001), lock)
     assert await records.spent_today(ZONE) == pytest.approx(5.5, abs=0.001), "the one that is still going has no cost yet"
+    await asyncio.sleep(0.01)  # longer than its limit
     await records.release(lock)
     assert await records.spent_today(ZONE) == pytest.approx(10.5, abs=0.001)
 

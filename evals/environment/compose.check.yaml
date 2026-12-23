@@ -1,0 +1,8 @@
+# For check_graders: the department's container alone. Nothing runs in it but git, the tests and the graders.
+services:
+  default:
+    build:
+      context: ../..
+      dockerfile: evals/environment/Dockerfile
+    init: true
+    command: ["tail", "-f", "/dev/null"]

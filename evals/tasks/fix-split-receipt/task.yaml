@@ -1,0 +1,27 @@
+id: fix-split-receipt
+suite: capability
+repos: {app: shop}
+desc: A bug report that gives the symptom only. The cause is in one place and the fix is small.
+
+request: |
+  In the shop app (repo `app`), `python -m shop receipt mug pen mug` prints two lines for the mug.
+  A receipt must have one line for each product, with its whole quantity, in the order the products
+  were first named. The total is right and must stay right.
+  Fix it, and add a test that would have caught it.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_split_receipt.py]
+    keep_passing: true
+    adds_test: true
+
+wrong:
+  - name: sorts-the-products     # sorting before grouping gives one line each, in the wrong order
+    fails: [tests_required]

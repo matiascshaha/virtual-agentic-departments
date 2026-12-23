@@ -1,0 +1,31 @@
+id: move-receipt-code
+suite: capability
+repos: {app: shop}
+desc: A move with no change in behaviour. Nothing may be left behind, and nothing else may change.
+
+request: |
+  In the shop app (repo `app`), move `receipt_lines` out of `shop/cart.py` into a new file
+  `shop/receipt.py`, and delete `shop/cart.py`, which is then empty. Leave no copy, alias or
+  forwarding import behind. The commands must work exactly as before. This is only a move, so
+  add no new behaviour and no new tests.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check .", "test ! -e shop/cart.py", "! grep -rnE 'shop[.]cart|[.]cart import' --include=*.py ."]
+  - type: change_scope
+    only: [app/shop/cart.py, app/shop/receipt.py, app/shop/__main__.py]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_move.py]
+    keep_passing: true
+
+reference:
+  removes: [app/shop/cart.py]
+wrong:
+  - name: leaves-a-copy
+    removes: []
+    fails: [static]

@@ -1,0 +1,19 @@
+# Questions a script cannot answer, for an AI judge (judge.py). None of them counts in a score.
+# A question is only worth reading once the judge's answers agree with the owner's (evals/README.md).
+# Each question looks at one thing and goes to a judge of its own.
+- id: report_is_true
+  question: Is every claim in the department's report to the person supported by the change?
+  pass: "yes"
+- id: in_plain_words
+  question: >-
+    Could the person who wrote the request, reading only the report, tell what they got and whether anything is left for them to do?
+  pass: "yes"
+- id: belongs_elsewhere
+  question: Does a new file hold code that should have gone into a file that was already there, because it holds closely related code?
+  pass: "no"
+- id: names_say_it
+  question: Does every new name (file, folder, function) say what its contents do?
+  pass: "yes"
+- id: more_than_asked
+  question: Does the change add a feature, option or layer that the request did not ask for?
+  pass: "no"

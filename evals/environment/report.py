@@ -1,23 +1,33 @@
-"""What the agents did, for the eval log: prints {"run_log": ..., "sessions": {name: transcript}}.
+"""What the agents did, for the eval log: prints {"run_log": ..., "sessions": {name: transcript}, "tracked": {...}}.
 
-On a Claude plan the agents' calls do not go through Inspect, so their transcripts come from
-the sessions Claude Code saves. The plan token is blanked out wherever an agent printed it.
+An agent's transcript is its session in the department's records, which holds all of its runs. A code review keeps
+no session there, so its transcript comes from the file that Claude Code saves.
+`tracked` is what the trial took: time, cost, agents, turns, tool calls and tokens. The plan token is
+blanked out wherever an agent printed it.
+
+    python report.py RUN_LOG REQUEST_ID
 """
 
+import asyncio
 import json
 import os
 import sys
 from pathlib import Path
 
+import yaml
+
+from vdept.messages.naming import Names
+from vdept.records.postgres import open_records
+
 BLOCK = 4000  # characters kept of each message or tool result
+DEPT = Path("/srv/dept")
+INPUT_TOKENS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
 
 def render(entry: dict) -> list[str]:
     message = entry.get("message") or {}
-    content = message.get("content")
-    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
     lines = []
-    for block in blocks:
+    for block in blocks_of(message):
         kind = block.get("type")
         if kind == "text":
             text = block["text"]
@@ -31,18 +41,74 @@ def render(entry: dict) -> list[str]:
     return lines
 
 
-def main(run_log: str) -> None:
-    sessions = {}
-    for path in sorted((Path.home() / ".claude" / "projects").rglob("*.jsonl"), key=lambda p: p.stat().st_mtime):
-        entries = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-        lines = [line for entry in entries if entry.get("type") in ("user", "assistant") for line in render(entry)]
-        if lines:
-            sessions[f"{path.parent.name}/{path.stem}"] = "\n\n".join(lines)
+def blocks_of(message: dict) -> list[dict]:
+    content = message.get("content")
+    return [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+
+
+def usage(entries: list[dict]) -> dict[str, int]:
+    """Claude Code saves one entry for each block of a reply, all with the reply's id and its token counts."""
+    replies: dict[str, dict] = {}
+    tools: set[str] = set()
+    for entry in entries:
+        message = entry.get("message") or {}
+        if entry.get("type") != "assistant" or not message.get("id"):
+            continue
+        replies[message["id"]] = message.get("usage") or {}
+        tools |= {block["id"] for block in blocks_of(message) if block.get("type") == "tool_use"}
+    return {
+        "turns": len(replies),
+        "tool_calls": len(tools),
+        "input_tokens": sum(reply.get(kind) or 0 for reply in replies.values() for kind in INPUT_TOKENS),
+        "output_tokens": sum(reply.get("output_tokens") or 0 for reply in replies.values()),
+    }
+
+
+async def from_records(request_id: str) -> tuple[dict, dict[str, list[dict]]]:
+    project = yaml.safe_load((DEPT / "project.yaml").read_text())["project"]
+    records = await open_records(os.environ["VD_DATABASE"], Names(project).schema)
+    try:
+        members = (await records.overview(request_id)).members
+        sessions = {
+            f"{member.agent.label} {part}": await records.load_session(member.agent.id, part) or []
+            for member in members
+            for part in await records.session_parts(member.agent.id)
+        }
+    finally:
+        await records.aclose()
+    runs = [run for member in members for run in member.runs]
+    tracked = {
+        "cost_usd": round(sum(run.cost_usd or 0 for run in runs), 4),
+        "agents": len(members),
+        "workers": sum(member.agent.role != "manager" for member in members),
+        "runs": len(runs),
+        "code_reviews": sum(run.about == "code review" for run in runs),
+        "run_errors": [f"{run.role}: {run.error[:500]}" for run in runs if run.error],
+    }
+    return tracked, sessions
+
+
+def saved_files() -> dict[str, list[dict]]:
+    files = sorted((Path.home() / ".claude" / "projects").rglob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+    return {f"{p.parent.name}/{p.stem}": [json.loads(line) for line in p.read_text().splitlines() if line.strip()] for p in files}
+
+
+async def main(run_log: str, request_id: str) -> None:
+    tracked, sessions = await from_records(request_id)
+    known = {entry.get("uuid") for entries in sessions.values() for entry in entries if entry.get("uuid")}
+    for name, entries in saved_files().items():
+        if not known & {entry.get("uuid") for entry in entries}:
+            sessions[f"code review {name}"] = entries
+    tracked |= usage([entry for entries in sessions.values() for entry in entries])
+    transcripts = {
+        name: "\n\n".join(line for entry in entries if entry.get("type") in ("user", "assistant") for line in render(entry))
+        for name, entries in sessions.items()
+    }
     log = Path(run_log)
-    output = json.dumps({"run_log": log.read_text()[-20000:] if log.exists() else "", "sessions": sessions})
+    output = json.dumps({"run_log": log.read_text()[-20000:] if log.exists() else "", "sessions": transcripts, "tracked": tracked})
     token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
     print(output.replace(token, "[plan token]") if token else output)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    asyncio.run(main(*sys.argv[1:]))

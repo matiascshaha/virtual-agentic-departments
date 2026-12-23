@@ -19,8 +19,8 @@ In short:
 - **Nothing is done on someone's word.** A change gets a pull request only once its repo's checks and a code
   review pass, and a manager can finish only when its success criteria pass on main. VD never merges on GitHub.
 - **Every run has limits, but the whole has not been measured yet.** Each model run is capped at
-  $5 and 30 minutes, with 3 retries after 5, 10 and 20 seconds. The department eval has not had a
-  real run, and only one of its tasks is complete.
+  $5 and 30 minutes, with 3 retries after 5, 10 and 20 seconds. The department eval has 22 tasks, and only
+  one of them has had a real run, a single trial.
 
 ## 1. A department is a folder of agents on a shared bus
 
@@ -486,12 +486,16 @@ git, against an in-memory bus and a real NATS server, with scripts in place of t
 for example, takeover after a hang, 4 attempts for a failing task, and a budget error tried once.
 
 **The department eval checks what ends up on main.** Built on Inspect AI, each trial runs in a fresh
-Docker sandbox, sends a request, and lets a model play the person. Graders then check main: did it
-move, how did the request end, do linters and hidden tests pass. Each task runs 3 trials of up to
-30 minutes; what counts is whether all of them pass.
+Docker sandbox, sends a request, and lets a model play the person. Graders then check what was delivered, not the steps:
+did main move, how did the request end, do linters and hidden tests pass, did anything change that should not have. Each
+task runs 3 trials of up to 30 minutes and $10; what counts is whether all of them pass. The 22 tasks come in pairs, so
+that asking, changing nothing and doing as told are each right in some and wrong in others.
 
-**The eval has not proven much yet.** The department eval has only run against a mock model, and
-only one of its four tasks, `add-json-flag`, is complete.
+**The graders are tested too.** Every task has a reference solution that must pass and wrong ones that must each fail
+exactly the checks they should. That needs no model, and runs on every pull request that changes the evals.
+
+**The eval has not proven much yet.** One task, `add-json-flag`, has passed one trial with real models (Dec 23): 65
+seconds, about $0.50 at API prices, and the manager did all of the work itself. The other 21 have never had a real run.
 
 ## 9. Not built yet
 
@@ -550,8 +554,8 @@ for sessions, which Postgres keeps instead (R32). Agents share one GitHub token,
 asks for one identity per agent.
 
 **How well the department does real work is still unknown.** Every mechanism above is covered by
-tests with scripted agents, but no real request has been run through the department eval. Those runs, more than this design, will show whether it
-holds up.
+tests with scripted agents, but only one real request has been run through the department eval. Those runs, more than this design, will show
+whether it holds up.
 
 ## Where it lives
 

@@ -230,7 +230,7 @@ class WorkerRunner:
                 "Your open pull requests, which get what you commit now:\n" + "\n".join(f"- repos/{p.repo}: {p.url}" for p in pulls)
             )
         if self.rt.project.context_repo:
-            lines.append(f"Context (requirements, specs, plans) is in context/{token(me.request_id)}/.")
+            lines.append(f"The plans and specs of this request are in context/{token(me.request_id)}/.")
         lines.append(f"Your agent id: {me.id}. Your manager's agent id: {manager.id}.")
         return "\n\n".join(lines)
 

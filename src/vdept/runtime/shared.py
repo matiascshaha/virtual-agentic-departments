@@ -230,7 +230,27 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "give them, and put them in your plan, so that workers can reach each other.",
             f"Limits: at most {limits.max_depth} levels of managers, and {limits.max_reports} agents per manager that have not reported back.",
         ]
+        if rt.project.context_repo:
+            rules += [
+                "context/requirements.md says how the whole project's software should behave: what people asked for, and rules of behavior "
+                "that agents settled while they built it. It says what is wanted, not what the code does today. Read it before you plan. "
+                "When a request changes what the software should do, write that in it and call save_requirements before you plan the work. "
+                "Use the requirements-doc skill for its form, but nobody is there to interview or to approve it: write only what was asked. "
+                "Add a column 'From' to its requirement tables: 'person' for what a person asked for, 'agent' for what agents settled. How "
+                "the code is written does not belong there, but in the repo's own instructions.",
+                "When a request contradicts a requirement from a person and does not say that it replaces it, ask with message_human which one "
+                "holds, with expects_reply. Leave the requirement as it is, do not build that part, and end your turn until they answer. A "
+                "requirement from an agent never stands in the way of what a person asks for: change it.",
+                "When a worker reports a new rule of behavior, add it as from an agent. When a person drops a request, take out what it "
+                "added to the requirements and put back what it changed.",
+            ]
     else:
+        if rt.project.context_repo:
+            rules.append(
+                "context/requirements.md, when there is one, says how the software should behave. Keep to it, and do not edit it. When you "
+                "settle a rule of behavior that it, your task and the plan leave open, such as what happens to a refund of zero, say so in "
+                "your finish_task summary: your manager writes it down."
+            )
         rules.append(
             "When the task is complete, call finish_task with status 'done' and a short summary of what you did and where. "
             "If you cannot continue without a decision, call finish_task with status 'blocked' and the question."

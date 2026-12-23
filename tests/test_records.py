@@ -590,3 +590,17 @@ async def test_the_live_page_gets_what_was_said_and_the_newest_steps(records):
     await records.save_session(lock, "helper", [{"uuid": "9", "n": 9}])
     entries = await records.last_entries([BOSS.id, "worker-1"], 2)
     assert {agent: [entry["n"] for entry in last] for agent, last in entries.items()} == {BOSS.id: [3, 4]}
+
+
+async def test_someone_who_only_looks_changes_nothing(database):
+    with pytest.raises(RecordsUnavailable, match="no records yet"):
+        await open_records(database, "vd_demo", only_look=True)
+    records = await open_records(database, "vd_demo")
+    await records.pool.execute("comment on schema vd_demo is 'another version'")
+    looking = await open_records(database, "vd_demo", only_look=True)
+    assert (await looking.overview()).requests == []
+    with pytest.raises(asyncpg.ReadOnlySQLTransactionError):
+        await looking.create_request("Build it", BOSS, Task(BOSS.id, "Build it"))
+    assert await records.pool.fetchval("select obj_description('vd_demo'::regnamespace)") == "another version"
+    await looking.aclose()
+    await records.aclose()

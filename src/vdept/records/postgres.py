@@ -521,21 +521,27 @@ async def _set_status(db: asyncpg.Connection, lock: Lock, status: Status) -> Non
         )
 
 
-async def open_records(url: str, schema: str, lock_seconds: float = LOCK_SECONDS) -> PostgresRecords:
+async def open_records(url: str, schema: str, lock_seconds: float = LOCK_SECONDS, *, only_look: bool = False) -> PostgresRecords:
     """Connect, and bring the project's tables up to date. Each project has a schema of its own.
 
     The schema's comment says which schema.sql it has. Without a change the tables are left alone, because changing
     one waits for everybody who uses it, and makes them wait.
+
+    With ``only_look`` the database refuses every change, and the tables stay as they are.
     """
+    settings = {"search_path": f'"{schema}"'} | ({"default_transaction_read_only": "on"} if only_look else {})
     try:
-        pool = await asyncpg.create_pool(
-            url, min_size=1, max_size=MOST_CONNECTIONS, timeout=CONNECT_SECONDS, server_settings={"search_path": f'"{schema}"'}
-        )
+        pool = await asyncpg.create_pool(url, min_size=1, max_size=MOST_CONNECTIONS, timeout=CONNECT_SECONDS, server_settings=settings)
     except (OSError, TimeoutError, ValueError, asyncpg.PostgresError) as e:
         raise RecordsUnavailable(
             "Cannot reach Postgres. Start one with `vd dev-server`, or pass --database / set VD_DATABASE. "
             f"({type(e).__name__}: {str(e) or 'no answer'})"
         ) from e
+    if only_look:
+        if await pool.fetchval("select to_regclass('requests')") is None:
+            await pool.close()
+            raise RecordsUnavailable("This project has no records yet. Start its agents first, with `vd run`.")
+        return PostgresRecords(pool, lock_seconds)
     tables = (resources.files("vdept") / "records" / "schema.sql").read_text()
     version = hashlib.sha256(tables.encode()).hexdigest()[:12]
     try:

@@ -500,7 +500,7 @@ def watch(
 
     async def main() -> None:
         try:
-            records = await open_records(database, Names(load_project(path.resolve()).project).schema)
+            records = await open_records(database, Names(load_project(path.resolve()).project).schema, only_look=True)
         except (ConfigError, RecordsUnavailable) as e:
             _fail(str(e))
         try:

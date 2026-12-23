@@ -189,7 +189,7 @@ VD looks at the GitHub Actions runs that pushes to main started, every 5 minutes
 to what failed, and the fix comes as a pull request for you to merge. If main fails already when you turn this on, it
 starts right away.
 
-- **One request for one failure.** What fails while that request is open is looked at when it is done, or after 24 hours.
+- **One request for one failure.** What fails while a manager works on that request is looked at when it is done, or after 24 hours.
 - **When the fix did not work,** the same manager goes on with its memory.
 - **At most 3 times in 24 hours for each repo.** The third time, the manager is told to explain to you what it could not fix.
 - **Not seen:** other CI services, runs that a push to main did not start, such as nightly ones, and a job that hangs until its `timeout-minutes`,

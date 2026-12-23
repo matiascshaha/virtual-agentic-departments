@@ -119,6 +119,11 @@ async def test_a_workflow_that_runs_now_is_waited_for_and_the_others_are_not(on_
     assert await failing() == ["Lint/style"]
 
 
+async def test_of_two_jobs_with_one_name_the_one_that_failed_counts(on_github):
+    on_github.add_run("failure", test="success", twice="failure")
+    assert await failing() == ["CI/test"]
+
+
 async def test_whether_a_job_passed_since(on_github):
     first = on_github.add_run("failure", linux="failure", mac="failure")
     on_github.add_run("failure", linux="success", mac="no machine")
@@ -131,6 +136,13 @@ async def test_whether_a_job_passed_since(on_github):
     assert await passed("mac", run_id=0), "too old to be read"
     first |= {"conclusion": "success"}
     assert await passed("mac"), "somebody started the same run again"
+
+
+async def test_many_runs_that_say_nothing_are_not_a_pass(on_github):
+    first = on_github.add_run("failure", mac="failure")
+    for _ in range(12):
+        on_github.add_run("cancelled", mac="cancelled")
+    assert not (await read_main("acme/backend", "main")).passed_since(first["workflow_id"], "mac", first["id"])
 
 
 # What is done about it
@@ -179,6 +191,16 @@ async def test_a_fix_that_did_not_work_goes_back_to_the_same_manager(rt, on_gith
     await asyncio.gather(*(watch_main(rt, "manager") for _ in range(3)))
     assert await requests(rt) == [request_id] and "again, or still" in await instructions(rt, request_id)
     assert len(await rt.records.main_failures("backend")) == 2
+
+
+async def test_an_older_failure_is_no_news_after_a_later_one_was_told(rt, on_github):
+    on_github.add_run("failure", mac="failure")
+    later = on_github.add_run("failure", mac="failure")
+    [request_id] = await look(rt)
+    await end(rt, request_id)
+    later["jobs"][0] |= {"conclusion": "cancelled", "steps": []}  # started again, and this time there was no machine
+    await look(rt)
+    assert await rt.records.request_status(request_id) == "done"
 
 
 async def test_a_failure_after_main_passed_is_a_new_request(rt, on_github):
@@ -339,8 +361,9 @@ async def test_a_late_report_does_not_end_what_the_manager_has_not_read_yet(rt, 
 
     rt.harness.scripts["manager"] = manager
     async with running(rt, ["manager"]):
-        await until(lambda: turns)
+        await until(lambda: len(turns) == 2)
     assert "again, or still" in turns[0]
+    assert "late" in turns[1] and "You were given this message before" not in turns[1]
 
 
 async def test_it_gets_a_thread_in_slack(department, on_github, backend, workspace):  # noqa: F811

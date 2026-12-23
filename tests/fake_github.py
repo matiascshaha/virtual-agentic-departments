@@ -163,7 +163,7 @@ class FakeGitHub:
     def comment(self, author: str, text: str, path: str, line: int | None) -> dict:
         return {"author": who(author), "authorAssociation": OWNED_BY.get(author, "NONE"), "body": text, "path": path, "line": line}
 
-    def add_run(self, conclusion: str | None, workflow: str = "CI", repo: str = "backend", **jobs: str) -> dict:
+    def add_run(self, conclusion: str | None, workflow: str = "CI", repo: str = "backend", twice: str = "", **jobs: str) -> dict:
         """A run on main. A job is its conclusion, or "no machine" for one that never started. Without a conclusion the run goes on."""
         run_id = next(self.ids)
         url = f"https://github.com/acme/{repo}/actions/runs/{run_id}"
@@ -184,7 +184,7 @@ class FakeGitHub:
                     "steps": [] if ended == "no machine" else [{"name": "Run tests"}],
                     "html_url": f"{url}/job/{number}",
                 }
-                for number, (name, ended) in enumerate(jobs.items())
+                for number, (name, ended) in enumerate([*jobs.items(), *([(next(iter(jobs)), twice)] if twice else [])])
             ],
         }
         self.runs.append(run)

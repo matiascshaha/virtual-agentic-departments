@@ -305,8 +305,10 @@ class ManagerAtWork:
             return False
         if "from" in task.details and task.status == "waiting" and env.task_id != task.id:
             # The manager had finished, and got a new task while older mail was still on its way, such as a late report. It reads
-            # the task first, or it could finish something it has not seen.
-            await delivery.nak(delay=rt.renew_every)
+            # the task first, or it could finish something it has not seen. The mail is sent anew, so that this does not count as a try.
+            await asyncio.sleep(rt.poll_timeout)
+            await rt.send(rt.names.mailbox(self.id), env)
+            await delivery.ack()
             return False
         await self.refresh_context()
         await self.sync_repos(me)

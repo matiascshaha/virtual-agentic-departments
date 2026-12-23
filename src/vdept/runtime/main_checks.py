@@ -38,9 +38,8 @@ async def look(rt: Runtime, event: WorkEvent, repo: Repo, on_github: str) -> Non
     checks = await read_main(on_github, repo.branch)
     failing = checks.failing
     earlier = await rt.records.main_failures(repo.name)
-    told = {job for failure in earlier for job in failure.jobs}
     jobs = [FailedJob(result.workflow_id, result.job, result.run_id) for result in failing]
-    if told.issuperset(jobs):
+    if all(was_told(job, earlier) for job in jobs):
         return
     today = [failure for failure in earlier if failure.seconds_ago < DAY_SECONDS]
     last = earlier[0] if earlier else None
@@ -67,6 +66,11 @@ async def look(rt: Runtime, event: WorkEvent, repo: Repo, on_github: str) -> Non
     if await rt.records.start_for_failure(failure, manager, task, event.conversation):
         await rt.send_saved(task)
         log.info("%s: started %s, because checks fail on %s of %s", event.target, manager.request_id, repo.branch, on_github)
+
+
+def was_told(job: FailedJob, earlier: list[MainFailure]) -> bool:
+    """Whether a manager heard of this failure, or of a later one of the same job."""
+    return any(job[:2] == known[:2] and job.run_id <= known.run_id for failure in earlier for known in failure.jobs)
 
 
 def describe(repo: Repo, on_github: str, failing: list[JobResult], *, is_again: bool, is_last_today: bool) -> str:

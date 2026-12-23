@@ -122,6 +122,7 @@ class JobResult:
 class MainChecks:
     results: list[JobResult]  # newest first
     unfinished: set[int]  # workflows whose newest run has not ended
+    run_ids: set[int]  # every run of the last MAIN_DAYS, also those that say nothing
 
     @property
     def failing(self) -> list[JobResult]:
@@ -138,9 +139,9 @@ class MainChecks:
 
     def passed_since(self, workflow_id: int, job: str, run_id: int) -> bool:
         """Whether a job that failed passed later, or in the same run when somebody started that again. One that is too old to
-        be read counts as passed."""
-        about = [result for result in self.results if result.workflow_id == workflow_id and result.run_id >= run_id]
-        return all(result.run_id != run_id for result in about) or any(r.passed and r.job in (None, job) for r in about)
+        be in the list counts as passed."""
+        later = [result for result in self.results if result.workflow_id == workflow_id and result.run_id >= run_id]
+        return run_id not in self.run_ids or any(result.passed and result.job in (None, job) for result in later)
 
 
 def github_name(url: str) -> str | None:
@@ -221,7 +222,7 @@ async def read_main(repo: str, branch: str) -> MainChecks:
             results += await _job_results(repo, run)
             if run["conclusion"] == "success":
                 break
-    return MainChecks(results, unfinished)
+    return MainChecks(results, unfinished, set(runs))
 
 
 async def _job_results(repo: str, run: dict[str, Any]) -> list[JobResult]:
@@ -237,6 +238,7 @@ async def _job_results(repo: str, run: dict[str, Any]) -> list[JobResult]:
     if not jobs:
         return [result("", False)]
     ran = [job for job in jobs if job["steps"] and job["conclusion"] in ("success", "failure", "timed_out")]  # no steps: it never started
+    ran.sort(key=lambda job: job["conclusion"] == "success")  # two jobs can have one name, and then the first one listed counts
     return [result("", True), *(result(job["name"], job["conclusion"] == "success", job["html_url"]) for job in ran)]
 
 

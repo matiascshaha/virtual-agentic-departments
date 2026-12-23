@@ -14,18 +14,23 @@
 body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 16px/1.4 "Instrument Sans", system-ui, sans-serif; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 :focus-visible { outline: 2px solid var(--work); outline-offset: 3px; border-radius: 6px; }
-header { padding: 22px 28px 6px; }
+header { padding: 22px 28px 6px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 24px; }
+header > div { min-width: 0; flex: 1 1 300px; }
+#views { display: flex; gap: 4px; }
+#views button { height: 44px; padding: 0 16px; border-radius: 22px; color: var(--dim); font-weight: 500; }
+#views [aria-pressed=true] { background: var(--ink); color: var(--bg); }
 h1 { margin: 0; font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -.01em; }
 h1 button { color: var(--you); border-bottom: 2px solid; }
 #sub { margin: 4px 0 0; min-height: 24px; color: var(--dim); }
-#sub button { color: var(--work); font-weight: 500; min-height: 32px; }
+#sub button { text-align: left; color: var(--work); font-weight: 500; min-height: 32px; }
 #stage { position: relative; flex: 1; min-height: 420px; overflow: hidden; }
+.wall#stage, .agent#stage { margin: 0 28px; }
 #lines { position: absolute; inset: 0; width: 100%; height: 100%; }
 #lines path { fill: none; stroke-linejoin: round; }
 .node, .title, .tick { position: absolute; left: 0; top: 0; white-space: nowrap; }
 .node { width: 0; height: 0; z-index: 2; }
 .node .hit { position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; display: grid; place-items: center; }
-.stream .hit, .left .hit, .right .hit { top: -13px; height: 26px; }
+.stream .hit, .agent .hit, .left .hit, .right .hit { top: -13px; height: 26px; }
 .node i { width: var(--size); height: var(--size); border-radius: 50%; border: 2.5px solid var(--dim); background: var(--bg); transition: width .3s, height .3s, background .3s; }
 .node .label { position: absolute; padding: 0 3px; font-size: 14px; text-shadow: 0 0 3px var(--bg), 0 0 3px var(--bg), 0 0 6px var(--bg); font-weight: 500; line-height: 1.25; }
 .node small { display: block; font-size: 13px; font-weight: 400; color: var(--dim); overflow: hidden; text-overflow: ellipsis; max-width: 210px; }
@@ -51,26 +56,45 @@ h1 button { color: var(--you); border-bottom: 2px solid; }
 .title:hover { text-decoration: underline; text-underline-offset: 3px; }
 .title small { display: block; font-size: 14px; font-weight: 400; color: var(--dim); }
 .tick { font-size: 13px; color: var(--dim); }
-#card { position: absolute; z-index: 5; width: 320px; max-width: calc(100% - 24px); padding: 16px 18px; background: var(--bg); border: 1px solid var(--ink); border-radius: 14px; overflow-wrap: anywhere; }
-#card h2 { margin: 0 32px 2px 0; font-size: 18px; }
-#card p { margin: 0 0 8px; }
-#card code { display: block; margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: 13px/1.4 ui-monospace, monospace; user-select: all; }
-#card a { color: var(--work); }
-#card ul { list-style: none; margin: 8px 0 0; padding: 0; font-size: 14px; }
-#card li { padding: 7px 0; border-top: 1px solid var(--line); }
-#card time { margin-right: 8px; color: var(--dim); font-variant-numeric: tabular-nums; }
-#close { position: absolute; right: 4px; top: 4px; width: 44px; height: 44px; font-size: 20px; }
+#wall { position: absolute; top: 0; right: 0; display: grid; gap: 14px; grid-auto-rows: 196px; }
+.tile { min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; overflow: hidden; cursor: pointer; }
+.tile:hover { border-color: var(--ink); }
+.tile.review { border-color: var(--work); }
+.tile.big { border: 2px solid var(--ink); cursor: auto; }
+.tile.fail, .tile.ask { border: 2px solid var(--you); }
+.tile > div { flex: none; }
+.about { padding-bottom: 6px; overflow-wrap: anywhere; }
+.tile:not(.big) .about { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.about button { font-weight: 600; }
+.about small { font-size: 13px; color: var(--dim); }
+.fail:not(.big) .about small, .ask:not(.big) .about small { color: var(--you); }
+.about h2 { margin: 0; font-size: 24px; line-height: 1.2; }
+.about p { margin: 0 0 4px; }
+.about a { color: var(--work); }
+.about code { display: block; margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: 13px/1.4 ui-monospace, monospace; user-select: all; }
+.tile > .log { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; font: 13px/1.55 "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; color: var(--dim); white-space: pre; }
+.log div { flex: none; overflow: hidden; text-overflow: ellipsis; }
+.log .say { color: var(--ink); }
+.log .add { color: var(--work); }
+.log .add::before { content: "+ "; }
+.log .do::before { content: "$ "; }
+.log .bad { color: var(--you); }
+.big .say { white-space: pre-wrap; overflow-wrap: anywhere; }
+.news:not(:empty) { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 14px; overflow-wrap: anywhere; }
+.news time { margin-right: 8px; color: var(--dim); font-variant-numeric: tabular-nums; }
+#quiet { margin: 0; color: var(--dim); }
+.agent .title small { font-size: 13px; }
 #done { padding: 10px 28px 20px; display: flex; flex-wrap: wrap; gap: 4px 28px; font-size: 14px; color: var(--dim); }
 #done button { min-height: 32px; text-align: left; }
 #done button:hover { color: var(--ink); }
 [hidden] { display: none !important; }
-@media (max-width: 560px) { header, #done { padding-inline: 16px; } h1 { font-size: 24px; } }
+@media (max-width: 560px) { .wall#stage, .agent#stage { margin: 0 16px; } header, #done { padding-inline: 16px; } h1 { font-size: 24px; } }
 @media (prefers-reduced-motion: reduce) { .node i { animation: none !important; } }
 </style>
 </head>
 <body>
-<header><h1 id="now">Looking at the records</h1><p id="sub"></p></header>
-<main id="stage"><svg id="lines" aria-hidden="true"></svg><div id="items"></div><section id="card" aria-label="Agent" hidden></section></main>
+<header><div><h1 id="now">Looking at the records</h1><p id="sub"></p></div><nav id="views" aria-label="View"></nav></header>
+<main id="stage"><svg id="lines" aria-hidden="true"></svg><div id="items"></div><section id="wall" aria-label="Work" hidden></section><p id="quiet"></p></main>
 <nav id="done" aria-label="Finished requests"></nav>
 <script src="/watch.js"></script>
 </body>

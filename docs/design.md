@@ -490,8 +490,10 @@ over, or VD is not running. A cost that nobody knows, after a crash, shows as `-
 how many are missing.
 
 **`vd watch` shows it live.** It serves one page on 127.0.0.1, which asks for the records every second and draws every open
-request as a swarm, or one request as a stream over time. It reads the same records as `vd status`, plus the messages and the
-newest tool in each working agent's session. A question counts as open until the person writes to the agent that asked. The page
+request as a swarm, one request as a stream over time, or agents at work as a wall. It reads the same records as `vd status`, plus the messages and the
+newest tool in each working agent's session. For the wall it also reads the newest 40 entries of those sessions, and shows what
+an agent says, the files it touches and the lines it writes. Commands, what they print, and what goes in a `.env` or key file stay
+out, because they can hold a secret. A question counts as open until the person writes to the agent that asked. The page
 has no sign-in, so it answers only when it is opened as localhost or a name
 you gave it (`--name`, for a private network), and its database connection is read-only.
 

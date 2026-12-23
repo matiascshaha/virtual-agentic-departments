@@ -1,10 +1,13 @@
-// Draws what /data says: every open request as a swarm, or one request as a stream over time (its id is in the address).
+// Draws what /data says. The address says what: every open request as a swarm (nothing), everyone at work as a wall (wall),
+// one request as a stream over time (its id), or one agent's work beside its team (its id).
 // Text from the records is always escaped: agents and strangers wrote it.
 "use strict";
 
 const EVERY = 1000; // milliseconds between two looks at the records
 const CROWD = 10; // more agents than this do not fit around a circle with their names, so they go in rows
 const ROW = 28;
+const LINES = 40; // of the chosen agent's work
+const LIST = 260; // how wide the team is beside the wall
 const AT_WORK = ["work", "review"];
 const NEEDS_YOU = ["ask", "merge"];
 const $ = (id) => document.getElementById(id);
@@ -17,14 +20,29 @@ const clock = (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "numeri
 let data = null;
 let lost = false; // whether the last look failed
 let received = 0; // when the last answer came, on this page's clock
-let chosen = null; // the id of the agent whose card is open
+let works = {}; // agent id to its newest work, line by line, for the agents on the wall
 let pulses = []; // messages on their way: {from, to, start}
 let seen = null; // ids of the messages that were there before
+let timer = 0;
 const at = {}; // agent id to where it is drawn now
 const elements = {}; // key to element
 
 const now = () => data.now + (performance.now() - received) / 1000;
-const focused = () => data?.requests.find((request) => request.id === location.hash.slice(1));
+const everyone = () => data.requests.flatMap((request) => request.agents);
+
+// What the address asks for. An agent or request that is gone shows the swarm.
+function view() {
+  const id = location.hash.slice(1), request = data.requests.find((r) => r.id === id || r.agents.some((agent) => agent.id === id));
+  if (request) return request.id === id ? { kind: "stream", request } : { kind: "agent", request, agent: request.agents.find((agent) => agent.id === id) };
+  return { kind: id === "wall" ? "wall" : "swarm" };
+}
+
+// Who has a tile, the chosen agent first. The others keep their order, so that a tile stays where it is.
+function onWall({ kind, request, agent }) {
+  if (kind !== "wall" && kind !== "agent") return [];
+  const busy = (one) => [...AT_WORK, "ask", "fail"].includes(one.state);
+  return kind === "wall" ? everyone().filter(busy) : [agent, ...request.agents.filter((one) => one !== agent && busy(one))];
+}
 
 async function look() {
   try {
@@ -36,10 +54,17 @@ async function look() {
     const messages = data.requests.flatMap((request) => request.messages);
     if (seen) for (const m of messages) if (!seen.has(m.id)) pulses.push({ from: m.from, to: m.to, start: received });
     seen = new Set(messages.map((m) => m.id));
+    const ids = onWall(view()).map((agent) => `agent=${encodeURIComponent(agent.id)}`);
+    if (ids.length) {
+      const work = await fetch(`/work?${ids.join("&")}`);
+      if (!work.ok) throw new Error(work.status);
+      works = await work.json();
+    }
   } catch {
     lost = true;
   }
-  setTimeout(look, EVERY);
+  clearTimeout(timer);
+  timer = setTimeout(look, EVERY);
 }
 
 const team = (request, id) => request.agents.filter((agent) => agent.manager === id);
@@ -150,6 +175,23 @@ function inRows(request, width, top, targets) {
   return 84 + longest * ROW + 40;
 }
 
+// The team of the chosen agent, as a list that says who reports to whom.
+function list(request, small) {
+  const top = small && !$("wall").hidden ? $("wall").offsetHeight + 20 : 0; // below the work on a small screen
+  const targets = {}, lines = [], step = request.agents.length > CROWD || small ? 34 : 48;
+  let row = 0;
+  const add = (agent, level) => {
+    targets[agent.id] = { x: 14 + level * 20, y: top + 80 + row++ * step, side: "right", size: 18, brief: step === 34, list: true };
+    for (const under of team(request, agent.id)) add(under, level + 1);
+  };
+  request.agents.filter((agent) => !agent.manager).forEach((agent) => add(agent, 0));
+  for (const agent of request.agents) {
+    const from = at[agent.manager], to = at[agent.id], works = AT_WORK.includes(agent.state);
+    if (from && to) lines.push(`<path d="M${from}V${to[1]}H${to[0]}" stroke="var(--${works ? "work" : "line"})" stroke-width="${works ? 2 : 1.5}"/>`);
+  }
+  return { targets, titles: [{ request, x: 0, y: top + 8, width: LIST - 20, left: true }], lines, ticks: [], height: top + 80 + row * step };
+}
+
 // Stream: one lane for each agent, its runs drawn over time. A long time in which nobody ran is cut short.
 function stream(request, width, room) {
   const lines = [], ticks = [], targets = {}, small = width < 700;
@@ -231,47 +273,50 @@ function write(node, html) {
   if (node.written !== html) node.innerHTML = node.written = html;
 }
 
-let before = 0, drawnFor = null;
+let before = 0, drawnFor = null; // the time and the address of the last drawing
 function draw(time) {
   requestAnimationFrame(draw);
   if (lost || !data) {
     if (lost) write($("sub"), "Cannot read VD's records. Trying again.");
     if (!data) return;
   }
-  const request = focused(), stage = $("stage"), view = request?.id ?? "";
-  const moved = drawnFor !== view, step = moved ? 1 : 1 - Math.exp(-Math.min(0.1, (time - before) / 1000) * 5);
+  const seeing = view(), { kind, request, agent: chosen } = seeing, stage = $("stage"), isStream = kind === "stream";
+  const moved = drawnFor !== location.hash, step = isStream || !drawnFor ? 1 : 1 - Math.exp(-Math.min(0.1, (time - before) / 1000) * 5);
   before = time;
-  drawnFor = view;
+  drawnFor = location.hash;
   if (moved) stage.style.height = "";
-  const width = stage.clientWidth, room = Math.max(420, innerHeight - $("done").offsetHeight - stage.offsetTop);
-  const picture = request ? stream(request, width, room) : swarm(width, room);
+  const width = stage.clientWidth, small = width < 700, room = Math.max(420, innerHeight - $("done").offsetHeight - stage.offsetTop);
+  const none = { targets: {}, titles: [], lines: [], ticks: [], height: 0 };
+  const picture = { swarm: () => swarm(width, room), stream: () => stream(request, width, room), agent: () => list(request, small), wall: () => none }[kind]();
+  const tall = wall(seeing, width, small);
   const used = new Set();
-  stage.className = request ? "stream" : "swarm";
+  stage.className = kind;
   stage.style.flex = "none";
-  stage.style.height = `${picture.height}px`;
+  stage.style.height = `${Math.max(picture.height, tall)}px`;
 
   for (const agent of data.requests.flatMap((r) => r.agents)) {
     const target = picture.targets[agent.id];
     if (!target) { delete at[agent.id]; continue; }
-    const p = (at[agent.id] ??= at[agent.manager] && !request ? [...at[agent.manager]] : [target.x, target.y]);
-    [target.x, target.y].forEach((goal, i) => { p[i] = request || Math.abs(goal - p[i]) < 0.3 ? goal : p[i] + (goal - p[i]) * step; });
+    const p = (at[agent.id] ??= at[agent.manager] && !isStream ? [...at[agent.manager]] : [target.x, target.y]);
+    [target.x, target.y].forEach((goal, i) => { p[i] = isStream || Math.abs(goal - p[i]) < 0.3 ? goal : p[i] + (goal - p[i]) * step; });
     const node = element(agent.id, "button", used), name = `<span>${esc(agent.name)}</span>`;
-    const says = agent.state !== "done" && !target.brief && !(request && width < 700) ? `<small>${esc(agent.doing)}</small>` : "";
-    node.className = `node ${agent.state} ${target.side}${agent.id === chosen ? " chosen" : ""}`;
+    const says = agent.state !== "done" && !target.brief && !(isStream && small) ? `<small>${esc(agent.doing)}</small>` : "";
+    node.className = `node ${agent.state} ${target.side}${agent === chosen ? " chosen" : ""}`;
     node.dataset.agent = agent.id;
     node.style.transform = `translate(${p[0]}px,${p[1]}px)`;
     node.style.setProperty("--size", `${target.size}px`);
-    node.style.setProperty("--room", `${(target.side === "left" ? target.x : width - target.x) - 24}px`);
+    node.style.setProperty("--room", `${(target.side === "left" ? target.x : (target.list && !small ? LIST : width) - target.x) - 24}px`);
     node.setAttribute("aria-label", `${agent.name}: ${agent.doing || agent.state}`);
     const hide = target.first && ["idle", "wait"].includes(agent.state);
     write(node, `<span class="hit"><i></i></span>${hide ? "" : `<span class="label">${target.first && says ? says : name + says}</span>`}`);
   }
-  for (const { request: r, x, y, width: wide } of picture.titles) {
+  for (const { request: r, x, y, width: wide, left } of picture.titles) {
     const title = element(`title ${r.id}`, "button", used), working = r.agents.filter((agent) => AT_WORK.includes(agent.state)).length;
     title.className = "title";
     title.dataset.request = r.id;
     title.style.maxWidth = `${wide}px`;
-    title.style.transform = `translate(${x}px,${y}px) translateX(-50%)`;
+    title.style.transform = `translate(${x}px,${y}px)${left ? "" : " translateX(-50%)"}`;
+    title.style.textAlign = left ? "left" : "";
     write(title, `${esc(r.text)}<small>${count(working, "agent")} working, ${money(r.agents)}</small>`);
   }
   picture.ticks.forEach((tick, i) => {
@@ -282,12 +327,11 @@ function draw(time) {
   });
   for (const key of Object.keys(elements)) if (!used.has(key)) { elements[key].remove(); delete elements[key]; }
   write($("lines"), picture.lines.join(""));
-  words(request);
-  card(width, picture.height);
+  words(seeing);
 }
 
-function words(request) {
-  const agents = (request ? [request] : data.requests).flatMap((r) => r.agents);
+function words({ kind, request, agent: chosen }) {
+  const agents = kind === "stream" ? request.agents : everyone();
   const working = agents.filter((agent) => AT_WORK.includes(agent.state)).length;
   const asks = agents.filter((agent) => agent.state === "ask").length, merges = agents.filter((agent) => agent.state === "merge").length;
   const parts = [
@@ -296,44 +340,77 @@ function words(request) {
   ].filter(Boolean);
   const open = data.requests.filter((r) => !r.is_done).length;
   write($("now"), [`${working ? count(working, "agent") : "No agents"} working`, ...parts].join(", "));
-  if (!lost)
-    write($("sub"), request ? `<button data-back>All requests</button> &nbsp; ${esc(request.text)} &nbsp; ${money(request.agents)}` : open ? "" : 'Nothing is open. Send a request with <b>vd ask "..."</b>');
+  write($("views"), [["swarm", "Swarm"], ["wall", "Wall"]].map(([name, text]) => `<button data-view="${name}" aria-pressed="${kind === name || (kind === "agent" && name === "wall")}">${text}</button>`).join(""));
+  if (!lost) {
+    const path = request ? [`<button data-view="swarm">All requests</button>`, chosen ? `<button data-request="${esc(request.id)}">${esc(short(request.text))}</button>` : `${esc(short(request.text))} &nbsp;${money(request.agents)}`] : [];
+    if (chosen) path.push(esc(chosen.name));
+    write($("sub"), path.join(" / ") || (open ? "" : 'Nothing is open. Send a request with <b>vd ask "..."</b>'));
+  }
   const done = data.requests.filter((r) => r.is_done);
-  write($("done"), request ? "" : done.map((r) => `<button data-request="${esc(r.id)}">${esc(short(r.text))} &nbsp;${money(r.agents)}</button>`).join(""));
+  write($("done"), kind !== "swarm" ? "" : done.map((r) => `<button data-request="${esc(r.id)}">${esc(short(r.text))} &nbsp;${money(r.agents)}</button>`).join(""));
 }
 
-function card(width, height) {
-  const box = $("card"), request = data.requests.find((r) => r.agents.some((agent) => agent.id === chosen)), p = at[chosen];
-  box.hidden = !request || !p;
-  if (box.hidden) return;
-  const agent = request.agents.find((a) => a.id === chosen);
-  const failed = agent.runs.filter((run) => run.error).slice(-2).map((run) => ({ at: run.start, text: run.error }));
-  const who = (id) => data.requests.flatMap((r) => r.agents).find((a) => a.id === id)?.name ?? (id === "person" ? "You" : id);
-  const said = request.messages.filter((m) => [m.from, m.to].includes(chosen) && m.text !== agent.doing).slice(-3).map((m) => ({ at: m.at, text: `${who(m.from)} to ${who(m.to)}: ${m.text}` }));
+// The wall: a tile for each agent at work, or a big one for the chosen agent with its team's beside it. Returns its height.
+function wall(seeing, width, small) {
+  const box = $("wall"), { kind, request, agent: chosen } = seeing, agents = kind === "agent" && small ? [chosen] : onWall(seeing);
+  box.hidden = kind !== "wall" && kind !== "agent";
+  if (box.hidden) return 0;
+  const left = chosen && !small ? LIST : 0, wide = width - left, columns = small ? 1 : wide < 620 ? 2 : wide < 1300 ? 3 : 4;
+  const others = agents.length - 1, rows = chosen && columns === 3 && others > 2 && others < 5 ? others : 2;
+  box.style.left = `${left}px`;
+  box.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+  const tiles = new Map([...box.children].map((tile) => [tile.dataset.agent, tile]));
+  agents.forEach((agent, i) => {
+    let tile = tiles.get(agent.id);
+    if (!tile) {
+      tile = document.createElement("article");
+      tile.dataset.agent = agent.id;
+      tile.innerHTML = '<div class="about"></div><div class="log"></div><div class="news"></div>';
+    }
+    tiles.delete(agent.id);
+    if (box.children[i] !== tile) box.insertBefore(tile, box.children[i] ?? null);
+    const isBig = agent === chosen, [about, log, news] = tile.children;
+    tile.className = `tile ${agent.state}${isBig ? " big" : ""}`;
+    tile.style.gridArea = isBig ? `span ${rows} / span ${Math.min(2, columns)}` : "";
+    write(about, isBig ? aboutChosen(agent) : `<button>${esc(agent.name)}</button> <small>${esc(agent.doing)}</small>`);
+    write(log, (works[agent.id] ?? []).slice(isBig ? -LINES : -9).map(([what, text]) => `<div class="${what}">${esc(text) || " "}</div>`).join("") || `<div>${agent.runs.length ? "Nothing to show yet" : "Has not started"}</div>`);
+    write(news, isBig ? newsOf(request, agent) : "");
+  });
+  for (const tile of tiles.values()) tile.remove();
+  write($("quiet"), agents.length ? "" : "Nobody is at work right now.");
+  return Math.max(box.offsetHeight, 60);
+}
+
+function aboutChosen(agent) {
   const link = /^https:\/\//.test(agent.pull ?? "") ? `<p><a href="${esc(agent.pull)}" target="_blank" rel="noreferrer">Open the pull request</a></p>` : "";
   const reply = agent.state === "ask" ? `<p>Answer in a terminal:</p><code>vd reply --to ${esc(agent.id)} "..."</code>` : "";
-  const news = [...failed, ...said].sort((a, b) => b.at - a.at).map((item) => `<li><time>${clock(item.at)}</time>${esc(item.text)}</li>`).join("");
-  write(box, `<button id="close" aria-label="Close">×</button><h2>${esc(agent.name)}</h2><p>${esc(agent.doing)}</p>${reply}${link}<ul>${news}<li>${count(agent.runs.length, "run")}, ${money([agent])}</li></ul>`);
-  const beside = p[0] + 360 > width ? p[0] - 350 : p[0] + 30;
-  box.style.left = `${Math.max(12, Math.min(width - box.offsetWidth - 12, beside))}px`;
-  box.style.top = `${Math.max(8, Math.min(height - box.offsetHeight - 8, p[1] - 60))}px`;
+  return `<h2>${esc(agent.name)}</h2><p>${esc(agent.doing)}</p>${reply}${link}<small>${count(agent.runs.length, "run")}, ${money([agent])}</small>`;
 }
 
-document.addEventListener("click", (event) => {
-  const on = (selector) => event.target.closest(selector);
-  if (on("#close")) chosen = null;
-  else if (on("#card")) return;
-  else if (on("[data-back]")) { location.hash = ""; chosen = null; }
-  else if (on("[data-request]")) { location.hash = on("[data-request]").dataset.request; chosen = null; }
-  else if (on("[data-next]")) next(on("[data-next]").dataset.next);
-  else chosen = on("[data-agent]") && on("[data-agent]").dataset.agent !== chosen ? on("[data-agent]").dataset.agent : null;
-});
-document.addEventListener("keydown", (event) => { if (event.key === "Escape") chosen = null; });
+function newsOf(request, agent) {
+  const failed = agent.runs.filter((run) => run.error).slice(-2).map((run) => ({ at: run.start, text: run.error }));
+  const who = (id) => everyone().find((one) => one.id === id)?.name ?? (id === "person" ? "You" : id);
+  const said = request.messages.filter((m) => [m.from, m.to].includes(agent.id) && m.text !== agent.doing).slice(-3).map((m) => ({ at: m.at, text: `${who(m.from)} to ${who(m.to)}: ${m.text}` }));
+  return [...failed, ...said].sort((a, b) => a.at - b.at).map((item) => `<div><time>${clock(item.at)}</time>${esc(item.text)}</div>`).join("");
+}
 
+const go = (id) => { location.hash = id; };
+
+document.addEventListener("click", (event) => {
+  const on = (name) => event.target.closest(`[data-${name}]`)?.dataset[name];
+  if (event.target.closest("a, code")) return;
+  if (on("view")) go(on("view") === "wall" ? "wall" : "");
+  else if (on("request")) go(on("request"));
+  else if (on("next")) next(on("next"));
+  else if (on("agent") && !event.target.closest(".big")) go(on("agent"));
+});
+document.addEventListener("keydown", (event) => { if (event.key === "Escape" && location.hash) go(""); });
+addEventListener("hashchange", () => { scrollTo(0, 0); look(); });
+
+// Opens the next agent that needs the person.
 function next(state) {
-  const request = focused(), agents = (request ? [request] : data.requests).flatMap((r) => r.agents).filter((agent) => agent.state === state);
-  chosen = agents[(agents.findIndex((agent) => agent.id === chosen) + 1) % agents.length]?.id ?? null;
-  elements[chosen]?.scrollIntoView({ block: "center", behavior: "smooth" });
+  const { kind, request, agent: chosen } = view(), agents = (kind === "stream" ? request.agents : everyone()).filter((agent) => agent.state === state);
+  if (agents.length) go(agents[(agents.indexOf(chosen) + 1) % agents.length].id);
 }
 
 look();

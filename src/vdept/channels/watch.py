@@ -1,5 +1,5 @@
-"""The live page (R36): each open request with its agents, what every agent does now, and how the work went. It reads only
-the records (R48), and changes nothing.
+"""The live page (R36): each open request with its agents, what every agent does now, its work as it happens, and how it
+went. It reads only the records (R48), and changes nothing.
 
 It answers on this machine only, because it shows what people asked for and has no sign-in. To open it from another
 machine, pass it on over a private network and name the address with `vd watch --name`.
@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from importlib import resources
 from pathlib import PurePath
 from typing import Any
+from urllib.parse import parse_qs
 
 from ..records.base import PERSON, Member, Message, Overview, Pull, Records, Run
 from ..records.describe import first_line
@@ -23,6 +24,9 @@ from ..records.describe import first_line
 log = logging.getLogger(__name__)
 
 ENTRIES = 40  # how far back in a session to look for what the agent does now
+LINES = 60  # of an agent's work, on the wall
+LINE = 200  # characters
+SECRET_FILES = (".env", ".pem", ".key")  # their name is shown, never what is in them
 HEAD_SECONDS = 10
 HOSTS = {"localhost", "127.0.0.1"}  # another name can mean that a website is trying to read the page through the browser
 FILES = {"/": ("watch.html", "text/html"), "/watch.js": ("watch.js", "text/javascript")}
@@ -52,17 +56,22 @@ async def serve(records: Records, port: int, names: Collection[str] = ()) -> asy
 async def _respond(records: Records, head: str, hosts: Collection[str]) -> tuple[str, str, bytes]:
     first, *lines = head.split("\r\n")
     method, _, target = first.partition(" ")
-    path = target.partition(" ")[0].partition("?")[0]
+    path, _, query = target.partition(" ")[0].partition("?")
     host = next((line.partition(":")[2].strip() for line in lines if line.lower().startswith("host:")), "")
     if host.partition(":")[0] not in hosts:
         return "403 Forbidden", "text/plain", b"Open this page as localhost."
-    if method != "GET" or path not in {*FILES, "/data"}:
+    if method != "GET" or path not in {*FILES, "/data", "/work"}:
         return "404 Not Found", "text/plain", b"Not found."
     if path in FILES:
         name, kind = FILES[path]
         return "200 OK", kind, (resources.files("vdept") / "channels" / name).read_bytes()
     try:
-        return "200 OK", "application/json", json.dumps(await look(records)).encode()
+        if path == "/work":
+            sessions = await records.last_entries(parse_qs(query).get("agent", []), ENTRIES)
+            shown: Any = {agent_id: work(entries) for agent_id, entries in sessions.items()}
+        else:
+            shown = await look(records)
+        return "200 OK", "application/json", json.dumps(shown).encode()
     except Exception:  # the page says so and asks again; the database may come back
         log.exception("could not read the records")
         return "503 Service Unavailable", "text/plain", b"Cannot read the records."
@@ -190,3 +199,31 @@ def _tool(name: str, given: dict[str, Any]) -> str:
     if name in ("Grep", "Glob"):
         return "Searching the code"
     return name.rpartition("__")[2].replace("_", " ").capitalize()
+
+
+def work(entries: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """An agent's newest work, line by line: what it says ("say"), does ("do") and writes ("add"), and what fails ("bad").
+
+    Commands and what they print stay out, because they can hold a secret.
+    """
+    lines: list[tuple[str, str]] = []
+    for entry in entries:
+        content = (entry.get("message") or {}).get("content")
+        for block in content if isinstance(content, list) else []:
+            if entry.get("type") == "user" and block.get("type") == "tool_result" and block.get("is_error"):
+                lines.append(("bad", "That did not work"))
+            elif entry.get("type") == "assistant" and block.get("type") == "text":
+                lines += [("say", line) for line in str(block.get("text") or "").splitlines() if line.strip()]
+            elif entry.get("type") == "assistant" and block.get("type") == "tool_use":
+                name, given = block.get("name") or "", block.get("input") or {}
+                lines.append(("do", _tool(name, given)))
+                lines += [("add", line) for line in _written(name, given).splitlines()]
+    return [(kind, line[:LINE]) for kind, line in lines[-LINES:]]
+
+
+def _written(name: str, given: dict[str, Any]) -> str:
+    field = {"Edit": "new_string", "Write": "content", "NotebookEdit": "new_source"}.get(name)
+    file = PurePath(str(given.get("file_path") or "")).name
+    if not field or file.startswith(SECRET_FILES) or file.endswith(SECRET_FILES):
+        return ""
+    return str(given.get(field) or "")

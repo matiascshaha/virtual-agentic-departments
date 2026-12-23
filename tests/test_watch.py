@@ -8,8 +8,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from vdept.channels.watch import action, describe, serve
-from vdept.records.base import PERSON, Agent, Member, Message, Overview, Pull, Request, Run, Task
+from vdept.channels.watch import LINES, action, describe, serve, work
+from vdept.records.base import MAIN, PERSON, Agent, Member, Message, Overview, Pull, Request, Run, Task
 from vdept.records.memory import MemoryRecords
 
 START = datetime(2026, 12, 18, 12, tzinfo=UTC)
@@ -93,6 +93,30 @@ def test_what_an_agent_does_is_its_newest_tool():
     assert action([]) == action([{"type": "assistant", "message": {"content": "Hi"}}]) == "Thinking"
 
 
+def test_the_wall_shows_what_an_agent_says_and_writes_but_nothing_that_can_hold_a_secret():
+    failed = {"type": "user", "message": {"content": [{"type": "tool_result", "is_error": True, "content": "token=abc"}]}}
+    entries = [
+        {"type": "user", "message": {"content": "Build it"}},
+        used("Edit", file_path="/a/b.py", old_string="x", new_string="def b():\n    return 1"),
+        used("Bash", command="curl -H 'token: abc'", description="Call it"),
+        failed,
+        used("Write", file_path="/a/.env", content="TOKEN=abc"),
+        used("Write", file_path="/a/prod.pem", content="abc"),
+    ]
+    assert [line for line in work(entries) if line != ("say", "Now")] == [
+        ("do", "Editing b.py"),
+        ("add", "def b():"),
+        ("add", "    return 1"),
+        ("do", "Call it"),
+        ("bad", "That did not work"),
+        ("do", "Editing .env"),
+        ("do", "Editing prod.pem"),
+    ]
+    long = work([used("Write", file_path="a.txt", content="\n".join("y" * 5000 for _ in range(500)))])
+    assert len(long) == LINES and max(len(text) for _, text in long) == 200
+    assert work([{"type": "summary"}, {"type": "assistant", "message": {"content": "Hi"}}]) == []
+
+
 async def get(port: int, path: str, host: str = "localhost") -> tuple[int, str]:
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     writer.write(f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
@@ -112,7 +136,14 @@ async def test_the_page_is_for_this_machine_only_and_survives_a_database_that_is
         assert (await get(port, "/watch.js"))[0] == 200
         status, body = await get(port, "/data")
         assert status == 200 and json.loads(body)["requests"][0]["agents"][0]["doing"] == "Waits to start"
-        assert (await get(port, "/data", host="evil.example"))[0] == 403
+        lock = await records.take(boss.id, "a")
+        await records.save_session(lock, MAIN, [used("Read", file_path="/a/b.py")])
+        assert json.loads((await get(port, "/work?agent=manager-1&agent=nobody"))[1]) == {
+            "manager-1": [["say", "Now"], ["do", "Reading b.py"]]
+        }
+        assert json.loads((await get(port, "/work"))[1]) == {}
+        for path in ("/data", "/work?agent=manager-1"):
+            assert (await get(port, path, host="evil.example"))[0] == 403
         assert (await get(port, "/../cli.py"))[0] == 404
     async with await serve(records, 0, ["mini.tail1.ts.net"]) as server:
         port = server.sockets[0].getsockname()[1]

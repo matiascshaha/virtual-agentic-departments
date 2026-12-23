@@ -550,7 +550,8 @@ def dev_server(
             _fail(f"Postgres did not start. Its log is {records.with_suffix('.log')}.")
         typer.echo(f"Postgres on {local_url(database_port)} (log: {records.with_suffix('.log')}).")
         typer.echo(f"NATS with JetStream on nats://localhost:{port} (storage: {store}). Ctrl-C to stop both.")
-        subprocess.run([binary, "-js", "-p", str(port), "-sd", str(store)], check=False)
+        # NATS has no password here, and whoever reaches it can give work to agents that have a shell.
+        subprocess.run([binary, "-js", "-a", "127.0.0.1", "-p", str(port), "-sd", str(store)], check=False)
     except KeyboardInterrupt:
         pass
     finally:

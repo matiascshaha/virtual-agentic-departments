@@ -399,8 +399,9 @@ refuses unless the criteria pass (R33) and every pull request of the scope is me
 
 ## 6. One folder is built into images and run on Kubernetes
 
-**Locally, the department runs in one process.** `vd dev-server` starts NATS, `vd run` starts every
-agent, and `vd ask` sends a request. The cluster runs the same code; only where it runs changes.
+**Locally, the department runs in one process.** `vd dev-server` starts NATS, which
+answers only on that machine because it has no password. `vd run` starts every agent, and `vd ask`
+sends a request. The cluster runs the same code; only where it runs changes.
 
 **Each agent's file lists its own skills and MCP servers.** A skill is a folder in the department or
 a link to a folder in any GitHub repo (R10). `vd` records the exact commit of each link in

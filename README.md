@@ -31,7 +31,7 @@ uv run vd init my-dept                  # a department with a manager and a gene
 cd my-dept
 # edit project.yaml: add your repos, the shared library and the context repo
 uv run vd validate                      # check every agent and reference
-uv run vd dev-server                    # terminal 1: NATS on localhost:4222, Postgres on 5442
+uv run vd dev-server                    # terminal 1: NATS on localhost:4222, Postgres on 5442, for this machine only
 uv run vd run                           # terminal 2: run every agent
 uv run vd ask "Add a /health endpoint to the backend"   # terminal 3: send a request and watch it
 ```

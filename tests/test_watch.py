@@ -113,7 +113,9 @@ def test_the_wall_shows_what_an_agent_says_and_writes_but_nothing_that_can_hold_
         ("do", "Editing prod.pem"),
     ]
     long = work([used("Write", file_path="a.txt", content="\n".join("y" * 5000 for _ in range(500)))])
-    assert len(long) == LINES and max(len(text) for _, text in long) == 200
+    assert len(long) == LINES and all(len(text) == 600 and text.endswith("...") for _, text in long)
+    said = {"type": "assistant", "message": {"content": [{"type": "text", "text": "**Not covered:** x\n\nDone"}]}}
+    assert work([said]) == [("say", "Not covered: x"), ("say", "Done")]
     assert work([{"type": "summary"}, {"type": "assistant", "message": {"content": "Hi"}}]) == []
 
 

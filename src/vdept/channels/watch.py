@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 
 ENTRIES = 40  # how far back in a session to look for what the agent does now
 LINES = 60  # of an agent's work, on the wall
-LINE = 200  # characters
+LINE = 600  # characters
 SECRET_FILES = (".env", ".pem", ".key")  # their name is shown, never what is in them
 HEAD_SECONDS = 10
 HOSTS = {"localhost", "127.0.0.1"}  # another name can mean that a website is trying to read the page through the browser
@@ -213,12 +213,12 @@ def work(entries: list[dict[str, Any]]) -> list[tuple[str, str]]:
             if entry.get("type") == "user" and block.get("type") == "tool_result" and block.get("is_error"):
                 lines.append(("bad", "That did not work"))
             elif entry.get("type") == "assistant" and block.get("type") == "text":
-                lines += [("say", line) for line in str(block.get("text") or "").splitlines() if line.strip()]
+                lines += [("say", line.replace("**", "")) for line in str(block.get("text") or "").splitlines() if line.strip()]
             elif entry.get("type") == "assistant" and block.get("type") == "tool_use":
                 name, given = block.get("name") or "", block.get("input") or {}
                 lines.append(("do", _tool(name, given)))
                 lines += [("add", line) for line in _written(name, given).splitlines()]
-    return [(kind, line[:LINE]) for kind, line in lines[-LINES:]]
+    return [(kind, line if len(line) <= LINE else f"{line[: LINE - 3]}...") for kind, line in lines[-LINES:]]
 
 
 def _written(name: str, given: dict[str, Any]) -> str:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -13,13 +15,15 @@ from test_follow_up import reports
 from test_pull_requests import until
 
 from vdept import github
+from vdept.backends.nats import answer_forever
 from vdept.channels.terminal import send_reply, send_request
 from vdept.department.validate import validate
 from vdept.git import GitError
 from vdept.github_app import TOKEN_FILE
+from vdept.harness.base import ToolError
 from vdept.runtime.main_checks import start_failing
 from vdept.runtime.pull_news import tell_news
-from vdept.runtime.repos import project_repos, refresh
+from vdept.runtime.repos import create_repo, project_repos, refresh
 from vdept.runtime.shared import MOST_REPOS, system_prompt
 
 
@@ -474,3 +478,62 @@ async def test_the_list_can_have_several_pages(monkeypatch):
 
     monkeypatch.setattr(github, "gh", gh)
     assert [repo.name for repo in await github.org_repos("acme")] == ["a", "b"]
+
+
+async def test_a_manager_creates_the_repo_that_the_work_needs(department, organization):
+    answers = []
+
+    async def manager(request, call):
+        if is_new(request):
+            answers.append(await call("create_repo", name="billing", description="Invoices,\nand refunds"))
+            answers.append(await call("assign_task", role="worker", task="Write a.txt", repos=["billing"], files=["billing/a.txt"]))
+            for name, description in (("billing", "x"), ("Bad name", "x"), ("web", " ")):
+                answers.append(await call("create_repo", name=name, description=description))
+        return "ended"
+
+    rt = runtime(department, manager, write_a_file)
+    async with running(rt):
+        await send_request(rt.backend, rt.names, "manager", "Write a.txt")
+        await until(lambda: organization.pulls)
+    assert answers[0].startswith("Created billing, private") and answers[1].startswith("Assigned")
+    assert "already" in answers[2] and "not a name" in answers[3] and "what the repo is for" in answers[4]
+    assert "- `billing`: Invoices, and refunds" in system_prompt(rt, rt.agents["manager"])
+    assert organization.repos["billing"]["private"] and "web" not in organization.repos
+
+
+async def test_with_a_github_app_only_the_process_with_the_key_creates_repos(department, organization, backend, request, monkeypatch):
+    monkeypatch.setenv(TOKEN_FILE, "/run/github/token")
+    rt = runtime(department, backend=backend, manager=None)
+    rt.retry_base = 0.01
+    await refresh(rt)
+    with pytest.raises(ToolError, match="does not answer. Tell the person"):
+        await create_repo(rt, "billing", "Invoices")
+    assert "billing" not in organization.repos
+
+    async def answer(asked: bytes) -> bytes:
+        if organization.is_down:
+            return b"GitHub is down"
+        organization.create_repo(json.loads(asked) | {"private": True, "auto_init": True})
+        return b""
+
+    subject = rt.names.new_repos
+    if serves := hasattr(backend.bus, "nc"):
+        serving = asyncio.create_task(answer_forever(request.getfixturevalue("nats_url"), subject, answer))
+        await asyncio.sleep(0.3)
+    else:
+        backend.bus.answers[subject] = answer
+    try:
+        await create_repo(rt, "billing", "Invoices")
+        assert rt.repos["billing"].description == "Invoices"
+    finally:
+        if serves:
+            serving.cancel()
+
+
+async def test_a_new_repo_that_github_does_not_list_yet_is_not_made_twice(department, organization, monkeypatch):
+    rt = runtime(department)
+    rt.retry_base = 0.01
+    await refresh(rt)
+    monkeypatch.setattr(organization, "create_repo", lambda body: None)
+    with pytest.raises(ToolError, match="cannot see it yet.*Do not create another"):
+        await create_repo(rt, "billing", "Invoices")

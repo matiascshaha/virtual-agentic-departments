@@ -131,13 +131,15 @@ Name an organization, and the department works on all of its repos. You don't li
 github_org: acme
 ```
 
-1. In the organization, create a **private** repo called `vd-context` for the agents' plans. It may be empty. Set `context_repo`
-   for another name.
+1. The agents keep their plans in a **private** repo called `vd-context`. With a GitHub App that may create repos VD makes it, otherwise
+   create it yourself; it may be empty. Set `context_repo` for another name.
 2. Give the agents access to the whole organization: with a [GitHub App](#secrets) (best, because its token reaches nothing
    else), or with a person's token. `vd run` on your own machine uses your own login, which may reach more.
 
 - **New repos:** VD asks GitHub before each task and each manager's turn, so a repo you create or transfer there can be used
-  without an edit or a restart. A GitHub App may see it only with its next token, within half an hour. It needs a first commit, such as a README. VD does not create repos yet.
+  without an edit or a restart. A GitHub App may see it only with its next token, within half an hour. It needs a first commit, such as a README.
+- **Repos that agents make:** a manager creates a repo when the work needs one, without asking: private, with a README. Only a person
+  can delete, rename or archive one. With a GitHub App, `vd github-token` creates it, so that no agent gets the right to delete repos.
 - **What is left out:** archived repos, and those the login cannot push to. To keep VD away from more of them, install the App on
   selected repos only. It then sees a new one only after you add it to the installation.
 - **Which repo to use:** managers choose by name and by the description on GitHub, so give each repo one.
@@ -498,13 +500,14 @@ approve them, and agents only ever hold a token that ends within an hour. This w
 does not run it yet.
 
 1. [Create a GitHub App](https://github.com/settings/apps/new) with the webhook off and these repository permissions:
-   Contents, Issues and Pull requests read and write; Actions, Checks and Commit statuses read-only. With `github_org`, install
+   Contents, Issues and Pull requests read and write; Actions, Checks and Commit statuses read-only. With `github_org`, add
+   Administration read and write, so that managers can create repos (agents' tokens never have it), and install
    it on that organization, on all repositories; an App that another account owns must allow "Any account" for that. Otherwise
    install it on the department's repos only, which must all belong to one account or organization.
 2. Make a private key on the App's page and keep it in a secret store. Whoever has it can act as the App.
 3. Run this next to the agents, **outside** their containers, with the App's ID in `VD_GITHUB_APP_ID` and the whole
    private key in `VD_GITHUB_APP_KEY`. It keeps a token for the repos in project.yaml, or for `github_org` and nothing else, in a file, and replaces it every
-   half hour:
+   half hour. With `github_org` it also creates the repos that managers ask for, and needs `--nats` or `VD_NATS` for that, like `vd run`:
 
    ```sh
    uv run vd github-token --to ~/.vd-github/token

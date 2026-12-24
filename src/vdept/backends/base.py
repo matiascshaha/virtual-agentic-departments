@@ -13,6 +13,10 @@ from typing import Protocol
 from ..records.base import Records
 
 
+class NobodyAnswers(Exception):
+    pass
+
+
 class Delivery(Protocol):
     data: bytes
     num_delivered: int
@@ -46,6 +50,9 @@ class Bus(Protocol):
         """Whether a task or mailbox ``subject`` holds a message nobody has acknowledged yet."""
 
     async def delete_consumer(self, subject: str, durable: str) -> None: ...
+
+    async def ask(self, subject: str, data: bytes, timeout: float) -> bytes:
+        """The answer of the one process that serves ``subject``. Nothing is kept: raises ``NobodyAnswers`` when there is none in time."""
 
 
 @dataclass

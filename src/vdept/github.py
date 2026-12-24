@@ -11,7 +11,7 @@ from typing import Any, Literal
 from urllib.parse import urlencode
 
 from .department.config import FoundRepo
-from .github_app import TOKEN_FILE
+from .github_app import TOKEN_FILE, new_repo
 
 GITHUB_URL = re.compile(r"^(?:(?:https?|ssh)://)?(?:[^@/]+@)?(?:www\.)?github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.IGNORECASE)
 TIMEOUT_SECONDS = 120
@@ -206,6 +206,11 @@ async def org_repos(org: str) -> list[FoundRepo]:
         for repo in page
         if is_in(org, repo["full_name"]) and not repo["archived"] and not repo["disabled"]
     ]
+
+
+async def create_repo(org: str, name: str, description: str) -> None:
+    """With the login that gh has here. Where agents work as a GitHub App, `vd github-token` does it instead (github_app.py)."""
+    await gh("api", "-X", "POST", f"orgs/{org}/repos", body=new_repo(name, description))
 
 
 async def find_pulls(repo: str, branch: str, base: str) -> list[PullRequest]:

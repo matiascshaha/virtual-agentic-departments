@@ -2,7 +2,8 @@
 
 Every agent: list_agents, describe_agent, send_message, message_human.
 Workers: answer_on_pull_request, finish_task.
-Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, open_pull_request, answer_on_pull_request, check_criteria, finish.
+Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, open_pull_request, answer_on_pull_request, check_criteria, finish,
+and for a GitHub organization open_repo and create_repo.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from .places import place_free_while_waiting
 from .plan import REQUIREMENTS, plan_file, push_context
 from .pull_news import RepoGone, look, note_gone, repo_on_github
 from .pull_requests import hand_in, open_pulls
-from .repos import find, open_repo, refresh
+from .repos import create_repo, find, open_repo, refresh
 from .shared import MOST_REPOS, Outcome, Turn
 from .team import describe
 
@@ -430,6 +431,25 @@ def _open_repo(turn: Turn) -> ToolSpec:
     )
 
 
+def _create_repo(turn: Turn) -> ToolSpec:
+    async def handler(args: dict) -> str:
+        name = args["name"].strip()
+        try:
+            await create_repo(turn.rt, name, args["description"])
+        except (GitError, GitHubError) as e:
+            raise ToolError(str(e)) from e
+        return f"Created {name}, private, with only a README. Workers can use it now, and you can with open_repo."
+
+    return ToolSpec(
+        "create_repo",
+        "Create a repo in the project's organization, when the planned work needs one that does not exist. You do not have to ask anyone. "
+        "The name says what it is for, and the description, in one line, tells other agents when to use it. Only a person can delete, "
+        "rename or archive one, so look in the list of repos first.",
+        schema({"name": {"type": "string"}, "description": {"type": "string"}}, required=["name", "description"]),
+        handler,
+    )
+
+
 def _open_pull_request(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
         name, git = args["repo"], turn.repos.get(args["repo"])
@@ -594,7 +614,7 @@ def manager_tools(turn: Turn) -> list[ToolSpec]:
         _delegate_scope(turn),
         _save_requirements(turn),
         _update_plan(turn),
-        *([_open_repo(turn)] if turn.rt.project.github_org else []),
+        *([_open_repo(turn), _create_repo(turn)] if turn.rt.project.github_org else []),
         _open_pull_request(turn),
         _answer_on_pull_request(turn),
         _check_criteria(turn),

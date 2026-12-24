@@ -11,6 +11,7 @@ import signal
 import subprocess
 import tempfile
 from collections.abc import AsyncGenerator
+from functools import partial
 from importlib import resources
 from pathlib import Path
 
@@ -585,10 +586,13 @@ def slack(path: Path = PathArg, nats_url: str = NatsOpt, database: str = Databas
 def github_token(
     to: Path = typer.Option(..., resolve_path=True, help="File to keep the token in. Give containers its folder, read-only."),
     path: Path = PathArg,
+    nats_url: str = NatsOpt,
 ) -> None:
-    """Work as a GitHub App (R54): keep a fresh one-hour token for the project's repos in a file, until stopped."""
+    """Work as a GitHub App (R54): keep a fresh one-hour token for the project's repos in a file, until stopped. With github_org it also
+    creates the repos that managers ask for (R52)."""
+    from .backends.nats import answer_forever
     from .github import github_name
-    from .github_app import APP_ID, APP_KEY, App, GitHubAppError, renew_forever, write_token
+    from .github_app import APP_ID, APP_KEY, App, GitHubAppError, answer_new_repo, create_context_repo, renew_forever, write_token
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if missing := [name for name in (APP_ID, APP_KEY) if not os.environ.get(name)]:
@@ -610,7 +614,18 @@ def github_token(
             _fail(str(e))
         covered = f"what the App is installed on in github.com/{org}" if org else ", ".join(repos)
         typer.echo(f"The token for {covered} is in {to}, and is replaced every half hour. Ctrl-C to stop.")
-        await renew_forever(github_app, repos, to, org=org)
+        renewing = renew_forever(github_app, repos, to, org=org)
+        if not org:
+            return await renewing
+        if project.context_repo not in {repo.name for repo in project.repos}:
+            try:
+                if await create_context_repo(github_app, org, project.context_repo):
+                    typer.echo(f"Created the private repo {project.context_repo} for the agents' plans.")
+                    await write_token(github_app, repos, to, org=org)
+            except (GitHubAppError, OSError) as e:
+                typer.echo(f"VD cannot create repos in github.com/{org}: {e}", err=True)
+        answer = partial(answer_new_repo, app=github_app, org=org, file=to)
+        await asyncio.gather(renewing, answer_forever(nats_url, Names(project.project).new_repos, answer))
 
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(main())

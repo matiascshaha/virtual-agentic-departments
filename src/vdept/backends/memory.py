@@ -10,12 +10,12 @@ from __future__ import annotations
 import asyncio
 import itertools
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
 from ..records.base import LOCK_SECONDS
 from ..records.memory import MemoryRecords
-from .base import Backend
+from .base import Backend, NobodyAnswers
 
 
 def subject_matches(pattern: str, subject: str) -> bool:
@@ -74,6 +74,7 @@ class MemoryBus:
         self._consumers: dict[str, _Consumer] = {}
         self._settled: set[int] = set()  # acknowledged through a consumer that was since deleted
         self._cond = asyncio.Condition()
+        self.answers: dict[str, Callable[[bytes], Awaitable[bytes]]] = {}  # by subject, for ask
 
     async def setup(self) -> None:
         return None
@@ -146,6 +147,11 @@ class MemoryBus:
         consumer = self._consumers.pop(durable, None)
         if consumer is not None:
             self._settled |= consumer.acked
+
+    async def ask(self, subject: str, data: bytes, timeout: float) -> bytes:
+        if subject not in self.answers:
+            raise NobodyAnswers(subject)
+        return await self.answers[subject](data)
 
 
 def memory_backend(lock_seconds: float = LOCK_SECONDS, ack_wait: float = 60.0) -> Backend:

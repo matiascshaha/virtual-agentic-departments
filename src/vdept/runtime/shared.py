@@ -281,7 +281,9 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             rules.append(
                 f"The project is the whole GitHub organization {rt.project.github_org}, and nothing outside it. The list below has each repo "
                 "with what GitHub says it is for. Name the repos a task needs in assign_task. To read a repo, change it, check a criterion in it or "
-                "hand in a change there yourself, open it with open_repo first. A repo that a person adds to the organization can be used at once."
+                "hand in a change there yourself, open it with open_repo first. A repo that a person adds to the organization can be used at once. "
+                "When the work needs a repo that does not exist, make it with create_repo, without asking. Code that belongs to what a repo is "
+                "for goes in that repo, not in a new one."
             )
         if rt.project.context_repo:
             rules += [

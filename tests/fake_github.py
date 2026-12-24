@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
 
-from conftest import git
+from conftest import git, make_bare_repo
 
 from vdept.git import HOOK_VARIABLES
 from vdept.github import GitHubError
@@ -51,6 +51,9 @@ class FakeGitHub:
         return json.dumps(answer)
 
     def rest(self, method: str, path: str, body: dict):
+        if (method, path) == ("POST", "orgs/acme/repos"):
+            self.create_repo(body)
+            return {}
         if path.startswith("orgs/acme/repos?"):
             return list(self.repos.values())
         if path.startswith("installation/repositories?"):  # an App's own list says that it may push nowhere
@@ -112,6 +115,13 @@ class FakeGitHub:
             "pushed_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
             "permissions": {"push": True},
         } | more
+
+    def create_repo(self, body: dict) -> None:
+        if body["name"] in self.repos:
+            raise GitHubError("name already exists on this account")
+        assert body["auto_init"]
+        make_bare_repo(self.remotes.parent, body["name"], {"README.md": f"# {body['name']}\n"})
+        self.add_repo(body["name"], description=body["description"], private=body["private"])
 
     def open(self, repo: str, branch: str, title: str = "t", text: str = "", author: str = BOT, base: str = "main") -> dict:
         number = next(self.ids)

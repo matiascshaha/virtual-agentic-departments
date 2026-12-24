@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
 
@@ -29,6 +30,8 @@ class FakeGitHub:
         self.checks: list[dict] = []
         self.runs: list[dict] = []  # on main, with their jobs
         self.asked: list[str] = []
+        self.repos: dict[str, dict] = {}  # of an organization, as its list has them
+        self.renamed: set[str] = set()  # old names, which GitHub still follows
         self.is_private = self.is_down = False
         self.ids = count(1)
 
@@ -48,13 +51,18 @@ class FakeGitHub:
         return json.dumps(answer)
 
     def rest(self, method: str, path: str, body: dict):
+        if path.startswith("orgs/acme/repos?"):
+            return list(self.repos.values())
+        if path.startswith("installation/repositories?"):  # an App's own list says that it may push nowhere
+            repos = [repo | {"permissions": {"push": False}} for repo in self.repos.values()]
+            return {"total_count": len(repos), "repositories": repos}
         repo, _, rest = path.removeprefix("repos/acme/").partition("/")
         kind = rest.split("?")[0].split("/")
         match method, kind:
             case "POST", ["pulls"]:
                 return self.open(repo, body["head"], body["title"], body["body"], base=body["base"])
             case "GET", ["pulls"]:
-                return self.listed(dict(pair.split("=", 1) for pair in rest.partition("?")[2].split("&")))
+                return self.listed(repo, dict(pair.split("=", 1) for pair in rest.partition("?")[2].split("&")))
             case "GET", ["actions", "runs"]:
                 self.asked.append(path)
                 return {"workflow_runs": [run for run in reversed(self.runs) if run["repo"] == repo]}
@@ -70,8 +78,10 @@ class FakeGitHub:
         if thread and "addPullRequestReviewThreadReply" in fields["query"]:
             thread["comments"]["nodes"].append(self.comment(BOT, fields["body"], "", None))
         else:
-            number = int(fields["number"])
-            return {"data": {"repository": {"isPrivate": self.is_private, "pullRequest": self.activity(self.fresh(self.pulls[number]))}}}
+            pull, repo = self.pulls[int(fields["number"])], fields["name"]
+            if self.repos and repo not in self.repos and repo not in self.renamed:
+                raise GitHubError(f"gh: Could not resolve to a Repository with the name 'acme/{repo}'.")
+            return {"data": {"repository": {"isPrivate": self.is_private, "pullRequest": self.activity(self.fresh(pull))}}}
         return {}
 
     def activity(self, pull: dict) -> dict:
@@ -81,12 +91,27 @@ class FakeGitHub:
             "state": "MERGED" if pull["merged_at"] else pull["state"].upper(),
             "isDraft": pull["draft"],
             "headRefOid": pull["head"]["sha"],
+            "baseRefName": pull["base"]["ref"],
             "mergeable": "CONFLICTING" if pull["state"] == "open" and self.merged_tree(pull) is None else "MERGEABLE",
             "comments": {"nodes": self.comments.get(pull["number"], [])},
             "reviews": {"nodes": self.reviews.get(pull["number"], [])},
             "commits": {"nodes": [{"commit": commit}]},
             "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": self.threads.get(pull["number"], [])},
         }
+
+    def add_repo(self, name: str, owner: str = "acme", description: str | None = None, **more) -> None:
+        """One that the organization's list has. Its files are in remotes/."""
+        self.repos[name] = {
+            "name": name,
+            "full_name": f"{owner}/{name}",
+            "default_branch": "main",
+            "description": description,
+            "private": True,
+            "archived": False,
+            "disabled": False,
+            "pushed_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
+            "permissions": {"push": True},
+        } | more
 
     def open(self, repo: str, branch: str, title: str = "t", text: str = "", author: str = BOT, base: str = "main") -> dict:
         number = next(self.ids)
@@ -105,12 +130,13 @@ class FakeGitHub:
         }
         return self.fresh(self.pulls[number])
 
-    def listed(self, asked: dict) -> list[dict]:
+    def listed(self, repo: str, asked: dict) -> list[dict]:
         branch = asked.get("head", "").partition(":")[2]
         return [
             self.fresh(pull)
             for pull in self.pulls.values()
-            if asked["state"] in ("all", pull["state"])
+            if self.bare(pull).stem == repo
+            and asked["state"] in ("all", pull["state"])
             and branch in ("", pull["head"]["ref"])
             and asked.get("base", pull["base"]["ref"]) == pull["base"]["ref"]
         ]

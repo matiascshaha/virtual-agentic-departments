@@ -41,6 +41,8 @@ async def check_criteria(turn: Turn) -> tuple[bool, str]:
 
 
 def repo_of(turn: Turn, criterion: Criterion) -> str | None:
+    if turn.rt.project.github_org:
+        return criterion.repo
     return criterion.repo or next((name for name in turn.repos if name != turn.rt.project.context_repo), None)
 
 
@@ -53,10 +55,17 @@ async def _check_one(turn: Turn, c: Criterion, prepared: dict[str, str | None]) 
         return c.checked, "" if c.checked else "not ticked yet: tick it in the plan once the review approves"
     repo_name = repo_of(turn, c)
     git = turn.repos.get(repo_name or "")
+    if git is None and turn.rt.project.github_org:
+        return (
+            False,
+            f"{repo_name} is not open: call open_repo first, for one of the project's code repos"
+            if repo_name
+            else "name its repo: 'run <repo>: <command>'",
+        )
     if git is None:
         return False, f"repo {repo_name!r} is not in this workspace"
     if repo_name not in prepared:
-        prepared[repo_name] = await check_out_main(git, turn.me.branch, turn.rt.project.repo(repo_name).branch, turn.agent.name)
+        prepared[repo_name] = await check_out_main(git, turn.me.branch, turn.rt.repo(repo_name).branch, turn.agent.name)
     if prepared[repo_name]:
         return False, prepared[repo_name]
     result = await run_criterion(c, git)

@@ -31,6 +31,7 @@ class FakeGitHub:
         self.granted = PERMISSIONS | {"metadata": "read", "administration": "write"}
         self.asked: list[dict] = []
         self.failures = 0
+        self.account, self.selection = "Acme", "all"
         self.url = ""
 
     def _check_login(self, request: web.Request) -> None:
@@ -46,6 +47,11 @@ class FakeGitHub:
             return web.json_response({"message": "Not Found"}, status=404)
         return web.json_response({"id": 7, "permissions": self.granted})
 
+    async def on_organization(self, request: web.Request) -> web.Response:
+        self._check_login(request)
+        account = {"login": self.account, "type": "Organization"}
+        return web.json_response({"id": 7, "account": account, "repository_selection": self.selection, "permissions": self.granted})
+
     async def token(self, request: web.Request) -> web.Response:
         self._check_login(request)
         self.asked.append(await request.json())
@@ -57,6 +63,7 @@ async def github():
     fake = FakeGitHub()
     app = web.Application()
     app.router.add_get("/repos/{owner}/{repo}/installation", fake.installation)
+    app.router.add_get("/orgs/{org}/installation", fake.on_organization)
     app.router.add_post("/app/installations/7/access_tokens", fake.token)
     async with TestServer(app) as server:
         fake.url = str(server.make_url("")).rstrip("/")
@@ -68,6 +75,22 @@ async def test_a_token_covers_only_the_projects_repos_and_what_agents_need(githu
     assert github.asked == [{"repositories": ["api", "web"], "permissions": PERMISSIONS}]
 
 
+async def test_a_token_for_an_organization_covers_what_the_app_is_installed_on_there(github, caplog):
+    assert await make_token(APP, [], github.url, org="acme") == "token-1"
+    assert github.asked == [{"permissions": PERMISSIONS}], "without a list, so new repos are in it too"
+    assert not caplog.messages
+    github.selection = "selected"
+    await make_token(APP, ["acme/api"], github.url, org="acme")
+    assert "repositories" not in github.asked[-1] and "installed on selected repos of acme only" in caplog.text
+
+
+async def test_a_token_for_another_account_is_refused(github):
+    github.account = "somebody"
+    with pytest.raises(GitHubAppError, match="on somebody, not on acme"):
+        await make_token(APP, [], github.url, org="acme")
+    assert github.asked == []
+
+
 async def test_a_missing_permission_is_named(github):
     github.granted = github.granted | {"issues": "read"}
     del github.granted["checks"]
@@ -77,7 +100,7 @@ async def test_a_missing_permission_is_named(github):
 
 
 async def test_a_repo_without_the_app_is_explained(github):
-    with pytest.raises(GitHubAppError, match="Install the App on this repo"):
+    with pytest.raises(GitHubAppError, match="Install the App there"):
         await make_token(APP, ["me/elsewhere"], github.url)
 
 

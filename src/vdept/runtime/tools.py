@@ -13,7 +13,7 @@ from pathlib import PurePosixPath
 
 from ..department.routing import HUMAN, can_message
 from ..git import GitError
-from ..github import GitHubError, comment, github_name, reply_in_thread
+from ..github import GitHubError, comment, reply_in_thread
 from ..harness.base import ToolError, ToolSpec, schema
 from ..messages.envelope import new_id
 from ..messages.naming import token
@@ -24,9 +24,10 @@ from .mail import next_message
 from .pauses import was_paused_since
 from .places import place_free_while_waiting
 from .plan import REQUIREMENTS, plan_file, push_context
-from .pull_news import look
+from .pull_news import RepoGone, look, note_gone, repo_on_github
 from .pull_requests import hand_in, open_pulls
-from .shared import Outcome, Turn
+from .repos import find, open_repo, refresh
+from .shared import MOST_REPOS, Outcome, Turn
 from .team import describe
 
 
@@ -260,9 +261,9 @@ def _assign_task(turn: Turn) -> ToolSpec:
         if not can_message(rt.registry, turn.agent.name, role):
             raise ToolError(f"you may not assign work to {role} (relationships in project.yaml)")
         repos = list(args.get("repos") or [])
-        unknown = [r for r in repos if rt.project.repo(r) is None]
+        unknown = [r for r in repos if await find(rt, r) is None]
         if unknown:
-            raise ToolError(f"unknown repos {unknown}; project repos: {', '.join(r.name for r in rt.project.repos)}")
+            raise ToolError(f"unknown repos {unknown}; project repos: {', '.join(list(rt.repos)[:MOST_REPOS])}")
         files = _files(turn, role, repos, args.get("files") or [])
         if args.get("agent"):
             agent = await _agent_to_continue(turn, role, args["agent"].strip())
@@ -411,11 +412,29 @@ def _check_criteria(turn: Turn) -> ToolSpec:
     )
 
 
+def _open_repo(turn: Turn) -> ToolSpec:
+    async def handler(args: dict) -> str:
+        name = args["repo"]
+        try:
+            await open_repo(turn, name)
+        except (GitError, GitHubError) as e:
+            raise ToolError(str(e)) from e
+        return f"It is in repos/{name}, on your branch {turn.me.branch}."
+
+    return ToolSpec(
+        "open_repo",
+        "Check out one of the organization's repos in repos/, on your branch, to read it, run its success criteria or make a small change. "
+        "Workers get the repos of their task by themselves.",
+        schema({"repo": {"type": "string"}}),
+        handler,
+    )
+
+
 def _open_pull_request(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
         name, git = args["repo"], turn.repos.get(args["repo"])
         if git is None:
-            raise ToolError(f"repo {name!r} is not in this workspace")
+            raise ToolError(f"repo {name!r} is not in this workspace" + (": call open_repo first" if turn.rt.project.github_org else ""))
         try:
             if agent_id := (args.get("agent") or "").strip():
                 return await _let_through(turn, agent_id, name, args["title"], args["summary"])
@@ -439,7 +458,7 @@ def _open_pull_request(turn: Turn) -> ToolSpec:
 
 
 async def _own_change(turn: Turn, repo: str, title: str, summary: str) -> str:
-    git, main = turn.repos[repo], turn.rt.project.repo(repo).branch
+    git, main = turn.repos[repo], turn.rt.repo(repo).branch
     if not await git.has_changes() and (await git("diff", "--quiet", f"origin/{main}", "HEAD", check=False)).ok:
         raise ToolError(f"there is no change of yours in {repo}: your branch {turn.me.branch} is the same as {main}")
     tries = turn.tries.setdefault(repo, [])
@@ -491,8 +510,8 @@ def _answer_on_pull_request(turn: Turn) -> ToolSpec:
             if thread:
                 await reply_in_thread(thread, text)
             else:
-                await comment(github_name(turn.rt.project.repo(pull.repo).url), pull.number, text)
-        except GitHubError as e:
+                await comment(repo_on_github(turn.rt, pull), pull.number, text)
+        except (GitHubError, LookupError) as e:
             raise ToolError(str(e)) from e
         return "Answered."
 
@@ -507,9 +526,16 @@ def _answer_on_pull_request(turn: Turn) -> ToolSpec:
 async def _not_merged(turn: Turn) -> list[Pull]:
     """The scope's pull requests that are still open, as GitHub has them now."""
     team, waiting = await turn.rt.records.team(turn.me.id), []
+    try:
+        await refresh(turn.rt)
+    except GitError as e:
+        raise ToolError(str(e)) from e
     for pull in await open_pulls(turn.rt, turn.me.request_id, turn.me.id, *(member.agent.id for member in team)):
         try:
             status = (await look(turn.rt, pull)).status
+        except RepoGone:  # this manager knows now, so it is not told again
+            await note_gone(turn.rt, pull)
+            continue
         except (GitHubError, LookupError):
             status = "open"
         if status == "open":
@@ -568,6 +594,7 @@ def manager_tools(turn: Turn) -> list[ToolSpec]:
         _delegate_scope(turn),
         _save_requirements(turn),
         _update_plan(turn),
+        *([_open_repo(turn)] if turn.rt.project.github_org else []),
         _open_pull_request(turn),
         _answer_on_pull_request(turn),
         _check_criteria(turn),

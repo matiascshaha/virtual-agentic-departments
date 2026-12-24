@@ -103,6 +103,9 @@ class Message:
         return Task(self.recipient, self.text, details | ({"answer_to": self.sender} if self.expects_reply else {}))
 
 
+GONE = "gone"  # the key of that news
+
+
 @dataclass
 class Pull:
     """A pull request that an agent opened, and what was told about it (R51)."""
@@ -117,6 +120,11 @@ class Pull:
     is_held: bool = False  # we made it a draft, because what was pushed last did not pass
     told: list[str] = field(default_factory=list)  # keys of the news that was told
     failed_rounds: int = 0  # times in a row that checks or a bot found something wrong
+
+    @property
+    def is_gone(self) -> bool:
+        """Its repo left the organization, so nobody waits for it. It stays open, because the repo can come back."""
+        return GONE in self.told
 
 
 class FailedJob(NamedTuple):

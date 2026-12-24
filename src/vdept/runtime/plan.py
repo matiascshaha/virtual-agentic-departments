@@ -9,7 +9,7 @@ or a review that someone must approve:
     - [ ] run: npm test
     - [x] review: reviewer approves the payments API
 
-A ``run`` item names the repo to run in (``run backend:``) or runs in the first repo.
+A ``run`` item names the repo to run in (``run backend:``) or runs in the first repo in project.yaml. In an organization it has to name one.
 A ``review`` item counts as met only once the manager has ticked it.
 
 The conventions that several pieces of work share are in the plan too (R38), so it is pushed as soon as it is saved: a worker reads it
@@ -66,7 +66,7 @@ async def push_context(rt: Runtime, context: Git, message: str) -> Pushed:
     Only the project's requirements have several writers. Where two change the same lines, the first to push wins, and the other is
     told, so nothing disappears unseen and the plan still gets through.
     """
-    main = rt.project.repo(rt.project.context_repo).branch
+    main = rt.repo(rt.project.context_repo).branch
     await context.commit_all(message)
     ahead = await context("rev-list", "--count", f"origin/{main}..HEAD", check=False)
     if ahead.ok and ahead.output.strip() == "0":
@@ -87,7 +87,7 @@ async def newest_plan(turn: Turn) -> str:
     """The manager's plan as it is now: it can change while a worker is at work."""
     if turn.context is None:
         return ""
-    main, path = turn.rt.project.repo(turn.rt.project.context_repo).branch, plan_path(turn.context.path, turn.plan_branch)
+    main, path = turn.rt.repo(turn.rt.project.context_repo).branch, plan_path(turn.context.path, turn.plan_branch)
     await turn.context("fetch", "-q", "origin", main, check=False)
     pushed = await turn.context.file_at(f"origin/{main}", path.relative_to(turn.context.path).as_posix())
     return pushed or (path.read_text() if path.is_file() else "")

@@ -1,4 +1,4 @@
-"""Working as a GitHub App (R54): one-hour tokens for the project's repos, made from the App's private key.
+"""Working as a GitHub App (R54): one-hour tokens for the project's repos or organization, made from the App's private key.
 
 `vd github-token` runs outside the agents' containers and holds the key. It keeps a fresh token in a file. The containers
 get the file's folder read-only, and `gh` in the images reads the file at every call, so work longer than an hour goes on.
@@ -57,17 +57,22 @@ class App:
             raise GitHubAppError(f"{APP_KEY} is not a private key. It must hold the whole .pem file, with its first and last line.") from e
 
 
-async def make_token(app: App, repos: Sequence[str], api: str = API) -> str:
-    """A token for only these repos (`owner/name`), which must belong to one owner."""
-    if len({repo.split("/")[0].lower() for repo in repos}) != 1:
+async def make_token(app: App, repos: Sequence[str], api: str = API, org: str | None = None) -> str:
+    """A token for only these repos (`owner/name`), which must belong to one owner. With ``org`` it covers whatever the App is installed
+    on in that organization, new repos too, and never anything else."""
+    if org is None and len({repo.split("/")[0].lower() for repo in repos}) != 1:
         raise GitHubAppError(f"One token covers the repos of one GitHub account or organization, not {', '.join(repos) or 'none'}.")
     headers = {"Authorization": f"Bearer {app.login()}", "Accept": "application/vnd.github+json"}
     async with aiohttp.ClientSession(headers=headers, timeout=TIMEOUT, trust_env=True) as session:
-        installation = await _ask(session, "GET", f"{api}/repos/{repos[0]}/installation")
+        installation = await _ask(session, "GET", f"{api}/orgs/{org}/installation" if org else f"{api}/repos/{repos[0]}/installation")
+        if org and (account := installation["account"]["login"]).lower() != org.lower():
+            raise GitHubAppError(f"GitHub gave the App's installation on {account}, not on {org}.")
+        if org and installation["repository_selection"] != "all":
+            log.warning("the App is installed on selected repos of %s only, so VD does not see the others, nor new ones", org)
         granted = installation["permissions"]
         if missing := [f"{name}: {level}" for name, level in PERMISSIONS.items() if granted.get(name) not in (level, "write")]:
             raise GitHubAppError(f"The GitHub App lacks permissions: {', '.join(missing)}. Add them, then accept them on the installation.")
-        asked = {"repositories": [repo.split("/")[1] for repo in repos], "permissions": PERMISSIONS}
+        asked = {"permissions": PERMISSIONS} | ({} if org else {"repositories": [repo.split("/")[1] for repo in repos]})
         made = await _ask(session, "POST", f"{api}/app/installations/{installation['id']}/access_tokens", asked)
         return made["token"]
 
@@ -82,17 +87,17 @@ async def _ask(session: aiohttp.ClientSession, method: str, url: str, body: dict
         raise GitHubAppError(f"GitHub did not answer: {e or type(e).__name__}") from e
     hint = {
         401: f" Check that {APP_ID} and {APP_KEY} belong to the same App.",
-        404: " Install the App on this repo.",
+        404: " Install the App there.",
         422: " Install the App on every repo of the project.",
     }.get(response.status, "")
     raise GitHubAppError(f"GitHub answered {response.status} to {method} {url}: {problem}{hint}")
 
 
-async def write_token(app: App, repos: Sequence[str], file: Path, api: str = API) -> None:
-    replace_file(file, await make_token(app, repos, api), mode=0o600)
+async def write_token(app: App, repos: Sequence[str], file: Path, api: str = API, org: str | None = None) -> None:
+    replace_file(file, await make_token(app, repos, api, org), mode=0o600)
 
 
-async def renew_forever(app: App, repos: Sequence[str], file: Path, api: str = API) -> None:
+async def renew_forever(app: App, repos: Sequence[str], file: Path, api: str = API, org: str | None = None) -> None:
     """Replace the token in the file before it ends. A failed try is logged and repeated."""
     due = time.time() + RENEW_AFTER
     while True:
@@ -100,7 +105,7 @@ async def renew_forever(app: App, repos: Sequence[str], file: Path, api: str = A
         if time.time() < due:
             continue
         try:
-            await write_token(app, repos, file, api)
+            await write_token(app, repos, file, api, org)
             due = time.time() + RENEW_AFTER
         except (GitHubAppError, OSError) as e:
             log.warning("no new GitHub token, trying again in %s seconds: %s", RETRY_AFTER, e)

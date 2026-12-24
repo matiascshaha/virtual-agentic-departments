@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
 from typing import Any, Literal
 from urllib.parse import urlencode
+
+from .department.config import FoundRepo
+from .github_app import TOKEN_FILE
 
 GITHUB_URL = re.compile(r"^(?:(?:https?|ssh)://)?(?:[^@/]+@)?(?:www\.)?github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.IGNORECASE)
 TIMEOUT_SECONDS = 120
@@ -19,7 +23,7 @@ query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     isPrivate
     pullRequest(number: $number) {
-      state isDraft headRefOid mergeable
+      state isDraft headRefOid baseRefName mergeable
       comments(last: 50) { nodes { id author { login __typename } authorAssociation body } }
       reviews(last: 50) { nodes { id author { login __typename } authorAssociation body state } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
@@ -97,6 +101,7 @@ class PullActivity:
     status: Literal["open", "merged", "closed"]
     is_draft: bool
     head: str
+    base: str
     threads: list[Thread]
     remarks: list[Remark]
     has_conflict: bool
@@ -149,11 +154,23 @@ def github_name(url: str) -> str | None:
     return found[1] if found else None
 
 
+def is_in(org: str, repo: str) -> bool:
+    return repo.partition("/")[0].lower() == org.lower()
+
+
+def one_line(text: str) -> str:
+    """Text from GitHub that others wrote, without line breaks or anything else that could make it look like more than a name."""
+    return "".join(character for character in " ".join(text.split()) if character.isprintable())[:100]
+
+
 async def gh(*args: str, body: dict[str, Any] | None = None) -> str:
     command = ["gh", *args, *(["--input", "-"] if body is not None else [])]
-    process = await asyncio.create_subprocess_exec(
-        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-    )
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+    except FileNotFoundError as e:
+        raise GitHubError("the gh command is not installed") from e
     given = json.dumps(body).encode() if body is not None else None
     try:
         out, err = await asyncio.wait_for(process.communicate(given), TIMEOUT_SECONDS)
@@ -165,6 +182,30 @@ async def gh(*args: str, body: dict[str, Any] | None = None) -> str:
         problem = (err or out).decode(errors="replace").strip()[-800:]
         raise GitHubError(f"gh {' '.join(args[:3])} failed: {problem}")
     return out.decode(errors="replace")
+
+
+async def org_repos(org: str) -> list[FoundRepo]:
+    """The organization's repos that VD can work in now (R52). A GitHub App has a list of its own, because the organization's
+    would also hold public repos that the App is not installed on."""
+    if os.environ.get(TOKEN_FILE):
+        pages = [page["repositories"] for page in _pages(await gh("api", "--paginate", "installation/repositories?per_page=100"))]
+    else:
+        pages = _pages(await gh("api", "--paginate", f"orgs/{org}/repos?per_page=100"))
+        # What a person's login can only read is of no use.
+        pages = [[repo for repo in page if repo.get("permissions", {}).get("push", True)] for page in pages]
+    return [
+        FoundRepo(
+            name=repo["name"],
+            url=f"github.com/{repo['full_name']}",
+            branch=repo["default_branch"],
+            description=one_line(repo["description"] or ""),
+            is_private=repo["private"],
+            pushed_at=repo["pushed_at"] or "",
+        )
+        for page in pages
+        for repo in page
+        if is_in(org, repo["full_name"]) and not repo["archived"] and not repo["disabled"]
+    ]
 
 
 async def find_pulls(repo: str, branch: str, base: str) -> list[PullRequest]:
@@ -192,6 +233,7 @@ async def read_activity(repo: str, number: int) -> PullActivity:
         status=pages[0]["state"].lower(),
         is_draft=pages[0]["isDraft"],
         head=pages[0]["headRefOid"],
+        base=pages[0]["baseRefName"],
         threads=[thread for thread in threads if thread],
         remarks=_remarks(pages[0], is_public),
         has_conflict=pages[0]["mergeable"] == "CONFLICTING",

@@ -17,12 +17,12 @@ from .shared import Runtime
 
 
 async def open_pulls(rt: Runtime, request_id: str, *agent_ids: str) -> list[Pull]:
-    return [p for p in await rt.records.pulls(request_id) if p.status == "open" and p.agent_id in agent_ids]
+    return [p for p in await rt.records.pulls(request_id) if p.status == "open" and not p.is_gone and p.agent_id in agent_ids]
 
 
 async def _find(rt: Runtime, me: Agent, repo: str) -> tuple[github.PullRequest | None, Pull | None]:
     """The branch's open pull request, as GitHub has it and as the records do."""
-    on_github, main = github.github_name(rt.project.repo(repo).url), rt.project.repo(repo).branch
+    on_github, main = github.github_name(rt.repo(repo).url), rt.repo(repo).branch
     if on_github is None:
         return None, None
     found = next((pull for pull in await github.find_pulls(on_github, me.branch, main) if pull.is_open), None)
@@ -37,7 +37,7 @@ async def _push(git: Git, branch: str) -> None:
 
 async def hand_in(rt: Runtime, lock: Lock, git: Git, me: Agent, repo: str, title: str, description: str) -> tuple[str, bool]:
     """Open or update the pull request of a change that passed. Returns what to report, and whether it is on main already."""
-    on_github, main = github.github_name(rt.project.repo(repo).url), rt.project.repo(repo).branch
+    on_github, main = github.github_name(rt.repo(repo).url), rt.repo(repo).branch
     if await commit_work(git, me.branch, main, f"{me.label}: {title}"):
         await _push(git, me.branch)
     found, known = await _find(rt, me, repo)
@@ -56,7 +56,7 @@ async def hand_in(rt: Runtime, lock: Lock, git: Git, me: Agent, repo: str, title
 
 async def push_unfinished(rt: Runtime, lock: Lock, git: Git, me: Agent, repo: str, message: str) -> None:
     """Keep work that did not pass, or that nobody handed in."""
-    on_github, main = github.github_name(rt.project.repo(repo).url), rt.project.repo(repo).branch
+    on_github, main = github.github_name(rt.repo(repo).url), rt.repo(repo).branch
     if not await commit_work(git, me.branch, main, message):
         return
     try:

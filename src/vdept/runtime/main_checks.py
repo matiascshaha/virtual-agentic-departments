@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection
+from datetime import UTC, datetime, timedelta
 
 from ..backends.base import Backend
 from ..channels.terminal import new_request
-from ..department.config import Project, Repo, WorkEvent
-from ..github import JobResult, github_name, read_main
+from ..department.config import FoundRepo, Project, Repo, WorkEvent
+from ..git import GitError
+from ..github import MAIN_DAYS, GitHubError, JobResult, github_name, one_line, read_main
 from ..messages.naming import Names
 from ..records.base import GITHUB, FailedJob, MainFailure, Message
 from .daily_limit import over_limit
+from .repos import project_repos
 from .sending import send_saved
 
 log = logging.getLogger("vdept")
@@ -30,11 +33,18 @@ async def start_failing(project: Project, backend: Backend, names: Names, manage
     """Put a manager to work on what fails on main in each repo. Returns the requests that started, or go on."""
     if not project.events or await over_limit(project, backend.records):
         return []
-    started = []
+    try:
+        repos = await project_repos(project)
+    except (GitError, GitHubError) as e:
+        log.warning("could not see which repos there are; trying again next time: %s", e)
+        return []
+    started, oldest = [], f"{datetime.now(UTC) - timedelta(days=MAIN_DAYS):%Y-%m-%d}"
     for event in project.events:
-        for repo in project.repos:
+        for repo in repos.values():
             if repo.name == project.context_repo or not (on_github := github_name(repo.url)):
                 continue
+            if isinstance(repo, FoundRepo) and repo.pushed_at < oldest:
+                continue  # an organization can have many repos, and read_main looks only at runs since then
             try:
                 request_id = await look(backend, names, managers, event, repo, on_github)
             except Exception as e:
@@ -113,8 +123,3 @@ def describe(repo: Repo, on_github: str, failing: list[JobResult], *, is_again: 
             "the person what is wrong and what you tried."
         )
     return "\n".join(lines)
-
-
-def one_line(name: str) -> str:
-    """A name from GitHub, without line breaks or anything else that could make it look like more than a name."""
-    return "".join(character for character in " ".join(name.split()) if character.isprintable())[:100]

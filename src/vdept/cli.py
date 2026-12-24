@@ -1,4 +1,4 @@
-"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, backlog, slack, status, watch, dev-server."""
+"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, backlog, slack, github-token, status, watch, dev-server."""
 
 from __future__ import annotations
 
@@ -569,6 +569,40 @@ def slack(path: Path = PathArg, nats_url: str = NatsOpt, database: str = Databas
         await backend.close()
 
     asyncio.run(main())
+
+
+@app.command("github-token")
+def github_token(
+    to: Path = typer.Option(..., resolve_path=True, help="File to keep the token in. Give containers its folder, read-only."),
+    path: Path = PathArg,
+) -> None:
+    """Work as a GitHub App (R54): keep a fresh one-hour token for the project's repos in a file, until stopped."""
+    from .github import github_name
+    from .github_app import APP_ID, APP_KEY, App, GitHubAppError, renew_forever, write_token
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if missing := [name for name in (APP_ID, APP_KEY) if not os.environ.get(name)]:
+        _fail(f"Set {' and '.join(missing)}: the GitHub App's ID, and a private key made on the App's page.")
+    try:
+        project = load_project(path.resolve())
+    except ConfigError as e:
+        _fail(str(e))
+    repos = [name for repo in project.repos if (name := github_name(repo.url))]
+    if not repos:
+        _fail("project.yaml has no repo on GitHub.")
+    github_app = App(os.environ[APP_ID], os.environ[APP_KEY])
+
+    async def main() -> None:
+        try:
+            to.parent.mkdir(parents=True, exist_ok=True)
+            await write_token(github_app, repos, to)
+        except (GitHubAppError, OSError) as e:
+            _fail(str(e))
+        typer.echo(f"The token for {', '.join(repos)} is in {to}, and is replaced every half hour. Ctrl-C to stop.")
+        await renew_forever(github_app, repos, to)
+
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(main())
 
 
 @app.command()

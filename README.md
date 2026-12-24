@@ -465,18 +465,43 @@ Every agent reads three keys from its environment. That is all the library asks 
 keep them is up to you.
 
 - `ANTHROPIC_API_KEY`, for Claude.
-- `GH_TOKEN`, for GitHub. The images set git up to use it, through `gh`, so agents clone
+- `GH_TOKEN`, for GitHub, unless you use a GitHub App (below). The images set git up to use it, through `gh`, so agents clone
   private repos, push branches and open pull requests with it (R23). On your own
   machine, `vd run` uses your normal git login instead.
 - `VD_DATABASE`, the Postgres URL, such as `postgresql://user:password@host:5432/vd`. **Not safe with
   real data yet:** agents run shell commands in the same container, so they can read this password (R48).
 
-**The GitHub token.** Create a fine-grained personal access token at
+**As a GitHub App (R54).** Pushes and pull requests then show up as the App instead of a person, who can review and
+approve them, and agents only ever hold a token that ends within an hour. This works on your own machine; the Helm chart
+does not run it yet.
+
+1. [Create a GitHub App](https://github.com/settings/apps/new) with the webhook off and these repository permissions:
+   Contents, Issues and Pull requests read and write; Actions, Checks and Commit statuses read-only. Install it on the
+   department's repos only, which must all belong to one account or organization.
+2. Make a private key on the App's page and keep it in a secret store. Whoever has it can act as the App.
+3. Run this next to the agents, **outside** their containers, with the App's ID in `VD_GITHUB_APP_ID` and the whole
+   private key in `VD_GITHUB_APP_KEY`. It keeps a token for the repos in project.yaml in a file, and replaces it every
+   half hour:
+
+   ```sh
+   uv run vd github-token --to ~/.vd-github/token
+   ```
+4. Give each agent's container the file's folder, read-only, and its place inside. Leave out `GH_TOKEN`, and never pass on
+   the private key:
+
+   ```sh
+   docker run -v ~/.vd-github:/run/github:ro -e VD_GITHUB_TOKEN_FILE=/run/github/token ...
+   ```
+
+`gh` in the images reads the file at every call, and git uses `gh`. The token has only the permissions above, even if the
+App has more, so agents cannot edit `.github/workflows` with it.
+
+**With a person's token instead.** Create a fine-grained personal access token at
 <https://github.com/settings/personal-access-tokens/new>:
 
 - **Repository access:** only the department's repos (project.yaml) and its context repo.
-- **Permissions:** Contents and Pull requests read and write. Add Workflows read and write only
-  if agents should edit `.github/workflows`, and Actions read if you use [events](#events).
+- **Permissions:** Contents, Issues and Pull requests read and write; Commit statuses read-only. Add Workflows read and write
+  only if agents should edit `.github/workflows`, and Actions read if you use [events](#events).
 - **Expiration:** set one and renew it. A token that expires stops pushes, not the department.
 
 Pushes and pull requests show up as the token's owner; commits keep each agent's name. Any
@@ -582,6 +607,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `cli.py` | The `vd` command |
 | `git.py` | Git workspaces: clone, sync and push |
 | `github.py` | Pull requests on GitHub, through `gh` |
+| `github_app.py` | One-hour tokens from a GitHub App, for `vd github-token` |
 | `files.py` | Writing a file in one step |
 | `department/` | Load and check a department, its environments, routes and relationships, and compile the agent registry |
 | `messages/` | The message envelope and subject names |

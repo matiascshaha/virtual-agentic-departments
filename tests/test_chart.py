@@ -177,6 +177,15 @@ def test_events_get_one_cron_job_every_5_minutes(department):
     assert set(again["schedules"]) == {"tidy"} and not again["schedules"]["tidy"]["asksGitHub"]
 
 
+@pytest.mark.parametrize("more", [{}, {"backlog": {"target": "manager"}}])
+def test_a_daily_limit_gets_the_same_cron_job_without_the_github_token(department, more):
+    project = yaml.safe_load((department / "project.yaml").read_text())
+    limit = {"daily_limit": {"usd": 5, "time_zone": "America/New_York"}}
+    (department / "project.yaml").write_text(yaml.safe_dump(project | limit | more))
+    _, values, _ = generate(department)
+    assert set(values["schedules"]) == {"often"} and not values["schedules"]["often"]["asksGitHub"]
+
+
 def test_build_and_push_read_the_registry_from_values(department, monkeypatch):
     monkeypatch.delenv("VD_REGISTRY", raising=False)
     generate(department, "--registry", "ghcr.io/me")

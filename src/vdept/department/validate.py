@@ -1,7 +1,7 @@
 """Validation before shipping (R26).
 
 Checks every agent file, unique names, that every reference exists (routes,
-relationships, channel, schedule and event targets, repos, environments) and that the department has a manager role.
+relationships, channel, schedule, event and backlog targets, repos, environments) and that the department has a manager role.
 Any error stops build, deploy and run.
 """
 
@@ -18,6 +18,7 @@ from .config import (
     NAME_RULE,
     OFTEN,
     AgentSpec,
+    Backlog,
     ConfigError,
     Project,
     Schedule,
@@ -74,11 +75,20 @@ def _schedule_problems(schedule: Schedule, project: Project, agents: dict[str, A
         problems.append(f"the name {OFTEN!r} is taken: the chart uses it for the CronJob that runs every 5 minutes")
     if len(project.project) + len(schedule.name) > MAX_SCHEDULE_NAMES:
         problems.append(f"its name and the project's are together longer than {MAX_SCHEDULE_NAMES} characters, too long for a CronJob")
+    return problems + _time_zone_problems(schedule.time_zone) + _start_problems(schedule, project, agents)
+
+
+def _backlog_problems(backlog: Backlog, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
+    problems = [] if project.daily_limit else ["needs a daily_limit, because goals start while nobody is watching (R62)"]
+    return problems + _start_problems(backlog, project, agents)
+
+
+def _time_zone_problems(time_zone: str) -> list[str]:
     try:
-        ZoneInfo(schedule.time_zone)
+        ZoneInfo(time_zone)
     except (OSError, ValueError, LookupError):
-        problems.append(f"time_zone {schedule.time_zone!r} is not a time zone such as America/New_York")
-    return problems + _start_problems(schedule, project, agents)
+        return [f"time_zone {time_zone!r} is not a time zone such as America/New_York"]
+    return []
 
 
 def _event_problems(event: WorkEvent, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
@@ -88,7 +98,7 @@ def _event_problems(event: WorkEvent, project: Project, agents: dict[str, AgentS
     return problems
 
 
-def _start_problems(item: Schedule | WorkEvent, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
+def _start_problems(item: Schedule | WorkEvent | Backlog, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
     problems, target = [], agents.get(item.target)
     if item.target not in project.agents:
         problems.append(f"target {item.target!r} is not a listed agent")
@@ -194,6 +204,11 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
         issues.append(Issue("project.yaml events", "two entries have the same `when`"))
     for i, event in enumerate(project.events):
         issues += [Issue(f"project.yaml events[{i}]", problem) for problem in _event_problems(event, project, active)]
+
+    if project.daily_limit:
+        issues += [Issue("project.yaml daily_limit", problem) for problem in _time_zone_problems(project.daily_limit.time_zone)]
+    if project.backlog:
+        issues += [Issue("project.yaml backlog", problem) for problem in _backlog_problems(project.backlog, project, active)]
 
     environment_files = sorted([*(root / ENVIRONMENTS_DIR).glob("*.yaml"), *(root / ENVIRONMENTS_DIR).glob("*.Dockerfile")])
     environments = _load_environments(environment_files, issues)

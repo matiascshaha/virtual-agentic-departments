@@ -7,7 +7,7 @@ machine that lost it can change nothing.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, NamedTuple, Protocol
@@ -67,9 +67,11 @@ class Run:
     agent_id: str
     task_id: str | None = None  # None when a manager reads a message or a report
     about: str = ""  # "code review" when it reviews the agent's change (R50)
+    max_usd: float | None = None  # its limits, to estimate a cost that nobody reported (R62)
+    max_seconds: float | None = None
     id: str = field(default_factory=lambda: new_id("run"))
     started_at: datetime | None = None
-    seconds: float | None = None  # so far, or until it ended; None when it crashed, since nobody saw when
+    seconds: float | None = None  # so far, or until it ended or was cut off
     result: RunResult | None = None  # None while it runs
     error: str = ""
     cost_usd: float | None = None  # None when unknown: Claude tells the cost at the end
@@ -149,6 +151,17 @@ class Request:
     id: str
     text: str
     status: str
+    by_itself: bool = False  # nobody asked for it at that moment: a goal, a schedule or an event started it
+
+
+@dataclass
+class Goal:
+    """Something the person wants done, on the list that VD works through (R61)."""
+
+    number: int
+    text: str
+    conversation: str | None = None
+    request_id: str | None = None  # None while it waits for its turn
 
 
 @dataclass
@@ -176,7 +189,7 @@ class TooManyOpen(Exception):
 
 
 class Records(Protocol):
-    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> bool:
+    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None, by_itself: bool = False) -> bool:
         """Save a request together with its first manager and that manager's task. False if its id is taken: nothing changes then."""
 
     async def latest_request(self, conversation: str) -> str | None:
@@ -210,6 +223,49 @@ class Records(Protocol):
     async def unfinished(self, role: str) -> list[str]:
         """Agents of a role that are not done and that no machine holds."""
 
+    # The backlog (R61).
+    async def add_goal(self, text: str, conversation: str | None = None, source: str | None = None) -> Goal | None:
+        """Put a goal at the end of the list. ``source`` is the message it came from: None if that one has added a goal already."""
+
+    async def goals(self) -> list[Goal]:
+        """The goals that are being worked on, oldest first, and then those that wait, in their order."""
+
+    async def change_goal(self, number: int, text: str) -> bool:
+        """This and the next one are only for a goal that has not started."""
+
+    async def move_goal(self, number: int, place: int) -> bool: ...
+
+    async def add_to_goal(self, conversation: str, text: str, source: str) -> Goal | None:
+        """Add to the text of the goal that waits and was written in this conversation. The message ``source`` adds once."""
+
+    async def remove_goal(self, number: int) -> Goal | None:
+        """Take it off the list. The request of a goal that has started goes on."""
+
+    async def start_goal(self, number: int, manager: Agent, task: Task, seen: Collection[str]) -> Task | None:
+        """Make a request of a goal, in one step, and return the task to send. None if it has started or was removed, or if the
+        requests of the goals that are worked on are not the ones the caller has ``seen``: another machine was first."""
+
+    # The daily limit (R62). A day starts at midnight in the given time zone.
+    async def spent_today(self, time_zone: str) -> float:
+        """What the runs that started today and have ended cost. An unknown cost is estimated from how long the run took."""
+
+    async def started_by_itself(self, request_id: str) -> bool: ...
+
+    async def may_wait(self, request_id: str, time_zone: str) -> bool:
+        """Whether a request stops at the limit: it started by itself, and the person has not written to it today."""
+
+    async def hold_task(self, task_id: str) -> None:
+        """Keep a task that was sent, to send it again when there is room."""
+
+    async def due_tasks(self, asked_today_in: str | None = None) -> list[tuple[Task, datetime]]:
+        """The tasks on hold, each for one caller, who sends it and then calls ``task_resent``. If that never happens, the task is due
+        again after a minute. With a time zone, only those of requests that do not stop at the limit."""
+
+    async def task_resent(self, task_id: str, claimed: datetime) -> None: ...
+
+    async def add_notice(self, message: Message) -> bool:
+        """Save a message to the person that VD writes itself. False if it was saved before, by its id."""
+
     # Sending: a task is saved first and sent after, so a crash in between loses nothing.
     async def unsent(self, older_than: float = RESEND_AFTER_SECONDS) -> list[Task]: ...
 
@@ -224,7 +280,7 @@ class Records(Protocol):
     async def get_message(self, message_id: str) -> Message | None: ...
 
     async def add_message(self, message: Message, lock: Lock | None = None) -> Task | Message:
-        """An agent needs its lock to write. The person has none."""
+        """An agent needs its lock to write. The person has none, and what they write counts as asking for the work today (R62)."""
 
     # The lock: it runs out unless it is renewed. A run that has not ended when the lock changes hands has crashed.
     async def take(self, agent_id: str, machine: str) -> Lock | None: ...

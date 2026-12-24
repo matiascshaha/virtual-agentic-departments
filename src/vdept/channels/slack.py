@@ -22,8 +22,11 @@ from slack_sdk.socket_mode.response import SocketModeResponse
 from slack_sdk.web.async_client import AsyncWebClient
 
 from ..backends.base import Backend, Delivery
+from ..department.config import Project
 from ..messages.envelope import Envelope
 from ..messages.naming import Names
+from ..records.describe import first_line
+from .backlog import BacklogCommands, after_the_word, parse
 from .terminal import send_reply, send_request
 
 BOT_TOKEN, APP_TOKEN = "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"
@@ -33,7 +36,7 @@ MAX_EARLIER = 50  # messages of a thread that a new request brings along
 MAX_RETRY_SECONDS = 300
 FROM_PEOPLE = {None, "file_share", "thread_broadcast"}  # other kinds are edits, joins and the like
 GONE = {"channel_not_found", "is_archived", "not_in_channel", "cannot_reply_to_message"}  # trying again does not help
-TO_OPEN = "slack-channel:"  # then a channel id: the conversation of a request that started by itself (R39, R63) until its first message opens a thread
+TO_OPEN = "slack-channel:"  # then a channel id: the conversation of a request that started by itself until its first message opens a thread
 
 log = logging.getLogger("vdept")
 
@@ -47,8 +50,11 @@ def create_app_url() -> str:
 class SlackChannel:
     """One Slack workspace, connected to one manager role."""
 
-    def __init__(self, backend: Backend, names: Names, managers: Collection[str], target: str, web: AsyncWebClient, team: str, bot: str):
-        self.backend, self.names, self.managers, self.target = backend, names, managers, target
+    def __init__(
+        self, backend: Backend, project: Project, managers: Collection[str], target: str, web: AsyncWebClient, team: str, bot: str
+    ):
+        self.backend, self.names, self.managers, self.target = backend, Names(project.project), managers, target
+        self.backlog = BacklogCommands(backend, project, managers)
         self.web, self.team, self.bot = web, team, bot
         self._one_at_a_time = asyncio.Lock()  # Slack sends a message again when we are slow, also while we handle it
 
@@ -77,8 +83,9 @@ class SlackChannel:
         """Save the message and send it. Returns what to tell the person."""
         conversation = f"slack:{self.team}:{channel}:{thread}"
         request_id = await self.backend.records.latest_request(conversation)
-        mention = f"<@{self.bot}>"
-        if request_id is None and event.get("channel_type") != "im" and mention not in event.get("text", ""):
+        mention, in_thread = f"<@{self.bot}>", event["ts"] != thread
+        is_about_goal = in_thread and any(goal.conversation == conversation for goal in await self.backend.records.goals())
+        if request_id is None and not is_about_goal and event.get("channel_type") != "im" and mention not in event.get("text", ""):
             return None  # people talking to each other
         if {event.get("team"), event.get("user_team")} - {None, self.team}:
             return "I only take requests from people in this workspace."
@@ -86,8 +93,22 @@ class SlackChannel:
         note = "I cannot open files yet, so I only passed on the text." if event.get("files") else ""
         if not text:
             return "I cannot open files yet. Please write what you need." if note else "What would you like the department to do?"
+        words = after_the_word(text)
+        if words is not None and (parse(words) or request_id is None):
+            its_thread = f"{TO_OPEN}{channel}" if in_thread else conversation  # each goal gets a thread of its own
+            answer = await self.backlog.answer(parse(words), its_thread, source=f"msg-{channel}-{event['ts']}")
+            return answer and f"{answer} {note}".strip()
+        if is_about_goal and request_id is None:
+            if goal := await self.backend.records.add_to_goal(conversation, text, f"msg-{channel}-{event['ts']}"):
+                return f"Added to goal {goal.number}. {note}".strip()
+            request_id = await self.backend.records.latest_request(conversation)  # it has just started
         if request_id is None:
-            text += await self._earlier(channel, thread, event["ts"])
+            earlier = await self._earlier(channel, thread, event["ts"]) if in_thread else []
+            opening = earlier[0].get("text", "") if earlier else ""
+            was_for_us = event.get("channel_type") == "im" or mention in opening
+            if was_for_us and after_the_word(plain(opening.replace(mention, ""))) is not None:
+                return f"This thread is about the backlog, so nothing started. {self.backlog.help()}"
+            text += _as_context(earlier)
             request_id = await send_request(self.backend, self.names, self.target, text, "slack", conversation)
             started = f"Started `{request_id}` for {self.names.project}. Write in this thread to add something or to answer a question."
             return f"{started} {note}".strip()
@@ -98,17 +119,14 @@ class SlackChannel:
         await send_reply(self.backend, self.names, self.managers, to, text, message_id)
         return note or None
 
-    async def _earlier(self, channel: str, thread: str, ts: str) -> str:
-        """What was said in a thread before the message in it that starts a request, such as a post it answers."""
-        if ts == thread:
-            return ""
+    async def _earlier(self, channel: str, thread: str, ts: str) -> list[dict] | None:
+        """What was said in a thread before the message in it that starts a request, such as a post it answers. None if Slack refuses."""
         try:
             answer = await self.web.conversations_replies(channel=channel, ts=thread, latest=ts, limit=MAX_EARLIER)
         except SlackApiError as e:
             log.warning("slack: could not read the earlier messages of a thread: %s", e)
-            return "\n\n(This was written in a Slack thread whose earlier messages could not be read.)"
-        said = [f"- {m.get('user', 'an app')}: {plain(m.get('text', ''))}" for m in answer["messages"] if m["ts"] != ts]
-        return "\n\nEarlier in this Slack thread, for context only:\n" + "\n".join(said)
+            return None
+        return [message for message in answer["messages"] if message["ts"] != ts]
 
     async def _addressee(self, request_id: str, text: str) -> tuple[str, str]:
         """The request's manager, or the agent of this request whose id the message starts with."""
@@ -159,7 +177,11 @@ class SlackChannel:
 
     async def _open_thread(self, channel: str, request_id: str) -> str:
         """A thread for a request that no person's message started. What people write in it goes to that request."""
-        text = f"`{request_id}` of {self.names.project} started by itself. Write in this thread to add something or to answer a question."
+        [request] = (await self.backend.records.overview(request_id)).requests
+        text = (
+            f"`{request_id}` of {self.names.project} started by itself: {first_line(request.text, 200)}\n\n"
+            "Write in this thread to add something or to answer a question."
+        )
         thread = (await self.web.chat_postMessage(channel=channel, markdown_text=text))["ts"]
         await self.backend.records.set_conversation(request_id, f"slack:{self.team}:{channel}:{thread}")
         return thread
@@ -172,6 +194,13 @@ class SlackChannel:
     async def _post(self, channel: str, thread: str, text: str) -> None:
         for part in split(text):
             await self.web.chat_postMessage(channel=channel, thread_ts=thread, markdown_text=part, unfurl_links=False)
+
+
+def _as_context(earlier: list[dict] | None) -> str:
+    if earlier is None:
+        return "\n\n(This was written in a Slack thread whose earlier messages could not be read.)"
+    said = [f"- {message.get('user', 'an app')}: {plain(message.get('text', ''))}" for message in earlier]
+    return "\n\nEarlier in this Slack thread, for context only:\n" + "\n".join(said) if said else ""
 
 
 def plain(text: str) -> str:
@@ -201,12 +230,12 @@ def split(text: str, size: int = MAX_TEXT) -> list[str]:
 
 
 async def connect(
-    backend: Backend, names: Names, managers: Collection[str], target: str, bot_token: str, app_token: str
+    backend: Backend, project: Project, managers: Collection[str], target: str, bot_token: str, app_token: str
 ) -> tuple[SlackChannel, SocketModeClient]:
     """Check both tokens and start listening. Raises SlackApiError when Slack refuses one."""
     web = AsyncWebClient(token=bot_token)
     me = await web.auth_test()
-    channel = SlackChannel(backend, names, managers, target, web, me["team_id"], me["user_id"])
+    channel = SlackChannel(backend, project, managers, target, web, me["team_id"], me["user_id"])
     client = SocketModeClient(app_token=app_token, web_client=web)
     try:
         client.wss_uri = await client.issue_new_wss_url()  # connect() would try a refused token forever

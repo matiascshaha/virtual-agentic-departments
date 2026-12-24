@@ -19,8 +19,8 @@ from pathlib import PurePath
 from typing import Any
 from urllib.parse import parse_qs
 
-from ..records.base import PERSON, Member, Message, Overview, Pull, Records, Run
-from ..records.describe import first_line
+from ..records.base import Member, Message, Overview, Pull, Records, Run
+from ..records.describe import first_line, open_questions
 
 log = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ async def look(records: Records) -> list[dict[str, Any]]:
 
 def describe(overview: Overview, messages: Sequence[Message], entries: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
     """What the page draws of a project's requests. Times are seconds since 1970."""
-    questions = _open_questions(messages)
+    questions = open_questions(messages)
     pulls = {pull.agent_id: pull for pull in overview.open_pulls}
     requests = []
     for request in overview.requests:
@@ -134,17 +134,6 @@ def describe(overview: Overview, messages: Sequence[Message], entries: dict[str,
         text = first_line(request.text, 200)
         requests.append({"id": request.id, "text": text, "is_done": request.status == "done", "agents": agents, "messages": said})
     return requests
-
-
-def _open_questions(messages: Sequence[Message]) -> dict[str, str]:
-    """Agent id to what it asked the person, until the person writes to it."""
-    questions: dict[str, str] = {}
-    for message in messages:
-        if message.recipient == PERSON and message.expects_reply:
-            questions[message.sender] = message.text
-        elif message.sender == PERSON:
-            questions.pop(message.recipient, None)
-    return questions
 
 
 def _state(

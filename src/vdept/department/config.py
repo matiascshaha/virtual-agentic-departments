@@ -105,6 +105,20 @@ class WorkEvent(_StartsByItself):
     when: Literal["main-fails"]  # a check fails on the main branch of one of the GitHub repos
 
 
+class DailyLimit(_Strict):
+    """Once the department has spent this much today, work that VD started by itself waits until tomorrow (R62)."""
+
+    usd: float = Field(gt=0)
+    time_zone: str
+
+
+class Backlog(_StartsByItself):
+    """VD starts the goals on the person's list by itself (R61)."""
+
+    target: str = "manager"
+    at_once: int = Field(default=1, ge=1)  # goals that agents work on at the same time
+
+
 class Project(_Strict):
     project: str
     repos: list[Repo] = Field(default_factory=list)
@@ -117,11 +131,13 @@ class Project(_Strict):
     channels: list[Channel] = Field(default_factory=list)
     schedules: list[Schedule] = Field(default_factory=list)
     events: list[WorkEvent] = Field(default_factory=list)
+    daily_limit: DailyLimit | None = None
+    backlog: Backlog | None = None
 
     @property
     def starts_often(self) -> bool:
         """Whether `vd start-due` has to run every 5 minutes, and not only at the times of the schedules."""
-        return bool(self.events)
+        return bool(self.events or self.backlog or self.daily_limit)
 
     def repo(self, name: str) -> Repo | None:
         return next((r for r in self.repos if r.name == name), None)

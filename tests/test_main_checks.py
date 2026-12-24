@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
@@ -417,6 +418,18 @@ def test_a_wrong_event_is_an_error(department, on_github, entries, problem):
 def test_it_needs_a_repo_on_github(department):
     turn_on(department)
     assert "needs a repo on GitHub" in str(validate(department)[1][0])
+
+
+async def test_at_the_daily_limit_nothing_starts_until_the_next_day(department, on_github, monkeypatch):
+    turn_on(department, daily_limit={"usd": 1, "time_zone": "America/New_York"})
+    rt, _ = make_runtime(department, {})
+    on_github.add_run("failure", linux="failure")
+    spent = AsyncMock(return_value=1.0)
+    monkeypatch.setattr(rt.records, "spent_today", spent)
+    assert await look(rt) == []
+    spent.return_value = 0.0
+    [request_id] = await look(rt)
+    assert await rt.records.started_by_itself(request_id), "so it waits when the limit is reached later"
 
 
 def test_a_long_project_name_is_too_long_for_its_cron_job(department, on_github):

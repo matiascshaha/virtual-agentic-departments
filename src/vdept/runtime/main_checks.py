@@ -16,6 +16,7 @@ from ..department.config import Project, Repo, WorkEvent
 from ..github import JobResult, github_name, read_main
 from ..messages.naming import Names
 from ..records.base import GITHUB, FailedJob, MainFailure, Message
+from .daily_limit import over_limit
 from .sending import send_saved
 
 log = logging.getLogger("vdept")
@@ -27,6 +28,8 @@ MOST_LISTED = 20
 
 async def start_failing(project: Project, backend: Backend, names: Names, managers: Collection[str]) -> list[str]:
     """Put a manager to work on what fails on main in each repo. Returns the requests that started, or go on."""
+    if not project.events or await over_limit(project, backend.records):
+        return []
     started = []
     for event in project.events:
         for repo in project.repos:

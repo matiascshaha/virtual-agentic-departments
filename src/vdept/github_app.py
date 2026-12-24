@@ -35,9 +35,9 @@ PERMISSIONS = {
     "statuses": "read",
     "actions": "read",
 }
-# To create repos. GitHub has no smaller right for it than this one, which can also delete repos and take the protection off a main
-# branch. So no agent gets such a token: they ask `vd github-token`, which can only create.
-CREATING = {"administration": "write", "contents": "write"}
+# To create repos, which only managers may (R52). Every agent can read the token above, so it does not have this right: a manager asks
+# `vd github-token`. The older right for it, administration, can also delete repos and take the protection off a main branch.
+CREATING = {"repository_creation": "write", "contents": "write"}
 RENEW_AFTER = 30 * 60  # a token lasts an hour, so a renewal can fail for half an hour before work stops
 RETRY_AFTER = 60
 LOOK_EVERY = 30  # short sleeps against the wall clock: a computer that slept has a token that is too old

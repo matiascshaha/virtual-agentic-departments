@@ -6,7 +6,7 @@ own pieces of a request and see them through. **Workers** pick up tasks, change 
 and report back. The agents send small messages over a
 message bus (NATS) and share the actual work through git. This document explains how the pieces
 fit and what happens when something fails. What the system must do is in
-[Requirements](requirements.md); R-numbers below point there.
+[Requirements](requirements.md). The [decision table](#design-decisions) links each choice to its requirements and explains why it was made.
 
 In short:
 
@@ -16,13 +16,14 @@ In short:
 - **Messages go over the bus; the work goes through git.** Each piece of work has its own branch,
   such as `req-42/payments-1a2b3c4d5e`, and its own pull request, and plans live in a separate context repo. There is no
   shared disk: every task starts from a fresh clone.
-- **Nothing is done on someone's word.** A change gets a pull request only once its repo's checks and a code
-  review pass, and a manager can finish only when its success criteria pass on main. VD never merges on GitHub.
+- **Verification happens in stages.** R50 and R53 require review and repo checks before a PR. A review that cannot run currently warns and lets the change through. Manager-authored changes still lack the worker's mandatory repo checks. The manager verifies the scope on main. VD never merges on GitHub.
 - **Every run has limits, but the whole has not been measured yet.** Each model run is capped at
   $5 and 30 minutes, with 3 retries after 5, 10 and 20 seconds. The department eval has 22 tasks, and only
   six of them have had a real run, a single trial each.
 
 ## 1. A department is a folder of agents on a shared bus
+
+Related decisions include [D12](#d12), [D13](#d13), [D14](#d14), [D16](#d16).
 
 **Each agent is one Markdown file, and the department is a folder of them.** The file,
 `agents/<name>.md`, starts with a short header (name, purpose, what it accepts, kind, model,
@@ -77,6 +78,8 @@ an agent acknowledges it. The human outbox keeps messages for 30 days and the ev
 The records in Postgres are never deleted, only marked done.
 
 ## 2. A request travels down a tree of agents and back up
+
+Related decisions include [D17](#d17), [D18](#d18), [D19](#d19), [D52](#d52), [D53](#d53).
 
 **Everything hangs on the agent.** An *agent* is one role at work on one request, with an id that the
 code makes, such as `worker-1a2b3c4d5e`. It is not a machine: a copy takes the agent's lock and is
@@ -201,6 +204,8 @@ flowchart TD
 
 ## 3. Managers are held with locks, so any copy can take over
 
+Related decisions include [D01](#d01), [D02](#d02), [D03](#d03).
+
 **A copy runs many managers, but each manager is run by exactly one copy.** For each new request or
 scope, a copy moves the message into that manager's mailbox and tries to take its *lock*: a claim on
 the agent's row in Postgres that lasts 30 seconds, is renewed every 10, and cannot be taken by anyone
@@ -275,6 +280,8 @@ copy B becomes that manager and resumes the session.
 
 ## 4. A worker runs one task at a time, in a fresh clone
 
+Related decisions include [D05](#d05), [D30](#d30), [D31](#d31), [D35](#d35), [D36](#d36).
+
 **A worker copy pulls one task, does it, and pulls the next.** Pulling is atomic, so two copies
 never get the same task (R20). Each task a manager assigns starts a new agent. The
 code makes its id, such as `worker-1a2b3c4d5e`, and the tool returns it; the name the manager gives is
@@ -289,7 +296,7 @@ it is one, so that it checks the list before it assigns the same work again.
 
 **Every task starts from a fresh clone.** The worker clones the repos its header lists, the repos
 the task names and the shared library, on its own branch, plus the context repo to read the plan.
-A repo's pre-commit hooks are installed when it has them, so every commit runs its checks (R15).
+The runner tries to install a repo's pre-commit hooks. Mandatory checks run separately (R15, R53).
 The workspace is deleted when the task ends.
 
 ```mermaid
@@ -387,6 +394,8 @@ nothing is pushed (R35).
 
 ## 5. Each piece of work has its own branch and pull request (R51)
 
+Related decisions include [D32](#d32), [D33](#d33), [D54](#d54), [D55](#d55).
+
 **Each agent works on a branch of its own.** It is named `<request>/<piece>`, such as
 `req-42/payments-1a2b3c4d5e`, and starts from the latest main. Every agent is told never to force-push, push to main or merge.
 
@@ -455,6 +464,8 @@ refuses unless the criteria pass (R33) and every pull request of the scope is me
 
 ## 6. One folder is built into images and run on Kubernetes
 
+Related decisions include [D06](#d06), [D07](#d07), [D09](#d09), [D11](#d11), [D25](#d25), [D26](#d26).
+
 **Locally, the department runs in one process.** `vd dev-server` starts NATS, which
 answers only on that machine because it has no password. `vd run` starts every agent, and `vd ask`
 sends a request. The cluster runs the same code; only where it runs changes.
@@ -520,6 +531,8 @@ alone is about $73 a month on either cloud.
 
 ## 7. When things fail, the lowest capable level handles it
 
+Related decisions include [D01](#d01), [D51](#d51), [D62](#d62).
+
 **Most failures are retried where they happen; the rest go up one level.** The retry count is
 NATS's delivery count, so a crash mid-task also uses up an attempt. A manager's failed turn follows
 the worker's rules but leaves the manager open.
@@ -543,6 +556,8 @@ with the failure details. The manager retries with feedback, reassigns, splits t
 asks the person, who is involved only for decisions or when limits are hit (R35).
 
 ## 8. How you know it works: events, status and an eval
+
+Related decisions include [D58](#d58), [D62](#d62).
 
 **Every runner reports what it does as events.** Each start, finish, block, failure and manager
 turn becomes an event with the agent's id, its role and the cost. Nothing in VD reads them yet. They are
@@ -585,6 +600,8 @@ the work itself. The other 16 have never had a real run.
 
 ## 9. Not built yet
 
+Related decisions include [D22](#d22), [D29](#d29), [D40](#d40), [D42](#d42), [D47](#d47), [D49](#d49).
+
 **A consistent architecture (R38) is partly built.** Agents, the code review and the standard's
 automatic checks follow the project's written rules (section 4). The rest is not built. The manager
 decides the conventions that pieces of work share (section 4). Every change is to fit the project's
@@ -612,9 +629,9 @@ to scan each change for secrets before it pushes it (R58).
 projects, each with its own repos, requests and records, and each channel maps its places, such as a Slack workspace,
 to a project, kept in the records. `project.yaml` is then to become `department.yaml`, which holds only the team (R13).
 
-**The nightly cleanup (R39) is built, and has run for real once, without its skill.** It starts with unused code only: the
-`codebase-maintenance` skill also merges duplicated code and compares the written rules with the code, and
-those jobs come after the first proves useful. A repo that no department works on can run the same skill from a
+**The nightly cleanup (R39) is built, and has run for real once, without its skill.** The
+`codebase-maintenance` skill has three jobs, each with its own schedule: it removes unused code, merges
+duplicated code, and reports where the written rules and the code disagree. A repo that no department works on can run the same skill from a
 GitHub workflow that agent-commons shares. This repo has that workflow, started by hand only.
 
 **The PR bot (R40) is a separate project.** Until it is there, a person reviews and merges the pull requests. The reviewer
@@ -655,3 +672,76 @@ whether it holds up.
 | `channels/` | The terminal channel (`vd ask`, `vd reply`), the Slack channel (`vd slack`), `vd status` and the live page (`vd watch`) |
 | `deploy/` | Images, the Helm chart, deploy and ship |
 | `templates/` | The starter department and the chart's fixed templates |
+
+## Design decisions
+
+This table keeps the choices, reasons and alternatives together. The earliest entries came from the Dec 5–8 discussions. Dates in individual rows identify later decisions. Each R ID links to the behavior the choice supports. A dash means no alternative was recorded.
+
+Rows marked planned, open or deferred describe work still under consideration or awaiting implementation. [Section 9](#9-not-built-yet) covers known gaps. Keep D IDs stable. When replacing a decision, link its successor and preserve the original reason.
+
+| ID | Requirements | Decision | Why | Alternatives considered |
+| --- | --- | --- | --- | --- |
+| <a name="d01"></a>D01 | [R22](requirements.md#r22), [R32](requirements.md#r32), [R48](requirements.md#r48) | Use a PostgreSQL lease per agent. Check its increasing lock number on every save. | Only one copy can commit state. After a takeover, even a process with the same machine name cannot save stale work. See [locking](database.md#4-locks-one-machine-per-agent). | — |
+| <a name="d02"></a>D02 | [R22](requirements.md#r22), [R32](requirements.md#r32) | Expire the lease after 30 seconds and renew every 10 seconds using database time. | Expiry frees abandoned work. Database time avoids clock skew. The repo gives no reason for the exact intervals. | — |
+| <a name="d03"></a>D03 | [R32](requirements.md#r32), [R44](requirements.md#r44), [R48](requirements.md#r48) | Store sessions through a replaceable adapter in PostgreSQL alongside work records and locks (Dec 18). | One backup can cover work and session history. Operators still own backups. Retention defaults remain open. | Sessions in an object storage bucket (replaced) |
+| <a name="d04"></a>D04 | [R2](requirements.md#r2), [R11](requirements.md#r11), [R48](requirements.md#r48) | Use NATS for messages behind a replaceable pub/sub interface. Keep authoritative state in PostgreSQL and artifacts in Git. | A signal can be delivered again after a crash without making the bus the source of truth. NATS is the only backend today. GCP Pub/Sub and Redis were examples of possible alternatives. | — |
+| <a name="d05"></a>D05 | [R14](requirements.md#r14), [R15](requirements.md#r15), [R23](requirements.md#r23) | Clone the assigned repos into `workspace/repos/` for every task. Keep source out of agent images. | Each task has its own working tree. Branches let a second agent pick up the same change on a different machine. A node cache remains an option if cloning becomes slow. | Shared repos volume (rejected) |
+| <a name="d06"></a>D06 | [R16](requirements.md#r16), [R18](requirements.md#r18) | Make `generate` write a chart. Only a user invoking `deploy` or `ship` applies it through VD. | Users can inspect the output and deploy it themselves with their own credentials. | Library deploys for users (like Wix) (rejected) |
+| <a name="d07"></a>D07 | [R16](requirements.md#r16), [R19](requirements.md#r19) | Target Kubernetes through Helm. Use kind or minikube for local cluster deployments. | One deployment format covers local and hosted clusters. Direct development runs have a separate path. | Docker Compose (dropped) |
+| <a name="d08"></a>D08 | [R18](requirements.md#r18) | Keep image builds and chart generation as separate commands. | Each output can be produced independently. | Merge generate into build (rejected) |
+| <a name="d09"></a>D09 | [R17](requirements.md#r17), [R27](requirements.md#r27), [R42](requirements.md#r42) | Build agent images from a common base, an environment layer and the agent file. Custom Dockerfiles belong to environments. Set the registry in Helm `values.yaml`. | Agents can share installed packages while keeping their own configuration. Environment boundaries remain open under R42. | — |
+| <a name="d10"></a>D10 | [R5](requirements.md#r5), [R10](requirements.md#r10), [R17](requirements.md#r17) | Tag images with the department commit, optional `-dirty`, library version and library hash. Allow `--version` to replace the tag (Dec 10). | Changes to the library or the committed skill lock file produce new tags. | — |
+| <a name="d11"></a>D11 | [R18](requirements.md#r18), [R19](requirements.md#r19), [R20](requirements.md#r20) | Generate KEDA rules per role from queue depth. Both Terraform samples install KEDA via Helm (Dec 10). Set role limits in `values.yaml`. | Queued work can start copies even when a role has scaled to zero. Both samples use in-cluster NATS pending a managed backend. | — |
+| <a name="d12"></a>D12 | [R9](requirements.md#r9), [R25](requirements.md#r25), [R30](requirements.md#r30) | Keep orchestration in manager files. Share a team as a folder of Markdown agent files with YAML headers (Dec 17). | The same files define and distribute the team. They replace the earlier per-agent folders with `soul.md` and `agents.md`. | Orchestration templates (removed) |
+| <a name="d13"></a>D13 | [R13](requirements.md#r13), [R24](requirements.md#r24), [R26](requirements.md#r26), [R28](requirements.md#r28), [R29](requirements.md#r29) | Compile a read-only registry at build time from agent definitions and optional relationships. Validate references first. For example, `agent: ui-designer` can limit `can_message` to `[manager, backend-dev]`. | All copies discover the same names, capabilities and permissions without maintaining another editable list. | — |
+| <a name="d14"></a>D14 | [R2](requirements.md#r2), [R24](requirements.md#r24), [R29](requirements.md#r29) | Allow direct messaging by default. Enforce optional sender lists from the team configuration. | Users can choose a hierarchy or allow peers to communicate directly. | Hub and spoke: only the manager talks to humans and other agents (replaced)<br>Hierarchy enforcement in the core (left out) |
+| <a name="d15"></a>D15 | [R9](requirements.md#r9), [R41](requirements.md#r41) | Define roles by capability. Package specialist knowledge as skills. | Fixed job titles added cost without a demonstrated gain in the original decision. See [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/) (Dec 2026). | Agents modelled on job titles (system architect, developer, QA, reviewer) (replaced) |
+| <a name="d16"></a>D16 | [R3](requirements.md#r3), [R22](requirements.md#r22), [R24](requirements.md#r24), [R30](requirements.md#r30) | Require one generic manager role. Start with one customizable general worker role. | Planning, ownership and failure handling all need a manager. Scopes can use different copies of the same role. | Manager as an ordinary sample role (rejected) |
+| <a name="d17"></a>D17 | [R3](requirements.md#r3), [R12](requirements.md#r12), [R22](requirements.md#r22) | Have the manager plan and execute its scope, delegating only when useful. | The manager can do small work directly and split independent work without a mandatory handoff. | Separate project planner role (merged)<br>Mandatory delegation: the manager never does the work itself (replaced) |
+| <a name="d18"></a>D18 | [R3](requirements.md#r3), [R22](requirements.md#r22), [R59](requirements.md#r59) | Split work by the context each piece needs. Keep implementation and testing together. Run independent alternatives in parallel when useful. | The author already knows the code. Exploring alternatives can improve coverage but also increases cost and may take longer. See [Multi-agent systems](https://claude.com/resources/articles/building-multi-agent-systems-when-and-how-to-use-them) (Jan 2026). | — |
+| <a name="d19"></a>D19 | [R12](requirements.md#r12), [R14](requirements.md#r14), [R23](requirements.md#r23) | Keep one manager-owned `workspace/context/<req>/<scope>/plan.md` per scope. Use Git to reject conflicting updates. | A manager can resume its own work. Anyone joining can find owners, dependencies, specs, branches, status and pull requests without a second task board. | One plan per request (replaced) |
+| <a name="d20"></a>D20 | [R9](requirements.md#r9), [R38](requirements.md#r38), [R41](requirements.md#r41) | Use the system-design skill when needed. Managers own shared design choices. The Dec 14 project architect was folded into management on Dec 22. | A separate architect needed the same access, tools, model and environment as a manager. Routing every change through one agent would delay all teams. | One system architect per scope (replaced)<br>An architect shapes every change (rejected)<br>A separate architect agent (replaced) |
+| <a name="d21"></a>D21 | [R38](requirements.md#r38), [R50](requirements.md#r50), [R53](requirements.md#r53), [R55](requirements.md#r55) | Apply one `code-standard` skill plus repo instructions. Block new violations and list existing ones (Dec 22). | A shared standard keeps expectations stable across sessions. Existing violations can be fixed without blocking unrelated work. Automated checks cover Python today. | The architect defines best practice for each project (rejected) |
+| <a name="d22"></a>D22 | [R38](requirements.md#r38), [R55](requirements.md#r55) | Record conventions and human corrections in repo instructions. Plan to enforce who may change them (Dec 22). | A writer could otherwise relax a rule to pass its own change. Agents still share a token, so enforcement remains open. | Only a convention stops other agents editing the architecture record (rejected) |
+| <a name="d23"></a>D23 | [R38](requirements.md#r38), [R60](requirements.md#r60) | Defer a separate architecture document for each managed project. Use its requirements and repo instructions first (Dec 22). | Managers already have a behavior specification. Revisit if those records prove insufficient for design work. | A central document of the system's design (left out) |
+| <a name="d24"></a>D24 | [R34](requirements.md#r34) | Make first-principles reasoning an optional skill and leave it off in the sample. | Forcing every session through a fixed recipe added cost without a demonstrated improvement in the original decision. See [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/). | A first-principles recipe in every manager's prompt (replaced) |
+| <a name="d25"></a>D25 | [R10](requirements.md#r10) | Accept local skill folders and links to any GitHub repo. Pin linked commits in a versioned lock file (Dec 17). | A team can start without creating a shared repo. Explicit upgrades keep builds repeatable. See [ant apply](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/apply). | One commons repo that every skill and MCP server comes from (replaced) |
+| <a name="d26"></a>D26 | [R5](requirements.md#r5), [R10](requirements.md#r10) | Copy skill folders and install pinned MCP packages during the image build. Read secrets from environment variables and run packaged servers inside the agent container. | Skills work across providers without contacting GitHub or needing a download token at task start. An agent's local servers share only its access. | Fetch skills at every task start in the cluster (replaced)<br>Claude Code plugin seed (CLAUDE_CODE_PLUGIN_SEED_DIR) for skills in images (not needed) |
+| <a name="d27"></a>D27 | [R10](requirements.md#r10) | Expose the SDK's WebFetch and WebSearch through `web: true` (Dec 11). | The SDK already supplies both operations. | A web MCP server (an MCP fetch server) (removed) |
+| <a name="d28"></a>D28 | [R10](requirements.md#r10) | Keep skills in the image. Defer per-user delivery over MCP. | The department shares skills. At the time of the decision the SDK could not load them from MCP. | Skills served over MCP (deferred) |
+| <a name="d29"></a>D29 | [R9](requirements.md#r9), [R12](requirements.md#r12), [R59](requirements.md#r59) | Plan to have managers list test cases with a skill before assignment. The author writes tests and adds missing cases (Dec 22). | A separate tester would need the manager's context. Having a second perspective on cases helps catch omissions shared by the code and its tests. | A tester agent writes the test plan (rejected)<br>The worker alone decides what to test (replaced) |
+| <a name="d30"></a>D30 | [R33](requirements.md#r33), [R50](requirements.md#r50) | Trigger review in the runner for every change, including a manager's own work (Dec 19). | Review should happen even when the author forgets to request it. A review that cannot run currently warns and lets the change through. That gap remains open. | A review only where the manager thinks it is worth its cost (replaced) |
+| <a name="d31"></a>D31 | [R22](requirements.md#r22), [R50](requirements.md#r50) | Start a fresh read-only reviewer beside the author, with the task, plan and diff. Exclude the author's reasoning. | A manager reviewing its own plan can miss mistakes and delay workers. Local review avoids another machine and handoff. See [Claude Code review](https://claude.dev/blog/solving-code-review-at-anthropic/) (Oct 2026). | The manager reviews every change (rejected)<br>The code reviewer runs as its own role, on its own machine (rejected) |
+| <a name="d32"></a>D32 | [R40](requirements.md#r40), [R51](requirements.md#r51) | Reserve GitHub merges for a separate PR bot (Dec 19). A person merges until it is ready (Dec 21). | The same risk and approval rules apply regardless of who opened the PR. The old internal reviewer was removed Dec 21. Its [last version](https://github.com/matiascshaha/virtual-agentic-departments/tree/85d5ce1) remains available. | Managers merge to main (replaced) |
+| <a name="d33"></a>D33 | [R23](requirements.md#r23), [R51](requirements.md#r51) | Use one branch from current main and one PR per independently deliverable piece (Dec 19). | Small changes are easier to review and undo. Ready work can merge before the slowest piece finishes. | One pull request for a whole request (replaced) |
+| <a name="d34"></a>D34 | [R15](requirements.md#r15), [R53](requirements.md#r53), [R55](requirements.md#r55) | Treat pre-commit hooks as best-effort feedback only. Ignore repo hooks as a source of mandatory checks (Dec 22). | Hook installation can fail. The runner can still save leftover work without treating it as verified. | Run a repo's own hooks (rejected) |
+| <a name="d35"></a>D35 | [R50](requirements.md#r50), [R53](requirements.md#r53), [R55](requirements.md#r55) | Run mandatory checks from the runner regardless of model or repo settings. | Models can skip instructions, repo hooks can be absent, and provider-specific settings do not cover every model. Worker checks are built. Manager checks remain pending. | Tell agents to run the checks, in CLAUDE.md or their prompt (rejected)<br>Each repo's own hook file (`.claude/settings.json`) runs its checks (rejected) |
+| <a name="d36"></a>D36 | [R53](requirements.md#r53) | Use `scripts/check.sh` from main. Allow it to delegate, e.g. `exec make check` (Dec 20). Fall back to the change's script only if absent on main. | One entry point avoids guessing and stops a change from quietly replacing its own check command. Consider configuration only if a repo cannot host the file. | VD guesses a repo's checks from its files (package.json, Makefile) (rejected) |
+| <a name="d37"></a>D37 | [R52](requirements.md#r52) | Plan to automate repo setup through the bundled `repo-setup` skill (Dec 20). | Every new repo should follow the department's rules from its first change without waiting for a person. | A person approves each new repo (rejected) |
+| <a name="d38"></a>D38 | [R10](requirements.md#r10), [R52](requirements.md#r52), [R54](requirements.md#r54) | Plan for managers to use the GitHub plugin to create repos and notify VD (Dec 21). Only managers get creation rights. | A separate creation service would take more work. The plugin lacks a delete tool, but the underlying permission still allows deletion. That residual risk was accepted. | VD creates a repo when the manager asks (not chosen) |
+| <a name="d39"></a>D39 | [R52](requirements.md#r52), [R54](requirements.md#r54) | Plan to import existing repos by organization transfer. Discover missing repos before each task and apply missing setup by PR (Dec 20–21). | A record alone cannot grant GitHub access. Discovery also catches a manager's missed notification. | Adding an existing repo with a command or a database entry (rejected) |
+| <a name="d40"></a>D40 | [R13](requirements.md#r13), [R37](requirements.md#r37), [R48](requirements.md#r48), [R52](requirements.md#r52), [R56](requirements.md#r56) | Move project names, repo lists and shared library assignments into project records. Keep the team in `department.yaml` (Dec 20–21). Keep deployment settings in Helm `values.yaml`. | A department can serve multiple projects and add repos without rebuilding images. Today `project.yaml` describes a single project. | Repos listed in project.yaml (replaced)<br>One project.yaml for both the team and the project (replaced) |
+| <a name="d41"></a>D41 | [R15](requirements.md#r15), [R56](requirements.md#r56) | Have managers name repos per task (Dec 21). Today the runner also takes repos from the agent file. | One reusable agent can need a different set of repos for every project. | Each agent's file lists the repos it needs (replaced) |
+| <a name="d42"></a>D42 | [R4](requirements.md#r4), [R56](requirements.md#r56) | Plan to serve multiple projects from a single deployed department (Dec 21). | Sharing the deployment avoids rebuilding the same agents and operating a separate bus, database and managers for every project. | One department per project, as today (replaced) |
+| <a name="d43"></a>D43 | [R54](requirements.md#r54), [R56](requirements.md#r56) | Plan for a person to create one GitHub organization per project (Dec 21). | Project credentials can be limited to one organization, keeping other projects out of reach. | One GitHub organization for all of a department's projects (rejected) |
+| <a name="d44"></a>D44 | [R56](requirements.md#r56), [R57](requirements.md#r57) | Bind each Slack workspace permanently to one project. Split requests across projects at the channel boundary (Dec 21, planned). | An agent handling one request should never need another project's credentials. | One request that covers two projects (rejected) |
+| <a name="d45"></a>D45 | [R47](requirements.md#r47), [R57](requirements.md#r57) | Use `VD_PROJECT` to select the terminal project (Dec 21, planned). The folder on one computer identifies the latest conversation (Dec 18, built). | A folder can identify a follow-up without accidentally creating a new project when someone changes directories. | In a terminal, the folder decides the project (rejected) |
+| <a name="d46"></a>D46 | [R31](requirements.md#r31), [R56](requirements.md#r56), [R57](requirements.md#r57) | Plan to start a project on the first request in an unmapped Slack workspace. Wait for organization access and resume automatically (Dec 21). | A dedicated setup command would add a step to every project and be awkward to invoke from Slack. | A person starts each project with a command (rejected) |
+| <a name="d47"></a>D47 | [R7](requirements.md#r7), [R23](requirements.md#r23), [R54](requirements.md#r54) | Plan to install one GitHub App per project organization and issue renewable one-hour installation tokens (Dec 21). Today agents share a fine-grained `GH_TOKEN`. | The App separates agent PRs from human approvals and limits access without manually rotating a second account's tokens. Master key custody remains open. | Agents use the person's own GitHub login (rejected)<br>A second GitHub account, with a token for each project (rejected) |
+| <a name="d48"></a>D48 | [R14](requirements.md#r14), [R40](requirements.md#r40), [R54](requirements.md#r54) | Plan for public code repos with protected main and one private context repo per project (Dec 21). | The team chose public code repos for branch protection on the free plan. Managers push plans directly, so the private context repo has different needs. | Private repos for projects' code (not chosen) |
+| <a name="d49"></a>D49 | [R54](requirements.md#r54), [R58](requirements.md#r58) | Plan to scan every commit before VD pushes and enable GitHub push protection (Dec 21). | Host protection can miss plain passwords or be bypassed. Direct agent pushes bypass VD's scan. Coverage with App credentials remains unverified. | Only GitHub's push protection against leaked secrets (rejected) |
+| <a name="d50"></a>D50 | [R43](requirements.md#r43), [R54](requirements.md#r54) | Defer routing every GitHub call through a credential service. Keep the App master key outside agent containers in the planned design. | Mediating all calls would keep even task credentials away from agents but requires more work. See [Managed Agents vaults](https://platform.claude.com/docs/en/managed-agents/vaults). | No GitHub key near agents: a service makes every GitHub call for them (deferred) |
+| <a name="d51"></a>D51 | [R1](requirements.md#r1), [R4](requirements.md#r4), [R8](requirements.md#r8), [R20](requirements.md#r20), [R35](requirements.md#r35) | Default to persistent managers and ephemeral workers (Dec 17). Limit each runner to one task at a time. | Managers retain context across requests. Workers can scale to zero when idle, and a one-copy limit serializes work for a role. | — |
+| <a name="d52"></a>D52 | [R2](requirements.md#r2), [R3](requirements.md#r3), [R21](requirements.md#r21), [R45](requirements.md#r45), [R46](requirements.md#r46) | Generate IDs from role plus a random suffix (Dec 18). Route by configured result rules or `reply_to`. Deliver addressed messages through the agent mailbox. For example, route a worker’s `done` result to its manager. | Labels can be reused. A stable ID keeps replies and resumed work attached to the right agent across copies. | — |
+| <a name="d53"></a>D53 | [R3](requirements.md#r3), [R45](requirements.md#r45), [R49](requirements.md#r49) | Use direct messages and manager-only announcements. Record lasting decisions in the plan. | Late joiners miss live broadcasts. Shared boards risk amplifying a wrong conclusion. See [multi-agent governance](https://www.anthropic.com/research/multi-agent-governance). | — |
+| <a name="d54"></a>D54 | [R33](requirements.md#r33), [R49](requirements.md#r49), [R51](requirements.md#r51) | Treat a code dependency as ready when merged to main (Dec 19). Run scope-wide commands at scope completion, after piece-level gates (Dec 20). | A waiting team can use merged code. Scope commands can fail while other pieces are still unfinished. | — |
+| <a name="d55"></a>D55 | [R40](requirements.md#r40), [R47](requirements.md#r47), [R51](requirements.md#r51) | Read GitHub for PR events about once per minute while a manager runs (Dec 22). | The external bot only needs to interact with GitHub. VD also sees human comments and can resume the original author. | — |
+| <a name="d56"></a>D56 | [R38](requirements.md#r38), [R39](requirements.md#r39) | Schedule nightly work in VD using the `codebase-maintenance` skill from agent-commons (Dec 23). `vd start-due` sends the requests, run by a Kubernetes CronJob per schedule or by the machine's own scheduler, and unused code, duplicated code and written rules each have a schedule (Dec 24). | Replacing the brief per-repo workflow avoids storing a Claude token on GitHub for every project. Watching the clock is not a manager's job; it was for a few hours on Dec 23. Repos outside VD can still use the standalone workflow. | — |
+| <a name="d57"></a>D57 | [R12](requirements.md#r12), [R14](requirements.md#r14), [R60](requirements.md#r60) | Keep one `requirements.md` in each project's context repo. Managers maintain it with the `requirements-doc` skill (Dec 22). | Concurrent requests see new requirements before planning. Removing dropped requests prevents stale instructions. Compliance currently relies on agent instructions. | — |
+| <a name="d58"></a>D58 | [R36](requirements.md#r36), [R44](requirements.md#r44), [R48](requirements.md#r48) | Use PostgreSQL locally and in deployments (Dec 18). `vd dev-server` starts an installed server or the official Docker image. | Local runs exercise the deployed record model. History stays until deleted. See [local setup](database.md#8-postgres-on-your-own-machine) and [self-hosted Managed Agents](https://platform.claude.com/docs/en/managed-agents/self-hosted). | — |
+| <a name="d59"></a>D59 | [R2](requirements.md#r2), [R6](requirements.md#r6), [R31](requirements.md#r31), [R47](requirements.md#r47) | Use a channel adapter per platform. In Slack a thread is a conversation. An agent ID prefix addresses a specific agent, e.g. `worker-1a2b3c4d5e: yes`. Configure the adapter, manager and Kubernetes secret in the team definition. | People can reply without looking up IDs while retaining the option to reach a particular worker. Only Slack direct messages have been used in a real workspace. Agents that need Slack tools use the agent-commons Slack plugin with the bot token. | — |
+| <a name="d60"></a>D60 | [R5](requirements.md#r5), [R42](requirements.md#r42), [R1](requirements.md#r1) | Model environments as reusable containers with package lists or Dockerfiles and network policy. Isolate each session in its own container except for always-on roles. This design is open. | Multiple agents can reuse an environment while retaining independent tools and context. See [Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/overview). | — |
+| <a name="d61"></a>D61 | [R26](requirements.md#r26), [R27](requirements.md#r27), [R30](requirements.md#r30) | Derive names from department and agent names. Validate generated configuration before build or deployment. | Missing managers and broken references can be caught before deployment. Users need no hand-written addresses. | — |
+| <a name="d62"></a>D62 | [R35](requirements.md#r35), [R36](requirements.md#r36) | Record each run and cost, retry transient failures with backoff, and checkpoint progress at turn boundaries. Publish started, done, blocked, failed and cost events. | Operators can see what was tried and how much it cost. A replacement can resume from saved progress. | — |
+| <a name="d63"></a>D63 | [R38](requirements.md#r38), [R50](requirements.md#r50), [R55](requirements.md#r55) | Give reviewers repo instructions from main. For Claude, load applicable `CLAUDE.md` files with `AGENTS.md` fallback (Dec 22). | A proposed change could edit the rules used to assess it. Other providers still need equivalent handling. | — |
+| <a name="d64"></a>D64 | [R63](requirements.md#r63), [R39](requirements.md#r39) | Ask GitHub every 5 minutes which jobs fail on main (Dec 23), with `vd start-due` and not in the managers (Dec 24). Save what was acted on in the same transaction as the request it led to. | A department on somebody's own machine has no address that GitHub can reach. Asking shows how main is now, so nothing is lost while VD is off. Jobs count and not runs, because GitHub also calls a run failed when it had no machine for a job. | GitHub tells VD with a webhook (rejected: it needs a public address, and what is sent while VD is off is lost) |

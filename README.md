@@ -158,13 +158,16 @@ pull request per repo:
 
 ```yaml
 schedules:
-  - name: maintenance
+  - name: dead-code
     at: "02:00"                  # with the quotes
     time_zone: America/New_York
     target: manager
     slack_channel: C0123456789   # optional: where it gets a thread. Needs the Slack channel above
     request: Have a worker do the dead-code job of the codebase-maintenance skill on each of our repos. Do not do it yourself.
 ```
+
+That skill has two more jobs, `duplicates` (merges duplicated code) and `written-rules` (reports where the docs and the
+code disagree). Give each its own schedule, an hour apart, because they share one record.
 
 The worker needs the skill the request names, and a new department's worker has this one. Say that a worker does it:
 a manager does a small job itself, and it does not have the skill. For the Slack channel, add
@@ -173,7 +176,7 @@ the app to it and copy its id from the bottom of the channel's details.
 The agents do not watch the clock. `uv run vd start-due` starts what is due and stops, and something has to run it:
 
 - **In a cluster:** nothing to do. The chart has a CronJob for each schedule. It needs Kubernetes 1.27 or later.
-- **On a Mac:** save this as `~/Library/LaunchAgents/my-dept.schedule.plist`, with your own folder and time, then run
+- **On a Mac:** save this as `~/Library/LaunchAgents/my-dept.schedule.plist`, with your own folder and times, then run
   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/my-dept.schedule.plist`. The time is in the Mac's own time zone.
   ```xml
   <?xml version="1.0" encoding="UTF-8"?>
@@ -182,7 +185,10 @@ The agents do not watch the clock. `uv run vd start-due` starts what is due and 
     <key>Label</key><string>my-dept.schedule</string>
     <key>ProgramArguments</key>
     <array><string>/bin/zsh</string><string>-lc</string><string>cd ~/my-dept &amp;&amp; VD_NATS_WAIT=300 uv run vd start-due</string></array>
-    <key>StartCalendarInterval</key><dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>0</integer></dict>
+    <key>StartCalendarInterval</key>
+    <array>  <!-- one <dict> for each schedule's time -->
+      <dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>0</integer></dict>
+    </array>
     <key>RunAtLoad</key><true/>  <!-- makes up for a time when the Mac was off -->
   </dict></plist>
   ```
@@ -212,9 +218,11 @@ It is the same command that starts the [schedules](#schedules), but now it has t
 
 - **In a cluster:** nothing to do. The chart gets one more CronJob, `<project>-schedule-often`. It reads `GH_TOKEN` from the
   [shared secret](#secrets), not from a manager's own.
-- **On a Mac:** use the file from [Schedules](#schedules), but put `<key>StartInterval</key><integer>300</integer>` in place of the line with
-  `StartCalendarInterval`. This one job then starts your schedules too, at most 5 minutes late.
+- **On a Mac:** use the file from [Schedules](#schedules), but put `<key>StartInterval</key><integer>300</integer>` in place of
+  `StartCalendarInterval` and its list. This one job then starts your schedules too, at most 5 minutes late.
 - **On another machine:** `*/5 * * * * cd ~/my-dept && uv run vd start-due`, also in place of the line for a schedule.
+
+What it does with a failure:
 
 - **One request for one failure.** What fails while a manager works on that request is looked at when it is done, or after 24 hours.
 - **When the fix did not work,** the same manager goes on with its memory.

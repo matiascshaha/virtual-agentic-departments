@@ -39,7 +39,7 @@ APP = App("42", PEM)
 
 class FakeGitHub:
     def __init__(self) -> None:
-        self.granted = PERMISSIONS | {"metadata": "read", "administration": "write"}
+        self.granted = PERMISSIONS | {"metadata": "read", "repository_creation": "write"}
         self.asked: list[dict] = []
         self.failures = 0
         self.account, self.selection = "Acme", "all"
@@ -128,10 +128,10 @@ async def test_a_repo_is_created_with_a_token_that_no_agent_gets(github, tmp_pat
     assert await ask("billing") == ""
     assert github.repos == {"billing": {"name": "billing", "description": "Invoices", "private": True, "auto_init": True}}
     assert file.read_text() == "token-2" and github.asked == [{"permissions": CREATING}, {"permissions": PERMISSIONS}]
-    assert "administration" not in PERMISSIONS
+    assert not {"repository_creation", "administration"} & PERMISSIONS.keys()
     assert "name already exists" in await ask("billing")
-    del github.granted["administration"]
-    assert "lacks permissions: administration: write" in await ask("web")
+    del github.granted["repository_creation"]
+    assert "lacks permissions: repository_creation: write" in await ask("web")
     assert (await answer_new_repo(b"nonsense", APP, "acme", file, github.url)) != b""
     assert list(github.repos) == ["billing"]
 

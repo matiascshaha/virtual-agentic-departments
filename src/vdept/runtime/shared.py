@@ -80,11 +80,6 @@ class Runtime:
     async def send_saved(self, item: Task | Message) -> None:
         await send_saved(self.backend, self.names, self.registry.managers(), item)
 
-    async def tell_person_once(self, message: Message) -> None:
-        """Something VD itself has to say, in the name of an agent. The same id is told once, however many copies say it."""
-        if await self.records.add_notice(message):
-            await self.send_saved(message)
-
     async def send_to_agent(self, agent_id: str, env: Envelope) -> None:
         await send_to_agent(self.backend, self.names, self.registry.managers(), agent_id, env)
 

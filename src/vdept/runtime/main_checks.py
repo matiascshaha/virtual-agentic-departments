@@ -23,7 +23,7 @@ MOST_LISTED = 20
 
 async def watch_main(rt: Runtime, role: str) -> None:
     event = next((event for event in rt.project.events if event.target == role), None)
-    if event is None or await over_limit(rt):
+    if event is None or await over_limit(rt.project, rt.records):
         return
     for repo in rt.project.repos:
         if repo.name == rt.project.context_repo or not (on_github := github_name(repo.url)):

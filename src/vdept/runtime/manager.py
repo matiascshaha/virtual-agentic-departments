@@ -22,15 +22,13 @@ from ..harness.base import HarnessRequest
 from ..messages.envelope import Envelope
 from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
-from .backlog import start_next, tell_what_rests
-from .daily_limit import is_held, send_held, tell_limit_reached
+from .daily_limit import is_held
 from .heartbeat import heartbeat, while_locked
 from .main_checks import watch_main
 from .plan import REQUIREMENTS, plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
-from .schedules import start_due
-from .sending import send_unsent
+from .sending import send_unsent, tell_person_once
 from .shared import UNWATCHED, Runtime, Turn, log, run_agent, system_prompt
 from .team import describe
 from .tools import manager_tools
@@ -108,8 +106,7 @@ class ManagerRunner:
             await delivery.ack()
 
     async def _sweep(self, stop: asyncio.Event) -> None:
-        """Send tasks that were saved but not sent, and take over managers that have mail and whose lock has run out.
-        Also start what is due: schedules, tasks on hold and the next goal of the backlog."""
+        """Send tasks that were saved but not sent, and take over managers that have mail and whose lock has run out."""
         while not stop.is_set():
             await asyncio.sleep(self.rt.renew_every)
             try:
@@ -117,11 +114,6 @@ class ManagerRunner:
                 for agent_id in await self.rt.records.unfinished(self.role):
                     if agent_id not in self.active and await self.rt.backend.bus.has_messages(self.rt.names.mailbox(agent_id)):
                         self.try_take(agent_id)
-                await start_due(self.rt, self.role)
-                await send_held(self.rt)
-                await start_next(self.rt, self.role)
-                await tell_limit_reached(self.rt)
-                await tell_what_rests(self.rt)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -386,7 +378,8 @@ class ManagerAtWork:
             return False
         if slow_tries == 1:
             text = f"This work cannot go on right now: {error}\n\nNothing is lost. VD tries again every 15 minutes, for two hours."
-            await self.rt.tell_person_once(Message(me.request_id, me.id, PERSON, text, id=f"msg-outage-{env.id}"))
+            notice = Message(me.request_id, me.id, PERSON, text, id=f"msg-outage-{env.id}")
+            await tell_person_once(self.rt.backend, self.rt.names, notice)
         return True
 
     async def report(self, me: Agent, task: Task, status: str, summary: str, details: dict | None = None, read: str | None = None) -> bool:

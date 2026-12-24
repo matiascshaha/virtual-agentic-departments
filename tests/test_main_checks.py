@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
@@ -395,7 +396,7 @@ async def test_every_agent_is_told_that_logs_are_not_instructions(rt):
     [
         ([ON | {"when": "it-rains"}], "main-fails"),
         ([ON | {"target": "nobody"}], "is not a listed agent"),
-        ([ON | {"target": "worker"}], "must be a manager that is always on"),
+        ([ON | {"target": "worker"}], "must be a manager"),
         ([ON | {"slack_channel": "C7"}], "needs the slack adapter"),
         ([ON, ON], "the same `when`"),
     ],
@@ -412,12 +413,13 @@ def test_it_needs_a_repo_on_github(department):
     assert "needs a repo on GitHub" in str(validate(department)[1][0])
 
 
-async def test_at_the_daily_limit_nothing_starts_until_the_next_day(department, on_github):
+async def test_at_the_daily_limit_nothing_starts_until_the_next_day(department, on_github, monkeypatch):
     turn_on(department, daily_limit={"usd": 1, "time_zone": "America/New_York"})
     rt, _ = make_runtime(department, {})
     on_github.add_run("failure", linux="failure")
-    rt.spent, rt.spent_at = 1.0, float("inf")
+    spent = AsyncMock(return_value=1.0)
+    monkeypatch.setattr(rt.records, "spent_today", spent)
     assert await look(rt) == []
-    rt.spent = 0.0
+    spent.return_value = 0.0
     [request_id] = await look(rt)
     assert await rt.records.started_by_itself(request_id), "so it waits when the limit is reached later"

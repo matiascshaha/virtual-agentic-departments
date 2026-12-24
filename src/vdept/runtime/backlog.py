@@ -1,7 +1,7 @@
 """The backlog (R61): goals the person wrote down, which VD starts one after the other when it has room.
 
-A goal becomes an ordinary request. Every copy of the manager role looks at the list in its sweep, and the records see to it
-that a goal starts once.
+A goal becomes an ordinary request. No agent looks at the list: `vd start-due` does, which the scheduler of the place VD runs in
+starts every few minutes. The records see to it that a goal starts once.
 """
 
 from __future__ import annotations
@@ -12,13 +12,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from ..backends.base import Backend
-from ..department.config import Backlog
+from ..department.config import Backlog, Project
 from ..messages.envelope import new_id
 from ..messages.naming import Names, token
 from ..records.base import PERSON, Agent, Goal, Member, Message, Overview, Pull, Task
 from ..records.describe import first_line, open_questions
-from .daily_limit import over_limit
-from .shared import Runtime, log
+from .daily_limit import over_limit, send_held, tell_limit_reached
+from .sending import send_saved, tell_person_once
 
 MOST_WAITING = 5  # goals that wait for the person. It also stops a broken setup from failing the whole list, one by one
 AT_REST = timedelta(minutes=5)
@@ -65,39 +65,50 @@ def full(now: Standing, backlog: Backlog) -> str:
     return ""
 
 
-async def start_next(rt: Runtime, role: str) -> None:
-    backlog = rt.project.backlog
-    if backlog is None or backlog.target != role or await over_limit(rt):
-        return
-    now = await standing(rt.backend, rt.names, rt.registry.managers())
+async def go_on(project: Project, backend: Backend, names: Names, managers: Collection[str]) -> list[str]:
+    """Everything that work without a person needs now and then. Returns the request it started, if any."""
+    await send_held(project, backend, names)
+    started = await start_next(project, backend, names, managers)
+    await tell_limit_reached(project, backend, names)
+    await tell_what_rests(backend, names, managers)
+    return started
+
+
+async def start_next(project: Project, backend: Backend, names: Names, managers: Collection[str]) -> list[str]:
+    """Start the next goal if there is room. Returns the new request, if any."""
+    backlog = project.backlog
+    if backlog is None or await over_limit(project, backend.records):
+        return []
+    now = await standing(backend, names, managers)
     if not now.next or full(now, backlog):
-        return
+        return []
     request_id = new_id("req")
-    manager = Agent(id=new_id(token(role)), request_id=request_id, role=role, branch=f"{request_id}/main")
+    manager = Agent(id=new_id(token(backlog.target)), request_id=request_id, role=backlog.target, branch=f"{request_id}/main")
     seen = [goal.request_id for goal in now.at_work + now.waiting_for_person]
-    task = await rt.records.start_goal(now.next[0].number, manager, Task(manager.id, "", {"channel": "backlog"}), seen)
-    if task:
-        await rt.send_saved(task)
-        log.info("%s: started goal %d as %s", role, now.next[0].number, request_id)
+    task = await backend.records.start_goal(now.next[0].number, manager, Task(manager.id, "", {"channel": "backlog"}), seen)
+    if task is None:
+        return []
+    await send_saved(backend, names, managers, task)
+    return [request_id]
 
 
-async def tell_what_rests(rt: Runtime) -> None:
+async def tell_what_rests(backend: Backend, names: Names, managers: Collection[str]) -> None:
     """Work that nobody watches must not stop unseen. Once it rests, the person hears which pull requests wait for them if
     no agent said so, or that it stopped without a result."""
-    overview = await rt.records.overview()
+    overview = await backend.records.overview()
     for request in overview.requests:
         if not request.by_itself or request.status == "done":
             continue
         members = [member for member in overview.members if member.agent.request_id == request.id]
-        if not _rests_for(AT_REST, members) or await is_at_work(rt.backend, rt.names, rt.registry.managers(), request.id):
+        if not _rests_for(AT_REST, members) or await is_at_work(backend, names, managers, request.id):
             continue
         last = max((run for member in members for run in member.runs), key=lambda run: run.started_at)
         boss = next(member for member in members if member.agent.manager_id is None)
-        messages = await rt.records.messages([request.id])
+        messages = await backend.records.messages([request.id])
         text, asks = _unsaid(boss, members, open_pulls(overview, members), messages)
         if text:
             notice = Message(request.id, boss.agent.id, PERSON, text, expects_reply=asks, id=f"msg-rest-{last.id}")
-            await rt.tell_person_once(notice)
+            await tell_person_once(backend, names, notice)
 
 
 def _rests_for(time: timedelta, members: list[Member]) -> bool:

@@ -147,18 +147,21 @@ outbox, so what agents say while it is down is posted when it is back. If a mess
 the person is told in the thread. A request that starts inside a thread brings the earlier messages of
 that thread along, so an answer to something an agent posted there by itself makes sense.
 
-**A schedule starts a request by itself (R39).** The nightly cleanup is ordinary work: a manager gets the
+**A schedule starts a request every day (R39).** The nightly cleanup is ordinary work: a manager gets the
 request, gives each repo to a worker with the `codebase-maintenance` skill, and the change goes through the
 same checks, code review and pull request as any other. Only the start is different:
 
-- **Who looks at the clock:** the sweep of the manager role the schedule names, every 10 seconds in every
-  copy. So there is no extra process to run or keep alive, and that role must be always on.
-- **Never twice:** the request's id is made from the schedule's name and the date. When several copies are
-  due at once, one saves the request and the others find the id taken.
-- **Missed nights:** a schedule is due when today's time has passed and today's request does not exist. If
-  the machine was off at 02:00, it starts once, when the machine is back.
-- **One at a time:** nothing starts while the schedule's last request is not done. A manager's request stays
-  open until its pull requests are merged or closed, so work never piles up on the person.
+- **Who looks at the clock:** not VD. `vd start-due` sends the requests that are due and stops, and the
+  scheduler of the place VD runs in calls it: a Kubernetes CronJob for each schedule, which `vd generate`
+  makes, or `launchd` or cron on one machine. The managers only get a request.
+- **Never twice:** the request's id is made from the schedule's name and the date. If the command runs more
+  than once, or twice at the same time, the id is taken.
+- **Missed nights:** a schedule is due when today's time has passed and today's request does not exist. So
+  when the scheduler runs the command late, because the cluster or the machine was off, the request still
+  starts, once.
+- **One at a time:** nothing starts while the schedule's last request is not done; the next chance is the next
+  day. A manager's request stays open until its pull requests are merged or closed, so work never piles up on
+  the person.
 - **In Slack:** the first message about the request opens a thread in the schedule's channel. From then on
   the thread is the request's conversation, so what people write in it goes to the manager.
 
@@ -195,15 +198,15 @@ flowchart TD
 **Figure 3:** What VD does about a failed check on main.
 
 **The backlog starts the next goal when there is room (R61).** The person's list is a table in the records, and
-`backlog ...` in Slack and `vd backlog ...` in the terminal edit it with the same code, without a model. The sweep of
-one manager role starts goals, as it does for schedules:
+`backlog ...` in Slack and `vd backlog ...` in the terminal edit it with the same code, without a model. The managers
+only get a request. `vd start-due` starts it, as for schedules, and because room has no fixed time it runs every 5 minutes:
 
 - **When there is room:** fewer goals are *at work* than `at_once` allows, which is 1 by default, and fewer than 5 wait
   for the person. A goal is at work while one of its workers has an unfinished task, or one of its managers has a task it has
   not begun or mail, and for 2 minutes after its last run, so that a result a crash held back can arrive. After that, only the person can move it on: with an answer, or by merging.
-- **Never twice:** a copy says which goals it saw open. One transaction locks the list, checks that these are still the
+- **Never twice:** the command says which goals it saw open. One transaction locks the list, checks that these are still the
   open ones and that the goal has not started, and saves its request, manager and task. A crash before that changes
-  nothing. A crash after it leaves a task that was not sent, which every sweep looks for anyway.
+  nothing. A crash after it leaves a task that was not sent, which a running manager sends, like any other.
 - **In Slack:** the thread of the message that added a goal is the goal's conversation. What is written there is added to
   its text until it starts, and goes to its manager after. A goal added from inside another thread, or from the terminal
   with `slack_channel` set, gets its thread like a schedule does.
@@ -214,14 +217,14 @@ request is held, unless the person wrote to it today. No goal starts then, and m
 
 - **A manager does not take its next message.** The message stays in the mailbox, and no try is used up.
 - **A worker puts its task on hold** in the records and takes it off the queue, so it is free for other work. When the day is over
-  or the limit is raised, a sweep sends the task again.
+  or the limit is raised, `vd start-due` sends the task again.
 - **What a run cost** is known at its end. One that ended without saying so counts as its cap times the share of its time
   limit it used, so a crash loop adds up and a restart costs little.
 - **It is checked between pieces of work,** so what is under way ends first: up to about $19 for a worker's task whose
   every try and review reaches its cap.
 
 **Work that nobody watches says when it needs someone.** Its agents are told to write only for a decision and in the
-last summary. VD checks what they may forget: when a marked request has been at rest for 5 minutes, it names the pull requests
+last summary. `vd start-due` checks what they may forget: when a marked request has been at rest for 5 minutes, it names the pull requests
 that wait and that no message mentioned, or says that the work stopped without a result.
 
 ## 3. Managers are held with locks, so any copy can take over
@@ -638,7 +641,7 @@ to scan each change for secrets before it pushes it (R58).
 projects, each with its own repos, requests and records, and each channel maps its places, such as a Slack workspace,
 to a project, kept in the records. `project.yaml` is then to become `department.yaml`, which holds only the team (R13).
 
-**The nightly cleanup (R39) is built, but has not run for real yet.** It starts with unused code only: the
+**The nightly cleanup (R39) is built, and has run for real once, without its skill.** It starts with unused code only: the
 `codebase-maintenance` skill also merges duplicated code and compares the written rules with the code, and
 those jobs come after the first proves useful. A repo that no department works on can run the same skill from a
 GitHub workflow that agent-commons shares. This repo has that workflow, started by hand only.

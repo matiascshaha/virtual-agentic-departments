@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from datetime import timedelta
 
@@ -21,10 +22,10 @@ from vdept.cli import app
 from vdept.department.validate import validate
 from vdept.records.base import PERSON
 from vdept.runtime import backlog as goals
-from vdept.runtime.backlog import standing, start_next
+from vdept.runtime.backlog import go_on, standing
 from vdept.runtime.daily_limit import over_limit
-from vdept.runtime.department import start
 from vdept.runtime.manager import OUTAGE_TRIES
+from vdept.runtime.schedules import start_due
 
 ZONE = "America/New_York"
 DONE = "## Success criteria\n\n- [x] review: ok\n"
@@ -47,6 +48,30 @@ def turn_on(department, usd: float = OFF, **backlog) -> None:
     file = department / "project.yaml"
     settings = {"daily_limit": {"usd": usd, "time_zone": ZONE}, "backlog": backlog}
     file.write_text(yaml.safe_dump(yaml.safe_load(file.read_text()) | settings))
+
+
+@contextlib.asynccontextmanager
+async def running_and_looking(rt, roles=None, looks: int = 1):
+    """The agents, and next to them what `vd start-due` does, again and again, ``looks`` of them at the same time."""
+
+    async def look() -> None:
+        while True:
+            await start_due(rt.project, rt.backend, rt.names)
+            await go_on(rt.project, rt.backend, rt.names, rt.registry.managers())
+            await asyncio.sleep(0.2)
+
+    async with running(rt, roles):
+        looking = [asyncio.create_task(look()) for _ in range(looks)]
+        try:
+            yield
+        finally:
+            for task in looking:
+                task.cancel()
+            await asyncio.gather(*looking, return_exceptions=True)
+
+
+async def start_one(rt) -> list[str]:
+    return await goals.start_next(rt.project, rt.backend, rt.names, rt.registry.managers())
 
 
 def is_new(request) -> bool:
@@ -83,7 +108,7 @@ async def ask(rt, words: str) -> str:
 # --- starting goals ---
 
 
-async def test_goals_run_in_order_one_at_a_time_and_once_with_three_copies(department, backend):
+async def test_goals_run_in_order_one_at_a_time_and_once_when_three_look(department, backend):
     turn_on(department)
     order, at_work, most = [], 0, 0
 
@@ -99,14 +124,9 @@ async def test_goals_run_in_order_one_at_a_time_and_once_with_three_copies(depar
     rt, _ = make_runtime(department, {"manager": manager}, backend)
     await add(rt, "goal a", "goal b", "goal c", "goal d")
     await ask(rt, "move 4 1")
-    stop = asyncio.Event()
-    tasks = start(rt, stop, ["manager"], copies=3)
-    try:
+    async with running_and_looking(rt, ["manager"], looks=3):
         await until(lambda: len(order) == 4)
         await until(lambda: is_empty(rt))
-    finally:
-        stop.set()
-        await asyncio.gather(*tasks, return_exceptions=True)
     assert order == ["goal d", "goal a", "goal b", "goal c"] and most == 1
 
 
@@ -125,7 +145,7 @@ async def test_a_goal_that_waits_for_an_answer_makes_room_until_five_wait(depart
 
     rt, _ = make_runtime(department, {"manager": manager}, backend)
     await add(rt, *(f"goal {name}" for name in "abcdef"))
-    async with running(rt, ["manager"]):
+    async with running_and_looking(rt, ["manager"]):
 
         async def five_wait() -> bool:
             now = await standing(rt.backend, rt.names, rt.registry.managers())
@@ -163,7 +183,7 @@ async def test_a_goal_whose_pull_request_waits_for_the_person_makes_room(departm
     rt, harness = make_runtime(department, {"manager": manager, "worker": a_worker}, backend, pulls_every=0.1)
     harness.answers = lambda question: PASS
     await add(rt, "goal a", "goal b")
-    async with running(rt):
+    async with running_and_looking(rt):
         await until(lambda: on_github.pulls)
         await until(lambda: told_of(rt, "goal b is done"))
         assert (await statuses(rt))["goal a"] != "done"
@@ -189,10 +209,10 @@ async def test_a_goal_that_was_saved_but_not_sent_is_not_started_again(departmen
 
     rt, _ = make_runtime(department, {"manager": manager}, backend)
     await add(rt, "goal a")
-    fail_once(monkeypatch, rt, "send_saved")
+    fail_once(monkeypatch, goals, "send_saved")
     with pytest.raises(ConnectionError):
-        await start_next(rt, "manager")
-    async with running(rt, ["manager"]):
+        await start_one(rt)
+    async with running_and_looking(rt, ["manager"]):
         await until(lambda: is_empty(rt))
     assert len(turns) == 1 and len((await rt.records.overview()).requests) == 1
 
@@ -217,7 +237,7 @@ async def test_a_result_that_a_crash_kept_from_the_manager_does_not_make_room(de
     rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend)
     fail_once(monkeypatch, rt, "report_back")  # the message about the task comes back after 3 seconds
     await add(rt, "goal a", "goal b")
-    async with running(rt):
+    async with running_and_looking(rt):
         await until(lambda: is_empty(rt))
     assert order == ["goal a", "report", "goal b"]
 
@@ -236,25 +256,23 @@ async def test_a_restart_in_the_middle_goes_on_with_the_same_goal(department, ba
 
     rt, _ = make_runtime(department, {"manager": hangs}, backend)
     await add(rt, "goal a", "goal b")
-    async with running(rt, ["manager"]):
+    async with running_and_looking(rt, ["manager"]):
         await asyncio.wait_for(first.wait(), 30)
     rt, _ = make_runtime(department, {"manager": manager}, backend)
-    async with running(rt, ["manager"]):
+    async with running_and_looking(rt, ["manager"]):
         await until(lambda: is_empty(rt))
     assert order == ["goal a", "goal b"]
 
 
-async def test_without_the_setting_or_for_another_role_nothing_starts(department):
+async def test_without_the_setting_nothing_starts(department):
     rt, _ = make_runtime(department, {})
     await add(rt, "goal a")
-    await start_next(rt, "manager")
+    await start_one(rt)
     assert await statuses(rt) == {}
     assert "The backlog is off" in await ask(rt, "") and "The backlog is off" in await ask(rt, "add goal b")
     turn_on(department)
     rt, _ = make_runtime(department, {}, rt.backend)
-    await start_next(rt, "worker")
-    assert await statuses(rt) == {}
-    await start_next(rt, "manager")
+    await start_one(rt)
     assert list(await statuses(rt)) == ["goal a"]
 
 
@@ -268,7 +286,7 @@ async def test_the_agent_knows_that_nobody_is_watching(department):
 
     rt, _ = make_runtime(department, {"manager": manager})
     await add(rt, "goal a")
-    async with running(rt, ["manager"]):
+    async with running_and_looking(rt, ["manager"]):
         await send_request(rt.backend, rt.names, "manager", "goal asked")
         await until(lambda: len(prompts) == 2)
     assert "nobody is watching" in prompts["goal a"] and "nobody is watching" not in prompts["goal asked"]
@@ -299,9 +317,9 @@ async def test_at_the_limit_a_worker_and_then_a_manager_wait(department, backend
         rt.project.daily_limit.usd = 0.005 if now else OFF  # what one run costs is more
 
     rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend)
-    async with running(rt):
+    async with running_and_looking(rt):
         await send_request(rt.backend, rt.names, "manager", "goal asked")
-        await until(lambda: rt.spent)
+        await until(lambda: rt.records.spent_today(ZONE))
         await add(rt, "goal a", "goal b")
         for so_far in (["manager"], ["manager", "worker"]):
             await until(lambda: runs == so_far)  # noqa: B023
@@ -325,8 +343,8 @@ async def test_at_the_limit_what_the_person_asks_for_and_what_they_wrote_to_toda
 
     rt, _ = make_runtime(department, {"manager": manager}, backend)
     goal = await rt.records.add_goal("goal a", "slack:T1:D1:1.0")
-    async with running(rt, ["manager"]):
-        await until(lambda: over_limit(rt))
+    async with running_and_looking(rt, ["manager"]):
+        await until(lambda: over_limit(rt.project, rt.records))
         await send_request(rt.backend, rt.names, "manager", "goal asked")
         await until(lambda: "goal asked" in turns)
         [goal] = await rt.records.goals()
@@ -352,7 +370,7 @@ async def test_a_schedule_that_is_due_at_the_limit_waits_and_is_not_forgotten(de
 
     rt, _ = make_runtime(department, {"manager": manager}, backend)
     rt.spent, rt.spent_at = OFF, float("inf")  # as if today had cost that
-    async with running(rt, ["manager"]):
+    async with running_and_looking(rt, ["manager"]):
         await until(lambda: started(rt, "goal nightly"))
         await asyncio.sleep(1)
         assert turns == []
@@ -375,7 +393,7 @@ async def test_while_claude_cannot_be_reached_one_goal_waits_and_goes_on_afterwa
 
     rt, _ = make_runtime(department, {"manager": manager}, backend, outage_delay=0.3)
     await add(rt, "goal a", "goal b")
-    async with running(rt, ["manager"]):
+    async with running_and_looking(rt, ["manager"]):
         await until(lambda: len(attempts) == 6)
         assert set(attempts) == {"goal a"} and list(await statuses(rt)) == ["goal a"]
         is_down = False
@@ -395,7 +413,7 @@ async def test_a_goal_that_never_succeeds_is_blocked_in_the_end_and_the_next_one
 
     rt, _ = make_runtime(department, {"manager": manager}, outage_delay=0.01)
     await add(rt, "goal a", "goal b")
-    async with running(rt, ["manager"]):
+    async with running_and_looking(rt, ["manager"]):
         await until(lambda: started(rt, "goal b"))
     assert len(attempts) == 4 + OUTAGE_TRIES and "blocked: Manager turn failed" in await ask(rt, "")
 
@@ -411,7 +429,7 @@ async def test_work_that_stops_without_a_result_is_not_forgotten(department, bac
 
     rt, _ = make_runtime(department, {"manager": manager}, backend)
     await add(rt, "goal a")
-    async with running(rt, ["manager"]):
+    async with running_and_looking(rt, ["manager"]):
         await until(lambda: told(rt))
         await asyncio.sleep(1.5)
         assert [text.partition(" without")[0] for text in await told(rt)] == ["This work stopped"], "once, not each time VD looks"
@@ -439,7 +457,7 @@ async def test_a_question_answered_through_the_manager_does_not_hide_that_work_s
 
     rt, _ = make_runtime(department, {"manager": manager, "worker": worker})
     await add(rt, "goal a")
-    async with running(rt):
+    async with running_and_looking(rt):
         await until(lambda: shows(rt, "asks: Which one?"))
         await asyncio.sleep(1)
         assert await told(rt) == ["Which one?"]
@@ -465,7 +483,7 @@ async def test_a_pull_request_that_nobody_mentioned_is_named_once(department, re
     rt, harness = make_runtime(department, {"manager": manager, "worker": a_worker}, pulls_every=0.1)
     harness.answers = lambda question: PASS
     await add(rt, "goal a")
-    async with running(rt):
+    async with running_and_looking(rt):
         await until(lambda: told(rt))
         await asyncio.sleep(1.5)
     [pull] = on_github.pulls.values()
@@ -514,7 +532,7 @@ async def test_the_answers_say_what_happened(department):
     assert await ask(rt, "add goal b") == "Added as goal 2, number 2 in line. To make it the next one: `backlog move 2 1`."
     assert "Goal 2 is moved." in (moved := await ask(rt, "move 2 1")) and moved.index("goal b") < moved.index("goal a")
     assert await ask(rt, "change 1 goal c") == "Goal 1 is changed." and "goal 1: goal c" in await ask(rt, "")
-    await start_next(rt, "manager")
+    await start_one(rt)
     assert "At work:\n- goal 2: goal b (`req-" in (shown := await ask(rt, "")) and "No goal starts now: 1 of 1 at work." in shown
     assert "has started cannot be changed" in await ask(rt, "change 2 x")
     assert "Its work goes on as `req-" in await ask(rt, "remove 2")
@@ -541,7 +559,7 @@ async def test_a_goal_has_a_thread_in_slack_from_the_message_that_added_it(depar
         assert "number 2 in line." in workspace.texts("1.0")[-1]
         assert [goal.text for goal in await rt.records.goals()] == ["goal a & more\n\nIn euros", "goal b"]
         assert await statuses(rt) == {}, "nothing started"
-        async with running(rt, ["manager"]):
+        async with running_and_looking(rt, ["manager"]):
             await workspace.until(lambda: "**Done.** goal b is done" in workspace.texts("9.9"))
         assert "**Done.** goal a is done" in workspace.texts("1.0") and "In euros" in prompts[0]
         [opening] = [post for post in workspace.posts if "thread_ts" not in post]
@@ -585,8 +603,10 @@ async def test_in_the_thread_of_a_request_only_a_command_is_about_the_backlog(de
 async def test_the_terminal_has_the_same_commands(department, nats_url, database):
     turn_on(department)
 
+    where = ["-p", str(department), "--nats", nats_url, "--database", database]
+
     def vd(*args: str):
-        return CliRunner().invoke(app, ["backlog", *args, "-p", str(department), "--nats", nats_url, "--database", database])
+        return CliRunner().invoke(app, ["backlog", *args, *where])
 
     added = await asyncio.to_thread(vd, "add", "goal a")
     assert added.exit_code == 0 and "Added as goal 1, the next one." in added.output and "backlog.slack_channel" in added.output
@@ -594,6 +614,9 @@ async def test_the_terminal_has_the_same_commands(department, nats_url, database
     assert "Goal 2 is moved." in (await asyncio.to_thread(vd, "move", "2", "1")).output
     shown = await asyncio.to_thread(vd)
     assert "1. goal 2: goal b\n2. goal 1: goal a" in shown.output and "Spent today: $0.00" in shown.output
+    started = await asyncio.to_thread(CliRunner().invoke, app, ["start-due", *where])
+    assert started.exit_code == 0 and "Started req-" in started.output
+    assert "At work:\n- goal 2: goal b" in (await asyncio.to_thread(vd)).output
     wrong = await asyncio.to_thread(vd, "grooming")
     assert wrong.exit_code == 1 and "`vd backlog add <goal>`" in wrong.output
 
@@ -602,7 +625,7 @@ async def test_the_terminal_has_the_same_commands(department, nats_url, database
     "settings, problem",
     [
         ({"backlog": {}}, "needs a daily_limit"),
-        ({"backlog": {"target": "worker"}}, "must be a manager that is always on"),
+        ({"backlog": {"target": "worker"}}, "must be a manager"),
         ({"backlog": {"target": "nobody"}}, "is not a listed agent"),
         ({"backlog": {"slack_channel": "C7"}}, "needs the slack adapter"),
         ({"backlog": {"at_once": 0}}, "at_once"),

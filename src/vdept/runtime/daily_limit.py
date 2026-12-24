@@ -10,44 +10,50 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from ..records.base import PERSON, Message
+from ..backends.base import Backend
+from ..department.config import Project
+from ..messages.naming import Names
+from ..records.base import PERSON, Message, Records
+from .sending import send_task, tell_person_once
 from .shared import Runtime
 
 
-async def over_limit(rt: Runtime) -> bool:
-    """Whether today's limit is reached. Asked before each piece of work, so the answer is kept for some seconds."""
-    if rt.project.daily_limit is None:
-        return False
-    if time.monotonic() - rt.spent_at >= rt.renew_every:
-        rt.spent = await rt.records.spent_today(rt.project.daily_limit.time_zone)
-        rt.spent_at = time.monotonic()
-    return rt.spent >= rt.project.daily_limit.usd
+async def over_limit(project: Project, records: Records) -> bool:
+    limit = project.daily_limit
+    return limit is not None and await records.spent_today(limit.time_zone) >= limit.usd
 
 
 async def is_held(rt: Runtime, request_id: str) -> bool:
-    return await over_limit(rt) and await rt.records.may_wait(request_id, rt.project.daily_limit.time_zone)
-
-
-async def send_held(rt: Runtime) -> None:
-    """Send the tasks on hold whose request may go on."""
-    for task, claimed in await rt.records.due_tasks(rt.project.daily_limit.time_zone if await over_limit(rt) else None):
-        await rt.send_task(task)
-        await rt.records.task_resent(task.id, claimed)
-
-
-async def tell_limit_reached(rt: Runtime) -> None:
-    """Once a day, where the person hears about the newest work that waits."""
-    if not await over_limit(rt):
-        return
+    """Asked before each piece of work, so what today cost is kept for some seconds."""
     limit = rt.project.daily_limit
-    notice_id = f"msg-limit-{datetime.now(ZoneInfo(limit.time_zone)):%Y-%m-%d}"
-    if await rt.records.get_message(notice_id):
+    if limit is None:
+        return False
+    if time.monotonic() - rt.spent_at >= rt.renew_every:
+        rt.spent, rt.spent_at = await rt.records.spent_today(limit.time_zone), time.monotonic()
+    return rt.spent >= limit.usd and await rt.records.may_wait(request_id, limit.time_zone)
+
+
+async def send_held(project: Project, backend: Backend, names: Names) -> None:
+    """Send the tasks on hold whose request may go on."""
+    is_over = await over_limit(project, backend.records)
+    for task, claimed in await backend.records.due_tasks(project.daily_limit.time_zone if is_over else None):
+        await send_task(backend, names, task)
+        await backend.records.task_resent(task.id, claimed)
+
+
+async def tell_limit_reached(project: Project, backend: Backend, names: Names) -> None:
+    """Once a day, where the person hears about the newest work that waits."""
+    if not await over_limit(project, backend.records):
         return
-    for request in (await rt.records.overview()).requests:
-        if request.by_itself and request.status != "done" and await rt.records.conversation(request.id):
+    limit, records = project.daily_limit, backend.records
+    notice_id = f"msg-limit-{datetime.now(ZoneInfo(limit.time_zone)):%Y-%m-%d}"
+    if await records.get_message(notice_id):
+        return
+    for request in (await records.overview()).requests:
+        if request.by_itself and request.status != "done" and await records.conversation(request.id):
             text = (
-                f"Today's limit is reached: ${rt.spent:.2f} of ${limit.usd:.2f}. Work that VD started by itself goes on after midnight "
-                f"({limit.time_zone}). What you ask for goes on, and so does this work if you write here."
+                f"Today's limit is reached: ${await records.spent_today(limit.time_zone):.2f} of ${limit.usd:.2f}. Work that VD started "
+                f"by itself goes on after midnight ({limit.time_zone}). What you ask for goes on, and so does this work if you write here."
             )
-            manager = await rt.records.first_manager(request.id)
-            return await rt.tell_person_once(Message(request.id, manager.id, PERSON, text, id=notice_id))
+            manager = await records.first_manager(request.id)
+            return await tell_person_once(backend, names, Message(request.id, manager.id, PERSON, text, id=notice_id))

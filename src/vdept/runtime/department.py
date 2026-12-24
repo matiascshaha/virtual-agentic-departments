@@ -34,12 +34,14 @@ def load_runtime(root: Path, backend: Backend, harness: Harness, workdir: Path, 
     )
 
 
-def start(rt: Runtime, stop: asyncio.Event, roles: list[str] | None = None, copies: int = 1) -> list[asyncio.Task]:
-    """Start ``copies`` runners for each role (all roles by default)."""
+def start(rt: Runtime, stop: asyncio.Event, roles: list[str] | None = None, copies: int | None = 1) -> list[asyncio.Task]:
+    """Start ``copies`` runners for each role (all roles by default). None is as many as can be at work: a worker's runner does one
+    task at a time, and a manager's runs any number of managers."""
     tasks = []
     for name in roles or list(rt.agents):
         agent = rt.agents[name]
-        for _ in range(copies):
+        most = 1 if agent.is_manager else rt.registry.limits.max_agents
+        for _ in range(most if copies is None else copies):
             runner = RUNNERS[agent.header.kind](rt, agent)
             tasks.append(asyncio.create_task(runner.run_forever(stop), name=f"{name}-runner"))
     return tasks

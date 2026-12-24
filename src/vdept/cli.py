@@ -296,7 +296,7 @@ def run(
     nats_url: str = NatsOpt,
     database: str = DatabaseOpt,
     role: list[str] = typer.Option(None, "--role", "-r", help="Run only these roles (repeatable). Default: all."),
-    copies: int = typer.Option(1, help="Copies of each role in this process."),
+    copies: int = typer.Option(None, help="Copies of each role in this process. Default: what limits.max_agents allows."),
     workdir: Path = typer.Option(None, resolve_path=True, help="Where task workspaces go. Default: a temp folder."),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
@@ -305,7 +305,7 @@ def run(
     asyncio.run(_run(path.resolve(), nats_url, database, role or None, copies, workdir))
 
 
-async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None, copies: int, workdir: Path | None) -> None:
+async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None, copies: int | None, workdir: Path | None) -> None:
     from .deploy.images import SKILLS_DIR
     from .harness.claude import ClaudeHarness
     from .runtime.department import InvalidDepartment, load_runtime, start
@@ -339,8 +339,13 @@ async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
+    if copies is None and _in_agent_image():
+        copies = 1  # the cluster runs more copies of the image instead
     tasks = start(rt, stop, roles, copies)
-    typer.echo(f"Running {', '.join(roles or rt.agents)} ({copies} copy each) on {nats_url}. Workspaces in {work}. Ctrl-C to stop.")
+    most = rt.registry.limits.max_agents
+    typer.echo(
+        f"Running {', '.join(roles or rt.agents)}, at most {most} agents at once, on {nats_url}. Workspaces in {work}. Ctrl-C to stop."
+    )
     await stop.wait()
     typer.echo("Stopping: open work stays in the records and resumes on the next run.")
     for t in tasks:

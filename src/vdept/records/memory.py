@@ -18,6 +18,7 @@ from .base import (
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
+    AtWork,
     Goal,
     Lock,
     LockLost,
@@ -25,6 +26,7 @@ from .base import (
     Member,
     Message,
     Overview,
+    Place,
     Pull,
     Request,
     Run,
@@ -32,6 +34,9 @@ from .base import (
     Status,
     Task,
     TooManyOpen,
+    has_place_for_task,
+    has_place_for_turn,
+    which_limit,
 )
 
 
@@ -51,6 +56,8 @@ class MemoryRecords:
         self._tasks: dict[str, Task] = {}
         self._created: dict[str, float] = {}  # task or message id to time
         self._locks: dict[str, tuple[int, float]] = {}  # agent id to lock number and when it runs out
+        self._places: dict[str, Place] = {}  # agent id to its place
+        self._limit: tuple[float, float] | None = None  # until when all agents pause, and the reset the person was told about
         self._goals: list[Goal] = []  # in their order
         self._last_goal = 0
         self._sources: set[str] = set()  # the messages that added a goal or to one
@@ -230,9 +237,8 @@ class MemoryRecords:
             requests = [r for r in self._requests.values() if r.id == request_id]
         ids = {r.id for r in requests}
         members = [await self._member(agent) for agent in self._agents.values() if agent.request_id in ids]
-        return Overview(
-            [replace(r) for r in reversed(requests)], members, [p for r in requests for p in await self.pulls(r.id) if p.status == "open"]
-        )
+        open_pulls = [p for r in requests for p in await self.pulls(r.id) if p.status == "open"]
+        return Overview([replace(r) for r in reversed(requests)], members, open_pulls, max(await self.pause_ends_in() or 0.0, 0.0))
 
     async def unfinished(self, role: str) -> list[str]:
         return [a.id for a in self._agents.values() if a.role == role and a.status != "done" and not self._is_locked(a.id)]
@@ -302,6 +308,7 @@ class MemoryRecords:
         number += 1
         self._locks[agent_id] = (number, time.monotonic() + self.lock_seconds)
         self._agents[agent_id].machine = machine
+        self._places.pop(agent_id, None)
         self._mark_crashed(agent_id, time.monotonic() - until if until else 0.0)
         return Lock(agent_id, number)
 
@@ -316,6 +323,7 @@ class MemoryRecords:
     async def release(self, lock: Lock) -> None:
         if self._locks.get(lock.agent_id, (0, 0.0))[0] == lock.number:
             self._locks[lock.agent_id] = (lock.number, 0.0)
+            self._places.pop(lock.agent_id, None)
             self._mark_crashed(lock.agent_id)
 
     def _mark_crashed(self, agent_id: str, seconds_ago: float = 0.0) -> None:
@@ -343,6 +351,59 @@ class MemoryRecords:
         agent.status = self._tasks[task_id].status = "working"
         self._resend.pop(task_id, None)
         self._set_request(agent, "working")
+
+    def _at_work(self) -> list[AtWork]:
+        found = []
+        for agent_id, place in self._places.items():
+            if self._is_locked(agent_id):
+                tasks = [task for task in self._tasks_of(agent_id) if task.status == "working" and not task.is_finished]
+                files = [] if place == "turn" else [file for task in tasks for file in task.details.get("files") or []]
+                found.append(AtWork(agent_id, place, files))
+        return found
+
+    async def start_task(self, lock: Lock, task_id: str, most: int) -> Task | None:
+        agent, task = self._check(lock), self._tasks[task_id]
+        first = next(each for each in self._tasks_of(agent.id) if not each.is_finished)
+        if first is not task or not has_place_for_task(task, [other for other in self._at_work() if other.id != agent.id], most):
+            return None
+        self._places[agent.id] = "task"
+        task.tries += 1
+        await self.begin(lock, task_id)
+        return deepcopy(task)
+
+    async def take_place(self, lock: Lock, most: int) -> bool:
+        agent = self._check(lock)
+        has_place = has_place_for_turn([other for other in self._at_work() if other.id != agent.id], most)
+        if has_place:
+            self._places[agent.id] = "turn"
+        return has_place
+
+    async def set_place(self, lock: Lock, place: Place | None) -> None:
+        self._check(lock)
+        self._places.pop(lock.agent_id, None)
+        if place:
+            self._places[lock.agent_id] = place
+
+    async def files_in_use(self) -> dict[str, list[str]]:
+        return {other.id: other.files for other in self._at_work() if other.files}
+
+    async def note(self, lock: Lock, task_id: str, details: dict[str, Any]) -> None:
+        self._check(lock)
+        self._tasks[task_id].details |= deepcopy(details)
+
+    async def pause(self, lock: Lock, resets_at: float | None, shortest: float, longest: float, tell: Message) -> Message | None:
+        self._check(lock)
+        now = time.time()
+        is_new, reset_at = which_limit(now, self._limit, resets_at)
+        paused_until = now + min(max(reset_at - now, shortest), longest)
+        self._limit = paused_until, reset_at if is_new or not self._limit else self._limit[1]
+        for task in self._tasks_of(lock.agent_id):
+            if not task.is_finished:
+                task.tries = min(task.tries, 1)
+        return self._deliver(tell) if is_new else None
+
+    async def pause_ends_in(self) -> float | None:
+        return self._limit and self._limit[0] - time.time()
 
     async def report(
         self,

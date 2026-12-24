@@ -16,8 +16,9 @@ from pydantic import BaseModel, Field, ValidationError
 
 from ..department.config import split_header
 from ..git import Git, merged_tree
-from ..harness.base import Question
+from ..harness.base import PlanLimit, Question
 from ..records.base import Run, Task
+from .pauses import pause, save_work, wait_while_paused
 from .plan import newest_plan
 from .shared import Turn
 
@@ -70,6 +71,7 @@ class Verdict(BaseModel):
 class Review:
     verdict: Verdict | None  # None when the review could not run
     error: str = ""
+    limit: PlanLimit | None = None  # when that is why it could not run
 
     @property
     def passed(self) -> bool:
@@ -159,15 +161,34 @@ def question_for(task: Task, plan: str, diff: str, earlier: list[Problem], check
 async def review_change(
     turn: Turn, task: Task, diff: str, earlier: list[Problem], checks: str = "", reply: str = "", rules: str = ""
 ) -> Review:
+    """A review that fails is tried once more. At the usage limit of the Claude plan a worker's review waits, and a manager's does
+    not, because it is inside the manager's own run."""
+    question, is_second = question_for(task, await newest_plan(turn), diff, earlier, checks, reply, rules), False
+    while True:
+        if not turn.agent.is_manager:
+            await wait_while_paused(turn.rt)
+        review = await _review(turn, task, question)
+        if review.limit:
+            if not turn.agent.is_manager:
+                await save_work(turn)
+            await pause(turn, review.limit)
+            if turn.agent.is_manager:
+                return review
+        elif review.verdict or is_second or "budget" in review.error:
+            return review
+        else:
+            is_second = True
+
+
+async def _review(turn: Turn, task: Task, question: str) -> Review:
     """The review is a run of its own, with its own cost, in the agent's records."""
     rt, header = turn.rt, turn.agent.header
-    plan = await newest_plan(turn)
     limits = {"max_usd": header.max_budget_usd * BUDGET_SHARE, "max_seconds": REVIEW_MINUTES * 60}
     run = Run(turn.agent.name, turn.agent.version, rt.copy_id, turn.me.id, task.id, about="code review", **limits)
     await rt.records.start_run(run, turn.lock)
     answer = await rt.harness.ask(
         Question(
-            prompt=question_for(task, plan, diff, earlier, checks, reply, rules),
+            prompt=question,
             system_prompt=system_prompt(rt.skills_of(turn.agent.name)),
             cwd=turn.workspace,
             answer_schema=Verdict.model_json_schema(),
@@ -177,7 +198,7 @@ async def review_change(
             timeout_s=limits["max_seconds"],
         )
     )
-    review = Review(None, answer.error or "")
+    review = Review(None, answer.error or "", answer.limit)
     if answer.value is not None and not answer.error:
         try:
             review = Review(Verdict.model_validate(answer.value))

@@ -24,7 +24,7 @@ who else is working and on which files.
 review checks your change against it and against the repo's own instructions.
 
 **Stay in your files.** Other workers change the same repos at the same time, so change only the
-files your task owns. If you need a change elsewhere, say so in your report.
+files your task owns. If you need a change elsewhere, ask your manager first.
 
 **Commit checks.** When a repo has a `.pre-commit-config.yaml`, every commit runs its format
 and lint checks on the files you changed. If a commit is refused, the checks have already fixed

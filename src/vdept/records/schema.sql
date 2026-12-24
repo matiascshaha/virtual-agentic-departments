@@ -36,8 +36,10 @@ create table if not exists agents (
     machine text,
     locked_until timestamptz,
     lock_number bigint not null default 0,
+    place text check (place in ('turn', 'task', 'waiting')),
     created_at timestamptz not null default now()
 );
+alter table agents add column if not exists place text check (place in ('turn', 'task', 'waiting'));  -- for a database from before it
 create index if not exists agents_request_id on agents (request_id);
 create index if not exists agents_manager_id on agents (manager_id);
 create index if not exists agents_unfinished on agents (role) where status <> 'done';
@@ -49,10 +51,12 @@ create table if not exists tasks (
     details jsonb not null default '{}',
     status text not null default 'waiting' check (status in ('waiting', 'working', 'blocked', 'done')),
     result text not null default '',
+    tries integer not null default 0,
     created_at timestamptz not null default now(),
     sent_at timestamptz,
     finished_at timestamptz
 );
+alter table tasks add column if not exists tries integer not null default 0;  -- for a database from before it
 create index if not exists tasks_agent_id on tasks (agent_id, created_at);
 create index if not exists tasks_unsent on tasks (created_at) where sent_at is null;
 alter table tasks add column if not exists resend_at timestamptz;
@@ -132,3 +136,10 @@ create table if not exists session_entries (
     primary key (agent_id, part, position)
 );
 create unique index if not exists session_entries_once on session_entries (agent_id, part, entry_id) where entry_id is not null;
+
+-- One row at most: the last time the usage limit of the Claude plan was reached.
+create table if not exists plan_limit (
+    is_only boolean primary key default true check (is_only),
+    paused_until timestamptz not null,
+    told_reset_at timestamptz not null
+);

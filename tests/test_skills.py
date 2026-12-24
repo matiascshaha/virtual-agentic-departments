@@ -19,7 +19,7 @@ from vdept.department.skills import SkillError, gather
 from vdept.department.validate import validate
 from vdept.deploy import images
 from vdept.harness.base import HarnessRequest
-from vdept.harness.claude import ClaudeHarness
+from vdept.harness.claude import ClaudeHarness, _Ended
 
 
 def skill(text: str) -> str:
@@ -267,9 +267,9 @@ async def options_for(request: HarnessRequest, monkeypatch) -> ClaudeAgentOption
 
     async def fake(prompt, options, timeout_s):
         seen.append(options)
-        return "stopped"
+        return _Ended(None, "stopped")
 
-    monkeypatch.setattr("vdept.harness.claude._last_result", fake)
+    monkeypatch.setattr("vdept.harness.claude._until_the_end", fake)
     await ClaudeHarness().run(request)
     return seen[0]
 

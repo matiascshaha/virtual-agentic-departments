@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import replace
 
 import asyncpg
 import pytest
 
 from vdept.messages.naming import session_id
-from vdept.records.base import GITHUB, MAIN, PERSON, Agent, LockLost, Message, Pull, Run, Task, TooManyOpen
+from vdept.records.base import GITHUB, MAIN, PERSON, Agent, LockLost, Message, Pull, Run, Task, TooManyOpen, which_limit
 from vdept.records.memory import MemoryRecords
 from vdept.records.postgres import RecordsUnavailable, open_records
 from vdept.records.sessions import AgentSession
@@ -365,7 +366,7 @@ async def closed_request(records) -> None:
 async def test_a_finished_worker_goes_on_in_its_repos_and_the_request_ends_with_it(records):
     await closed_request(records)
     task = await records.add_message(replace(from_person("worker-1", "Why Postgres?"), expects_reply=True))
-    assert task.details == {"from": PERSON, "answer_to": PERSON, "repos": ["backend", "frontend"]}
+    assert task.details == {"from": PERSON, "answer_to": PERSON, "repos": ["backend", "frontend"], "files": []}
     assert await records.request_status("req-1") == "working"
     lock = await records.take("worker-1", "b")
     await records.begin(lock, task.id)
@@ -622,6 +623,131 @@ async def test_someone_who_only_looks_changes_nothing(database):
     await records.aclose()
 
 
+async def at_work(records, *tasks: Task) -> list:
+    """Each task is a new worker's, and the worker's lock is held."""
+    boss = await records.take(BOSS.id, "a")
+    for task in tasks:
+        await records.start(boss, worker(int(task.agent_id.split("-")[1])), task)
+    await records.release(boss)
+    return [await records.take(task.agent_id, "b") for task in tasks]
+
+
+async def test_workers_leave_one_place_for_managers(records):
+    tasks = [Task(f"worker-{i}", "x") for i in range(1, 9)]
+    locks = await at_work(records, *tasks)
+    begun = await asyncio.gather(*(records.start_task(lock, task.id, 4) for lock, task in zip(locks, tasks, strict=True)))
+    at_it = [task for task in begun if task]
+    assert len(at_it) == 3 and all((task.tries, task.status) == (1, "working") for task in at_it)
+    late = next(i for i, task in enumerate(begun) if task is None)
+    assert (await records.get_task(tasks[late].id)).tries == 0, "it only waits"
+
+    boss = await records.take(BOSS.id, "a")
+    assert await records.take_place(boss, 4)
+    first = next(i for i, task in enumerate(begun) if task)
+    await records.release(locks[first])
+    assert await records.start_task(locks[late], tasks[late].id, 4), "a place is free again"
+
+
+async def test_one_manager_always_gets_its_turn(records):
+    """Workers that come back from a wait can fill every place."""
+    tasks = [Task(f"worker-{i}", "x") for i in (1, 2)]
+    locks = await at_work(records, *tasks)
+    for lock, task in zip(locks, tasks, strict=True):
+        assert await records.start_task(lock, task.id, 2)
+        await records.set_place(lock, "waiting")
+    for lock in locks:
+        await records.set_place(lock, "task")
+    await records.create_request("Another", replace(BOSS, id="manager-2", request_id="req-2"), Task("manager-2", "Another"))
+    one, two = await records.take(BOSS.id, "a"), await records.take("manager-2", "a")
+    assert await records.take_place(one, 2) and not await records.take_place(two, 2)
+    await records.set_place(one, None)
+    assert await records.take_place(two, 2)
+
+
+async def test_a_task_waits_until_nobody_is_in_its_files(records):
+    files = [["backend/app"], ["backend/app/orders.py"], ["backend/apps"], []]
+    tasks = [Task(f"worker-{i}", "x", {"files": each}) for i, each in enumerate(files, 1)]
+    locks = await at_work(records, *tasks)
+    assert [bool(await records.start_task(lock, task.id, 9)) for lock, task in zip(locks, tasks, strict=True)] == [True, False, True, True]
+    assert await records.files_in_use() == {"worker-1": ["backend/app"], "worker-3": ["backend/apps"]}
+    await records.set_place(locks[0], "waiting")
+    assert not await records.start_task(locks[1], tasks[1].id, 9), "a worker keeps its files while it waits for an answer"
+    await finish(records, locks[0], tasks[0])
+    await records.release(locks[0])
+    assert await records.start_task(locks[1], tasks[1].id, 9)
+
+
+async def test_a_worker_that_asks_does_not_keep_back_the_one_that_answers(records):
+    asks = Task("worker-1", "x", {"files": ["backend"]})
+    answers = Task("worker-2", "Why?", {"files": ["backend/a.py"], "answer_to": "worker-1"})
+    one, two = await at_work(records, asks, answers)
+    assert await records.start_task(one, asks.id, 9)
+    assert not await records.start_task(two, answers.id, 9), "it did not wait for the answer, and is still in its files"
+    await records.set_place(one, "waiting")
+    assert await records.start_task(two, answers.id, 9)
+
+
+async def test_an_agent_does_its_tasks_in_order(records):
+    first, second = Task("worker-1", "first"), Task("worker-1", "second")
+    lock, _ = await at_work(records, first, replace(second, agent_id="worker-1"))
+    assert await records.start_task(lock, second.id, 9) is None
+    assert (await records.start_task(lock, first.id, 9)).tries == 1
+    assert (await records.start_task(lock, first.id, 9)).tries == 2
+    await finish(records, lock, first)
+    assert await records.start_task(lock, second.id, 9)
+
+
+async def test_the_place_of_a_machine_that_died_is_free_when_its_lock_runs_out(records):
+    tasks = [Task(f"worker-{i}", "x", {"files": ["backend"]}) for i in (1, 2)]
+    dead, _ = await at_work(records, *tasks)
+    assert await records.start_task(dead, tasks[0].id, 2)
+    await asyncio.sleep(1.2)
+    alive = await records.take("worker-2", "c")
+    assert await records.start_task(alive, tasks[1].id, 2)
+
+
+async def test_the_person_hears_once_about_a_limit_of_the_plan(records):
+    task = Task("worker-1", "x")
+    [lock] = await at_work(records, task)
+    for _ in range(3):
+        await records.start_task(lock, task.id, 9)
+    assert await records.pause_ends_in() is None and (await records.overview()).paused_for == 0
+
+    async def told(resets_in: float | None) -> bool:
+        news = Message("req-1", "worker-1", PERSON, "paused")
+        resets_at = None if resets_in is None else time.time() + resets_in
+        saved = await records.pause(lock, resets_at, 60, 1800, news)
+        assert saved in (news, None) and bool(await records.get_message(news.id)) == bool(saved)
+        return saved is not None
+
+    assert await told(3600) and 1700 < await records.pause_ends_in() <= 1800, "it tries again before the limit resets"
+    assert (await records.get_task(task.id)).tries == 1, "restarts in a long pause use up no tries"
+    assert not await told(3700) and not await told(None)
+    assert not await told(-5) and 50 < await records.pause_ends_in() <= 60, "never at once, even when the reset seems over"
+    assert await told(5 * 3600) and 1700 < (await records.overview()).paused_for <= 1800
+
+
+async def test_a_limit_without_a_reset_time_is_told_once(records):
+    [lock] = await at_work(records, Task("worker-1", "x"))
+    news = [Message("req-1", "worker-1", PERSON, "paused") for _ in range(2)]
+    assert [await records.pause(lock, None, 60, 1800, each) for each in news] == [news[0], None]
+
+
+def test_a_limit_is_told_again_when_the_agents_worked_in_between():
+    hour, now = 3600.0, 1_000_000.0
+    assert which_limit(now, None, now + hour) == (True, now + hour)
+    week = now + 72 * hour
+    assert which_limit(now, (now - 60, week), week) == (False, week), "the agents only tried again"
+    assert which_limit(now, (now - 24 * hour, week), now + hour) == (True, now + hour), "the week's limit was lifted yesterday"
+
+
+async def test_a_note_adds_to_the_details_of_a_task(records):
+    task = Task("worker-1", "x", {"repos": ["backend"]})
+    [lock] = await at_work(records, task)
+    await records.note(lock, task.id, {"started_from": {"backend": "abc"}})
+    assert (await records.get_task(task.id)).details == {"repos": ["backend"], "started_from": {"backend": "abc"}}
+
+
 ZONE = "America/New_York"
 
 
@@ -721,8 +847,12 @@ async def test_a_task_on_hold_goes_to_one_caller_and_a_second_hold_is_kept(recor
     await records.task_resent(task.id, claimed)
     assert await records.due_tasks() == []
     await records.hold_task(task.id)
-    await records.begin(await records.take("manager-goal-1", "a"), task.id)
+    lock = await records.take("manager-goal-1", "a")
+    await records.begin(lock, task.id)
     assert await records.due_tasks() == [], "somebody is at it"
+    await records.hold_task(task.id)
+    assert await records.start_task(lock, task.id, 9)
+    assert await records.due_tasks() == [], "a worker is at it"
 
 
 async def test_a_notice_is_saved_once(records):

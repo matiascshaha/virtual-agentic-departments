@@ -22,6 +22,7 @@ def render(overview: Overview) -> str:
         *(["Cost by role:    " + ", ".join(f"{role} {cost(run for run in runs if run.role == role)}" for role in roles)] if runs else []),
         _total(runs),
         *_waiting(overview),
+        *_paused(overview),
         "",
         f"Shown: what is open or finished in the last {RECENT_DAYS} days. `vd status <request id>` shows each run of one request, however old.",
     ]
@@ -42,6 +43,7 @@ def render_request(overview: Overview) -> str:
         "",
         _total([run for run, _ in history]),
         *_waiting(overview),
+        *_paused(overview),
     ]
     return "\n".join(lines)
 
@@ -49,6 +51,12 @@ def render_request(overview: Overview) -> str:
 def _waiting(overview: Overview) -> list[str]:
     pulls = overview.open_pulls
     return ["", "Waiting to be merged on GitHub:", *(f"  {p.url} ({p.agent_id})" for p in pulls)] if pulls else []
+
+
+def _paused(overview: Overview) -> list[str]:
+    if not overview.paused_for:
+        return []
+    return ["", f"Paused: the usage limit of the Claude plan is reached. The agents try again in {duration(overview.paused_for)}."]
 
 
 def _agent_row(member: Member) -> list[str]:

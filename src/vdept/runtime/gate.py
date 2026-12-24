@@ -12,11 +12,12 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass, field, replace
 
-from ..git import CommandResult, Git, conflicts_with_main, discard_leftovers, merge_main, run
+from ..git import CommandResult, Git, conflicts_with_main, discard_leftovers, has_unmerged_work, merge_main, run
 from ..harness.base import HarnessRequest, HarnessResult
 from ..records.base import Task
 from .code_review import Problem, Review, describe_change, instructions_for, review_change, reviewed_until, standard_file, suggestions
-from .shared import Outcome, Turn, run_agent
+from .pauses import run_through_limits
+from .shared import Outcome, Turn
 
 ROUNDS = 3  # tries without passing before the manager decides
 CHECK_SCRIPT = "scripts/check.sh"
@@ -63,15 +64,22 @@ class StandardCheck:
         return f"- repos/{self.repo}: the code standard's checks {ended} ({said})"
 
 
-async def starting_points(repos: dict[str, Git]) -> dict[str, str]:
-    return {name: await git.commit_at("HEAD") for name, git in repos.items()}
+async def starting_points(turn: Turn) -> dict[str, str]:
+    """Where each repo stands before the task or, when an earlier try pushed work at a pause, where it stood before that."""
+    points, before = {}, turn.task.details.get("started_from") or {}
+    for name, git in turn.repos.items():
+        points[name] = await git.commit_at("HEAD")
+        if name in before and await git.contains(before[name]):
+            if await has_unmerged_work(git, turn.me.branch, turn.rt.project.repo(name).branch):
+                points[name] = before[name]
+    return points
 
 
-async def changed_repos(turn: Turn, start: dict[str, str]) -> list[str]:
+async def changed_repos(turn: Turn) -> list[str]:
     """The repos with new work since the task started. One where the agent only looked at another branch has none."""
     changed = []
     for name, git in turn.repos.items():
-        is_new = await git.commit_at("HEAD") != start[name]
+        is_new = await git.commit_at("HEAD") != turn.start[name]
         if is_new and await git.current_branch() != turn.me.branch:
             unpushed = await git("rev-list", "--count", "HEAD", "--not", "--remotes")
             is_new = unpushed.output.strip() != "0"
@@ -153,7 +161,12 @@ class Try:
 
     @property
     def passed(self) -> bool:
-        return not self.to_do and self.review is not None and (self.review.verdict is None or self.review.passed)
+        return not self.to_do and self.review is not None and self.review.passed
+
+    @property
+    def is_unreviewed(self) -> bool:
+        """The review could not run, which nothing that the agent does can fix."""
+        return self.review is not None and self.review.verdict is None
 
     @property
     def problems(self) -> list[Problem]:
@@ -209,7 +222,7 @@ def in_words(last: Try, tries: int) -> str:
         lines += [f"  Output:\n{c.result.tail}" for c in last.checks if c.failed]
     if last.to_do:
         lines += ["The change is not ready:", *last.to_do]
-    elif review is not None and review.verdict is None:
+    elif last.is_unreviewed:
         lines.append(f"The code review could not run ({review.error}), so this change was not reviewed.")
     elif review is not None and review.passed:
         lines.append(f"The code review passed (try {tries} of {ROUNDS}).")
@@ -219,38 +232,38 @@ def in_words(last: Try, tries: int) -> str:
     return "\n".join(lines) + (suggestions(review) if review is not None else "")
 
 
-async def until_it_passes(turn: Turn, request: HarnessRequest, task: Task, start: dict[str, str], result: HarnessResult) -> HarnessResult:
+async def until_it_passes(turn: Turn, request: HarnessRequest, result: HarnessResult) -> HarnessResult:
     """Check and review a change that is done, and give its agent what fails, until it passes or ROUNDS tries have not.
+    A change whose review cannot run does not pass either, and then the manager decides at once.
 
     Returns the agent's last result, with the cost of all its runs. Sets turn.outcome to what is reported, and turn.passed to
     the repos whose change may go to main.
     """
-    tries, spent, last, repos = 0, result.cost_usd, None, []
+    task, tries, spent, last, repos = turn.task, 0, result.cost_usd, None, []
     while not result.is_error and (turn.outcome is None or turn.outcome.status == "done"):
-        repos = await changed_repos(turn, start)
+        repos = await changed_repos(turn)
         if not repos:
             break  # an answer or an investigation: nothing to check
         tries += 1
         reply = (turn.outcome.summary if turn.outcome else result.text) if tries > 1 else ""
         last = await try_change(turn, task, repos, last.problems if last else [], reply)
-        if last.passed or tries == ROUNDS:
+        if last.passed or last.is_unreviewed or tries == ROUNDS:
             break
         turn.outcome = None
         request = replace(request, prompt=feedback(last, tries), resume=True)
-        result = await run_agent(turn, request, task.id)
+        result = await run_through_limits(turn, request, task.id)
         spent = None if spent is None or result.cost_usd is None else spent + result.cost_usd
     if result.is_error or last is None:
         return result
     outcome = turn.outcome or Outcome("done", result.text or "(no summary)")
     turn.passed = repos if last.passed else []
     end = ""
-    if not last.passed:
-        end = (
-            f"\nAfter {ROUNDS} tries without passing, you decide: give it back with better instructions, or open its pull request "
-            "as it is with open_pull_request."
-            if tries == ROUNDS
-            else "\nThe worker stopped before this was fixed."
-        )
-    status = "blocked" if tries == ROUNDS and not last.passed else outcome.status
+    is_up_to_manager = not last.passed and (last.is_unreviewed or tries == ROUNDS)
+    if is_up_to_manager:
+        why = "Nobody but its author has checked it, so" if last.is_unreviewed else f"After {ROUNDS} tries without passing,"
+        end = f"\n{why} you decide: give it back with better instructions, or open its pull request as it is with open_pull_request."
+    elif not last.passed:
+        end = "\nThe worker stopped before this was fixed."
+    status = "blocked" if is_up_to_manager else outcome.status
     turn.outcome = replace(outcome, status=status, summary=f"{outcome.summary}\n\n{in_words(last, tries)}{end}")
     return replace(result, cost_usd=spent)

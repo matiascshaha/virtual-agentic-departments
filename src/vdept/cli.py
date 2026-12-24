@@ -427,6 +427,30 @@ async def _watch(stream: AsyncGenerator[Envelope], backend: Backend, request_id:
                     break
 
 
+@app.command("start-due")
+def start_due(path: Path = PathArg, nats_url: str = NatsOpt, database: str = DatabaseOpt) -> None:
+    """Start what is due, then stop: schedules (R39) and events (R63). For the scheduler of this computer or cluster."""
+    from .department.validate import validate
+    from .runtime import main_checks, schedules
+
+    dept, issues = validate(path.resolve())
+    if dept is None:
+        _fail(f"Validation failed ({len(issues)} error(s)). Run `vd validate`.")
+    managers = [name for name, spec in dept.agents.items() if spec.is_manager]
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    async def main() -> None:
+        project, names, backend = await _bus(path.resolve(), nats_url, database)
+        try:
+            started = await schedules.start_due(project, backend, names)
+            started += await main_checks.start_failing(project, backend, names, managers)
+        finally:
+            await backend.close()
+        typer.echo(f"Started {', '.join(started)}." if started else "Nothing to start.")
+
+    asyncio.run(main())
+
+
 @app.command()
 def reply(
     text: str = typer.Argument(..., help="Your answer, or what you want added or changed."),

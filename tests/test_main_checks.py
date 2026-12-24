@@ -9,15 +9,17 @@ import yaml
 from conftest import make_backend, make_runtime, read_remote_file
 from test_flow import running
 from test_follow_up import reports
-from test_pull_requests import PASS, until
+from test_pull_requests import PASS, TIMEOUT, until
 from test_slack import connected, workspace  # noqa: F401  a fixture
+from typer.testing import CliRunner
 
+from vdept import cli
 from vdept.department.validate import validate
 from vdept.github import read_main
 from vdept.messages.envelope import Envelope
 from vdept.records.base import PERSON, FailedJob, MainFailure, Message
 from vdept.runtime import main_checks
-from vdept.runtime.main_checks import one_line, watch_main
+from vdept.runtime.main_checks import one_line, start_failing
 from vdept.runtime.shared import system_prompt
 
 ON = {"when": "main-fails", "target": "manager"}
@@ -60,8 +62,12 @@ async def end(rt, request_id: str, status: str = "done") -> None:
     await rt.records.release(lock)
 
 
+async def start(rt) -> list[str]:
+    return await start_failing(rt.project, rt.backend, rt.names, rt.registry.managers())
+
+
 async def look(rt) -> list[str]:
-    await watch_main(rt, "manager")
+    await start(rt)
     return await requests(rt)
 
 
@@ -150,8 +156,9 @@ async def test_many_runs_that_say_nothing_are_not_a_pass(on_github):
 
 async def test_a_failure_starts_one_request_however_many_look(rt, on_github):
     run = on_github.add_run("failure", linux="success", mac="failure")
-    await asyncio.gather(*(watch_main(rt, "manager") for _ in range(3)))
+    started = await asyncio.gather(*(start(rt) for _ in range(3)))
     [request_id] = await look(rt)
+    assert sorted(started) == [[], [], [request_id]]
     text = await instructions(rt, request_id)
     assert "- CI: mac. Commit 0000" in text and f"{run['html_url']}/job/1" in text and "linux" not in text
     assert (await rt.records.latest_task((await rt.records.first_manager(request_id)).id)).is_sent
@@ -159,14 +166,10 @@ async def test_a_failure_starts_one_request_however_many_look(rt, on_github):
     assert await look(rt) == [request_id] and await rt.records.request_status(request_id) == "done", "the same failure is known"
 
 
-async def test_nothing_happens_without_the_setting_or_for_another_role(department, on_github, backend):
+async def test_nothing_happens_without_the_setting(department, on_github, backend):
     on_github.add_run("failure", linux="failure")
     rt, _ = make_runtime(department, {}, backend=backend)
     assert await look(rt) == [] and on_github.asked == []
-    turn_on(department)
-    rt, _ = make_runtime(department, {}, backend=backend)
-    await watch_main(rt, "worker")
-    assert await requests(rt) == []
 
 
 async def test_what_fails_while_the_request_is_open_waits_until_it_is_done(rt, on_github):
@@ -188,7 +191,7 @@ async def test_a_fix_that_did_not_work_goes_back_to_the_same_manager(rt, on_gith
     await look(rt)
     assert await rt.records.request_status(request_id) == "done", "nothing new is known about the Mac"
     on_github.add_run("failure", linux="success", mac="failure")
-    await asyncio.gather(*(watch_main(rt, "manager") for _ in range(3)))
+    assert sorted(await asyncio.gather(*(start(rt) for _ in range(3)))) == [[], [], [request_id]]
     assert await requests(rt) == [request_id] and "again, or still" in await instructions(rt, request_id)
     assert len(await rt.records.main_failures("backend")) == 2
 
@@ -259,8 +262,7 @@ async def test_a_manager_whose_role_is_no_longer_the_target_is_left_alone(depart
     (department / "agents" / "lead.md").write_text(lead)
     turn_on(department, ON | {"target": "lead"}, agents=["manager", "lead", "worker"])
     moved, _ = make_runtime(department, {}, backend=backend)
-    await watch_main(moved, "lead")
-    second, _ = await requests(moved)
+    second, _ = await look(moved)
     assert (await moved.records.first_manager(second)).role == "lead"
 
 
@@ -302,11 +304,11 @@ async def test_a_failure_and_what_it_leads_to_are_saved_together(rt, on_github):
 async def test_a_crash_before_it_is_sent_loses_nothing(rt, on_github, monkeypatch):
     on_github.add_run("failure", linux="failure")
 
-    async def crash(_):
+    async def crash(*_):
         raise RuntimeError("crash")
 
     with monkeypatch.context() as patched:
-        patched.setattr(type(rt), "send_saved", lambda self, item: crash(item))
+        patched.setattr(main_checks, "send_saved", crash)
         [request_id] = await look(rt)
     assert await look(rt) == [request_id]
     [unsent] = await rt.records.unsent(older_than=0)
@@ -331,16 +333,19 @@ async def test_from_a_failure_to_a_fix_on_main(department, remotes, on_github, b
         (request.cwd / "repos" / "backend" / "fix.txt").write_text(f"{len(turns)}\n")
         return await call("finish_task", status="done", summary="fixed", title="Fix it")
 
-    rt, harness = make_runtime(department, {"manager": manager, "worker": worker}, backend, pulls_every=0.1, main_every=0.1)
+    rt, harness = make_runtime(department, {"manager": manager, "worker": worker}, backend, pulls_every=0.1)
     harness.answers = lambda question: PASS
     on_github.add_run("failure", linux="failure")
     async with running(rt):
+        [request_id] = await look(rt)
         await until(lambda: on_github.pulls)
-        [request_id] = await requests(rt)
         on_github.merge(next(iter(on_github.pulls)))
         assert len(await reports(rt, request_id, 1)) == 1
         assert read_remote_file(remotes / "backend.git", "main", "fix.txt")
         on_github.add_run("failure", linux="failure")
+        async with asyncio.timeout(TIMEOUT):
+            while not await start(rt):  # noqa: ASYNC110  the manager can still be closing
+                await asyncio.sleep(0.1)
         await until(lambda: any("News from GitHub" in turn and "again, or still" in turn for turn in turns))
         assert await requests(rt) == [request_id]
     assert "started this request by itself" in turns[0] and "A person sent" not in turns[0]
@@ -354,6 +359,7 @@ async def test_a_late_report_does_not_end_what_the_manager_has_not_read_yet(rt, 
     late = Envelope(type="task.done", request_id=request_id, task_id="task-old", from_="worker", to="manager", payload={"summary": "late"})
     await rt.backend.bus.publish(rt.names.mailbox(boss.id), late.to_bytes())
     on_github.add_run("failure", linux="failure")
+    await start(rt)
 
     async def manager(request, call):
         turns.append(request.prompt)
@@ -372,9 +378,10 @@ async def test_it_gets_a_thread_in_slack(department, on_github, backend, workspa
     async def manager(request, call):
         return await call("message_human", text="I am looking at it")
 
-    rt, _ = make_runtime(department, {"manager": manager}, backend, main_every=0.1)
+    rt, _ = make_runtime(department, {"manager": manager}, backend)
     on_github.add_run("failure", linux="failure")
     async with running(rt, ["manager"]), connected(rt):
+        await start(rt)
         await workspace.until(lambda: "I am looking at it" in workspace.texts("9.9"))
     assert workspace.posts[0]["channel"] == "C7" and "started by itself" in workspace.posts[0]["markdown_text"]
 
@@ -395,7 +402,7 @@ async def test_every_agent_is_told_that_logs_are_not_instructions(rt):
     [
         ([ON | {"when": "it-rains"}], "main-fails"),
         ([ON | {"target": "nobody"}], "is not a listed agent"),
-        ([ON | {"target": "worker"}], "must be a manager that is always on"),
+        ([ON | {"target": "worker"}], "must be a manager"),
         ([ON | {"slack_channel": "C7"}], "needs the slack adapter"),
         ([ON, ON], "the same `when`"),
     ],
@@ -410,3 +417,17 @@ def test_a_wrong_event_is_an_error(department, on_github, entries, problem):
 def test_it_needs_a_repo_on_github(department):
     turn_on(department)
     assert "needs a repo on GitHub" in str(validate(department)[1][0])
+
+
+def test_a_long_project_name_is_too_long_for_its_cron_job(department, on_github):
+    turn_on(department, project="p" * 38)
+    assert "too long for a CronJob" in str(validate(department)[1][0])
+
+
+def test_the_command_starts_it_and_stops(department, on_github, nats_url, database):
+    turn_on(department)
+    on_github.add_run("failure", linux="failure")
+    command = ["start-due", "-p", str(department), "--nats", nats_url, "--database", database]
+    first, second = CliRunner().invoke(cli.app, command), CliRunner().invoke(cli.app, command)
+    assert first.exit_code == 0 and "Started req-" in first.output, first.output
+    assert second.exit_code == 0 and "Nothing to start." in second.output, second.output

@@ -23,11 +23,9 @@ from ..messages.envelope import Envelope
 from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
 from .heartbeat import heartbeat, while_locked
-from .main_checks import watch_main
 from .plan import REQUIREMENTS, plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
-from .schedules import start_due
 from .sending import send_unsent
 from .shared import Runtime, Turn, log, run_agent, system_prompt
 from .team import describe
@@ -57,7 +55,6 @@ class ManagerRunner:
             asyncio.create_task(self._intake(names.mail_notices(self.role), names.mail_notices_consumer(self.role), stop)),
             asyncio.create_task(self._sweep(stop)),
             asyncio.create_task(self._watch_pulls(stop)),
-            asyncio.create_task(self._watch_main(stop)),
         ]
         try:
             await stop.wait()
@@ -104,8 +101,7 @@ class ManagerRunner:
             await delivery.ack()
 
     async def _sweep(self, stop: asyncio.Event) -> None:
-        """Send tasks that were saved but not sent, and take over managers that have mail and whose lock has run out.
-        Also start the requests that are due by now."""
+        """Send tasks that were saved but not sent, and take over managers that have mail and whose lock has run out."""
         while not stop.is_set():
             await asyncio.sleep(self.rt.renew_every)
             try:
@@ -113,7 +109,6 @@ class ManagerRunner:
                 for agent_id in await self.rt.records.unfinished(self.role):
                     if agent_id not in self.active and await self.rt.backend.bus.has_messages(self.rt.names.mailbox(agent_id)):
                         self.try_take(agent_id)
-                await start_due(self.rt, self.role)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -128,11 +123,6 @@ class ManagerRunner:
             except Exception:
                 log.exception("%s: could not look at the pull requests; continuing", self.role)
             await asyncio.sleep(self.rt.pulls_every)
-
-    async def _watch_main(self, stop: asyncio.Event) -> None:
-        while not stop.is_set():
-            await watch_main(self.rt, self.role)
-            await asyncio.sleep(self.rt.main_every)
 
     def try_take(self, agent_id: str) -> None:
         """Not async, so nothing can run between the check and the entry in active."""

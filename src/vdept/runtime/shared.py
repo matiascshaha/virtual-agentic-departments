@@ -50,7 +50,6 @@ class Runtime:
     renew_every: float = RENEW_SECONDS
     poll_timeout: float = 1.0
     pulls_every: float = 60.0  # seconds between looks at an open pull request on GitHub (R51)
-    main_every: float = 300.0  # seconds between looks at the checks on each repo's main branch (R63)
     retry_base: float = 5.0  # first retry delay in seconds; doubles each attempt, capped at 60
 
     @property

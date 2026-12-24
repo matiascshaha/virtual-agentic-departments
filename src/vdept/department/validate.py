@@ -16,6 +16,7 @@ from ..github import github_name
 from .config import (
     NAME_RE,
     NAME_RULE,
+    OFTEN,
     AgentSpec,
     ConfigError,
     Project,
@@ -29,6 +30,7 @@ from .environments import ENVIRONMENTS_DIR, Environment
 from .mcp_servers import OWN_SERVER
 from .routing import HUMAN
 
+MAX_SCHEDULE_NAMES = 42  # Kubernetes allows 52 for a CronJob, and `-schedule-` goes between them
 SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
 
 
@@ -68,26 +70,30 @@ def _schedule_problems(schedule: Schedule, project: Project, agents: dict[str, A
     problems = []
     if not NAME_RE.match(schedule.name):
         problems.append(f"name {schedule.name!r} {NAME_RULE}")
+    if schedule.name == OFTEN:
+        problems.append(f"the name {OFTEN!r} is taken: the chart uses it for the CronJob that runs every 5 minutes")
+    if len(project.project) + len(schedule.name) > MAX_SCHEDULE_NAMES:
+        problems.append(f"its name and the project's are together longer than {MAX_SCHEDULE_NAMES} characters, too long for a CronJob")
     try:
         ZoneInfo(schedule.time_zone)
     except (OSError, ValueError, LookupError):
         problems.append(f"time_zone {schedule.time_zone!r} is not a time zone such as America/New_York")
-    return problems + _start_problems(schedule, "it looks at the clock (R39)", project, agents)
+    return problems + _start_problems(schedule, project, agents)
 
 
 def _event_problems(event: WorkEvent, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
-    problems = _start_problems(event, "it looks at GitHub (R63)", project, agents)
+    problems = _start_problems(event, project, agents)
     if not any(github_name(repo.url) for repo in project.repos if repo.name != project.context_repo):
         problems.append(f"{event.when} needs a repo on GitHub")
     return problems
 
 
-def _start_problems(item: Schedule | WorkEvent, why_always_on: str, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
+def _start_problems(item: Schedule | WorkEvent, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
     problems, target = [], agents.get(item.target)
     if item.target not in project.agents:
         problems.append(f"target {item.target!r} is not a listed agent")
-    elif target and not (target.is_manager and target.is_always_on):
-        problems.append(f"target {item.target!r} must be a manager that is always on: {why_always_on}")
+    elif target and not target.is_manager:
+        problems.append(f"target {item.target!r} must be a manager")
     if item.slack_channel and not any(channel.adapter == "slack" for channel in project.channels):
         problems.append("slack_channel needs the slack adapter under channels")
     return problems
@@ -180,6 +186,10 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
         issues.append(Issue("project.yaml schedules", "two schedules have the same name"))
     for i, schedule in enumerate(project.schedules):
         issues += [Issue(f"project.yaml schedules[{i}]", problem) for problem in _schedule_problems(schedule, project, active)]
+    if project.starts_often and len(project.project) + len(OFTEN) > MAX_SCHEDULE_NAMES:
+        issues.append(
+            Issue("project.yaml project", f"the name is longer than {MAX_SCHEDULE_NAMES - len(OFTEN)} characters, too long for a CronJob")
+        )
     if len({event.when for event in project.events}) != len(project.events):
         issues.append(Issue("project.yaml events", "two entries have the same `when`"))
     for i, event in enumerate(project.events):

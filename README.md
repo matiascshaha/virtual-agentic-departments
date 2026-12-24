@@ -161,17 +161,36 @@ schedules:
   - name: maintenance
     at: "02:00"                  # with the quotes
     time_zone: America/New_York
-    target: manager              # a manager that is always on
+    target: manager
     slack_channel: C0123456789   # optional: where it gets a thread. Needs the Slack channel above
-    request: Do the dead-code job of the codebase-maintenance skill on each of our repos.
+    request: Have a worker do the dead-code job of the codebase-maintenance skill on each of our repos. Do not do it yourself.
 ```
 
-The worker needs the skill the request names, and a new department's worker has this one. For the Slack channel, add
+The worker needs the skill the request names, and a new department's worker has this one. Say that a worker does it:
+a manager does a small job itself, and it does not have the skill. For the Slack channel, add
 the app to it and copy its id from the bottom of the channel's details.
 
-While the last request is still open, for example because a pull request waits for you, no new one starts. When the
-department was off at that time, it starts once it is back. So a schedule you add after its time today starts
-right away. Every start costs money, like any other request. To stop it, remove the schedule and restart `vd run`.
+The agents do not watch the clock. `uv run vd start-due` starts what is due and stops, and something has to run it:
+
+- **In a cluster:** nothing to do. The chart has a CronJob for each schedule. It needs Kubernetes 1.27 or later.
+- **On a Mac:** save this as `~/Library/LaunchAgents/my-dept.schedule.plist`, with your own folder and time, then run
+  `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/my-dept.schedule.plist`. The time is in the Mac's own time zone.
+  ```xml
+  <?xml version="1.0" encoding="UTF-8"?>
+  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  <plist version="1.0"><dict>
+    <key>Label</key><string>my-dept.schedule</string>
+    <key>ProgramArguments</key>
+    <array><string>/bin/zsh</string><string>-lc</string><string>cd ~/my-dept &amp;&amp; VD_NATS_WAIT=300 uv run vd start-due</string></array>
+    <key>StartCalendarInterval</key><dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>0</integer></dict>
+    <key>RunAtLoad</key><true/>  <!-- makes up for a time when the Mac was off -->
+  </dict></plist>
+  ```
+- **On another machine:** a line in `crontab -e`, such as `0 2 * * * cd ~/my-dept && uv run vd start-due`.
+
+Running it more often does no harm: a schedule has one request a day, and none before its time. While the last request
+is still open, for example because a pull request waits for you, no new one starts: the command looks again the next time it runs. Every start
+costs money, like any other request. To stop it, remove the schedule, and in a cluster deploy again.
 
 ## Events
 
@@ -181,13 +200,21 @@ your GitHub repos.
 ```yaml
 events:
   - when: main-fails
-    target: manager              # a manager that is always on
+    target: manager
     slack_channel: C0123456789   # optional: where it gets a thread, as for a schedule
 ```
 
-VD looks at the GitHub Actions runs that pushes to main started, every 5 minutes. When a job failed, a manager gets a request with links
+`uv run vd start-due` looks at the GitHub Actions runs that pushes to main started, and stops again. When a job failed, a manager gets a request with links
 to what failed, and the fix comes as a pull request for you to merge. If main fails already when you turn this on, it
 starts right away.
+
+It is the same command that starts the [schedules](#schedules), but now it has to run every 5 minutes:
+
+- **In a cluster:** nothing to do. The chart gets one more CronJob, `<project>-schedule-often`. It reads `GH_TOKEN` from the
+  [shared secret](#secrets), not from a manager's own.
+- **On a Mac:** use the file from [Schedules](#schedules), but put `<key>StartInterval</key><integer>300</integer>` in place of the line with
+  `StartCalendarInterval`. This one job then starts your schedules too, at most 5 minutes late.
+- **On another machine:** `*/5 * * * * cd ~/my-dept && uv run vd start-due`, also in place of the line for a schedule.
 
 - **One request for one failure.** What fails while a manager works on that request is looked at when it is done, or after 24 hours.
 - **When the fix did not work,** the same manager goes on with its memory.
@@ -196,7 +223,8 @@ starts right away.
   which GitHub reports as cancelled.
 
 Each start costs money, like any other request. Agents read the logs of what failed. On a public repo, others may have
-written part of that text, so mind what your agents can reach ([Secrets](#secrets)). To stop it, remove the event and restart `vd run`.
+written part of that text, so mind what your agents can reach ([Secrets](#secrets)). To stop it, remove the event, and in
+a cluster deploy again.
 
 ## Skills and MCP servers
 
@@ -326,6 +354,7 @@ The chart has:
 - NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own);
   agents wait up to `nats.waitSeconds` (300) for it at startup instead of crashing
 - a pod for each channel in `project.yaml`, such as [Slack](#slack)
+- a CronJob for each [schedule](#schedules) in `project.yaml`, and one that runs every 5 minutes if there are [events](#events)
 - a setup job that creates the tables, streams and role queues (`vd setup`) on every install and upgrade
 
 It does not have Postgres: bring your own and put its URL in the secret as `VD_DATABASE`.
@@ -469,7 +498,7 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
 5. The manager hears when each piece is merged. When all of them are, `check_criteria` runs on main, and the manager reports done:
    to its parent manager, or to you.
 
-VD looks at pull requests and at main only while a manager is running, which is always, unless you set `always_on: false`.
+VD looks at pull requests only while a manager is running, which is always, unless you set `always_on: false`.
 
 If a manager copy dies, its lock runs out and another copy takes over. It picks
 up the plan from git and the conversation from the session store. A failed task is

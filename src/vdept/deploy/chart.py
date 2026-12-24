@@ -17,6 +17,7 @@ from typing import Any
 
 import yaml
 
+from ..department.config import OFTEN
 from ..department.validate import Department
 from ..messages.naming import Names
 
@@ -91,7 +92,24 @@ def default_values(dept: Department, version: str, registry: str | None) -> dict
         "keda": {"enabled": True, "pollingInterval": 15, "lagThreshold": 1},
         "agents": agents,
         "channels": {c.adapter: {"target": c.target, "secret": c.credentials, "resources": {}} for c in dept.project.channels},
+        "schedules": _cron_jobs(dept),
     }
+
+
+def _cron_jobs(dept: Department) -> dict[str, dict[str, Any]]:
+    """When `vd start-due` runs: at the time of each schedule and, if something else can be due, every 5 minutes."""
+
+    def job(cron: str, time_zone: str, target: str) -> dict[str, Any]:
+        return {"cron": cron, "timeZone": time_zone, "target": target, "asksGitHub": bool(dept.project.events), "resources": {}}
+
+    jobs = {}
+    for schedule in dept.project.schedules:
+        hour, minute = schedule.at.split(":")
+        jobs[schedule.name] = job(f"{int(minute)} {int(hour)} * * *", schedule.time_zone, schedule.target)
+    if dept.project.starts_often:
+        manager = next(name for name, spec in dept.agents.items() if spec.is_manager)
+        jobs[OFTEN] = job("*/5 * * * *", "Etc/UTC", manager)
+    return jobs
 
 
 def _merge(generated: Any, existing: Any) -> Any:
@@ -125,6 +143,12 @@ def merge_values(generated: dict[str, Any], existing: dict[str, Any] | None, reg
     values["channels"] = {
         name: _merge(spec, existing_channels.get(name) or {}) | {key: spec[key] for key in ("target", "secret")}
         for name, spec in generated["channels"].items()
+    }
+    # And for its schedules.
+    existing_schedules = existing.get("schedules") or {}
+    values["schedules"] = {
+        name: _merge(spec, existing_schedules.get(name) or {}) | {key: spec[key] for key in ("cron", "timeZone", "target", "asksGitHub")}
+        for name, spec in generated["schedules"].items()
     }
     return values
 

@@ -24,11 +24,13 @@ from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
 from .daily_limit import is_held
 from .heartbeat import heartbeat, while_locked
+from .pauses import run_through_limits
+from .places import place_for_turn
 from .plan import REQUIREMENTS, plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
 from .sending import send_unsent, tell_person_once
-from .shared import UNWATCHED, Runtime, Turn, log, run_agent, system_prompt
+from .shared import UNWATCHED, Runtime, Turn, log, system_prompt
 from .team import describe
 from .tools import manager_tools
 from .worker import backoff, checkout_repos, merged_commits
@@ -172,7 +174,8 @@ class ManagerAtWork:
                         continue
                     delivery = await rt.backend.bus.pull(mailbox, consumer, rt.poll_timeout)
                     if delivery is not None:
-                        closed = await self.handle(delivery)
+                        async with place_for_turn(rt, self.lock, delivery):
+                            closed = await self.handle(delivery)
         except asyncio.CancelledError:
             raise
         except LockLost as e:
@@ -327,7 +330,7 @@ class ManagerAtWork:
             skills=rt.skills_of(self.agent.name),
         )
         async with heartbeat(rt, delivery, None):
-            result = await run_agent(turn, request, task.id if env.task_id == task.id else None)
+            result = await run_through_limits(turn, request, task.id if env.task_id == task.id else None)
         try:
             await self.save_context(f"{me.label}: plan update after {env.type} from {env.from_}")
         except GitError as e:
@@ -464,6 +467,11 @@ class ManagerAtWork:
         if pulls := await open_pulls(self.rt, me.request_id, me.id, *(member.agent.id for member in team)):
             where.append(
                 "Pull requests that are not merged yet:\n" + "\n".join(f"- repos/{p.repo}: {p.url}, by {p.agent_id}" for p in pulls)
+            )
+        if in_use := await self.rt.records.files_in_use():
+            where.append(
+                "Files that workers are in now, over all requests. A task that needs one of them waits, and do not change them yourself:\n"
+                + "\n".join(f"- {', '.join(files)}: {agent_id}" for agent_id, files in in_use.items())
             )
         if self.context is not None:
             where.append(

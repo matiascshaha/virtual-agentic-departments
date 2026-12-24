@@ -6,8 +6,10 @@ import asyncio
 import json
 import os
 import re
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,7 +19,7 @@ from conftest import make_runtime, read_remote_file
 from vdept.channels.terminal import is_final, outbox, send_request
 from vdept.department.config import load_agent
 from vdept.harness import claude
-from vdept.harness.base import HarnessRequest, ToolError, ToolSpec, schema
+from vdept.harness.base import HarnessRequest, PlanLimit, ToolError, ToolSpec, schema
 from vdept.harness.claude import ClaudeHarness, _sdk_tool
 from vdept.records.base import Agent, Task
 from vdept.records.memory import MemoryRecords
@@ -50,9 +52,23 @@ def a_request(department, session: AgentSession, resume: bool) -> HarnessRequest
     )
 
 
+RESETS_AT = int(time.time()) + 3600
+OVER_THE_LIMIT = {
+    "status": "rejected",
+    "reset": RESETS_AT,
+    "representative-claim": "five_hour",
+    "5h-status": "rejected",
+    "5h-reset": RESETS_AT,
+    "5h-utilization": "1.0",
+    "overage-status": "rejected",
+    "overage-disabled-reason": "org_level_disabled",
+}
+
+
 @asynccontextmanager
-async def a_fake_claude(monkeypatch, opens: list[Path] = ()) -> AsyncIterator[list[dict]]:
-    """Plays the model for a real Claude Code: opens these files one by one, then says "Hi.". Gives the requests it got."""
+async def a_fake_claude(monkeypatch, opens: list[Path] = (), refuses: int = 0) -> AsyncIterator[list[dict]]:
+    """Plays the model for a real Claude Code: opens these files one by one, then says "Hi.". Gives the requests it got.
+    The first ``refuses`` requests are over the usage limit of the Claude plan."""
     for name in [name for name in os.environ if name.startswith(("CLAUDE", "ANTHROPIC"))]:
         monkeypatch.delenv(name)
     requests = []
@@ -62,6 +78,15 @@ async def a_fake_claude(monkeypatch, opens: list[Path] = ()) -> AsyncIterator[li
         head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
         length = next((int(line.split(":")[1]) for line in head.splitlines() if line.startswith("content-length:")), 0)
         requests.append(json.loads(await reader.readexactly(length)) if length else {})
+        if len(requests) <= refuses:
+            error = json.dumps({"type": "error", "error": {"type": "rate_limit_error", "message": "over the limit"}})
+            headers = "".join(f"anthropic-ratelimit-unified-{name}: {value}\r\n" for name, value in OVER_THE_LIMIT.items())
+            writer.write(
+                f"HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\n{headers}connection: close\r\n\r\n{error}".encode()
+            )
+            await writer.drain()
+            writer.close()
+            return
         opened = sum(message["role"] == "assistant" for message in requests[-1].get("messages", []))
         block, delta, reason = {"type": "text", "text": ""}, {"type": "text_delta", "text": "Hi."}, "end_turn"
         if opened < len(opens) and requests[-1].get("tools"):
@@ -97,6 +122,22 @@ async def a_fake_claude(monkeypatch, opens: list[Path] = ()) -> AsyncIterator[li
         yield requests
     finally:
         server.close()
+
+
+async def test_the_plans_limit_is_told_apart_from_other_errors(department, tmp_path, monkeypatch):
+    """With the real Claude Code: it stops at once, and its next run goes on with the prompt that is in the session already."""
+    session = await a_session()
+    request = a_request(department, session, resume=False)
+    async with a_fake_claude(monkeypatch, refuses=1) as requests:
+        monkeypatch.delenv("ANTHROPIC_API_KEY")
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-fake")  # as with a Claude plan: only that has these limits
+        monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        stopped = await ClaudeHarness().run(request)
+        assert stopped.is_error and stopped.limit == PlanLimit(RESETS_AT) and "limit" in stopped.error
+        assert await session.has_prompt("Say hi") and not await session.has_prompt("Say")
+        went_on = await ClaudeHarness().run(replace(request, prompt="Go on", resume=True))
+    assert (went_on.text, went_on.limit) == ("Hi.", None)
+    assert json.dumps(requests[-1]["messages"]).count("Say hi") == 1 and "Go on" in json.dumps(requests[-1]["messages"])
 
 
 async def test_an_agent_gets_the_instructions_of_each_repo_it_works_in(department, tmp_path, monkeypatch):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKError,
     HookMatcher,
+    RateLimitEvent,
     ResultMessage,
     create_sdk_mcp_server,
     query,
@@ -24,7 +26,7 @@ from claude_agent_sdk import (
 
 from ..department.mcp_servers import OWN_SERVER, McpServer
 from ..github_app import TOKEN_FILE
-from .base import Answer, HarnessRequest, HarnessResult, Question, ToolError, ToolSpec
+from .base import Answer, HarnessRequest, HarnessResult, PlanLimit, Question, ToolError, ToolSpec
 
 SERVER = OWN_SERVER
 BUILTIN_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "TodoWrite"]
@@ -107,14 +109,15 @@ class ClaudeHarness:
             plugins=[{"type": "local", "path": str(request.skills)}] if request.skills else [],
         )
         cost_before = await request.session.cost_usd() if request.resume and request.session else 0.0
-        result = await _last_result(request.prompt, options, request.timeout_s)
-        if isinstance(result, str):
-            return HarnessResult(text="", is_error=True, error=result)
+        ended = await _until_the_end(request.prompt, options, request.timeout_s)
+        result = ended.result
+        if result is None:
+            return HarnessResult(text="", is_error=True, error=ended.error, timed_out=ended.timed_out)
         # Claude Code reports the total of the whole session, earlier runs included.
         cost = None if result.total_cost_usd is None else result.total_cost_usd - cost_before
         if result.is_error:
-            detail = "; ".join(result.errors or []) or result.subtype
-            return HarnessResult(text=result.result or "", cost_usd=cost, is_error=True, error=detail)
+            detail = "; ".join(result.errors or []) or (result.result if ended.limit else None) or result.subtype
+            return HarnessResult(text=result.result or "", cost_usd=cost, is_error=True, error=detail, limit=ended.limit)
         return HarnessResult(text=result.result or "", cost_usd=cost)
 
     async def ask(self, question: Question) -> Answer:
@@ -131,25 +134,43 @@ class ClaudeHarness:
             output_format={"type": "json_schema", "schema": question.answer_schema},
             env=NO_GITHUB_TOKEN,
         )
-        result = await _last_result(question.prompt, options, question.timeout_s)
-        if isinstance(result, str):
-            return Answer(None, None, result)
+        ended = await _until_the_end(question.prompt, options, question.timeout_s)
+        result = ended.result
+        if result is None:
+            return Answer(None, None, ended.error)
         cost = result.total_cost_usd or 0.0
         if result.is_error or result.structured_output is None:
-            return Answer(None, cost, "; ".join(result.errors or []) or f"no answer ({result.subtype})")
+            return Answer(None, cost, "; ".join(result.errors or []) or f"no answer ({result.subtype})", ended.limit)
         return Answer(result.structured_output, cost)
 
 
-async def _last_result(prompt: str, options: ClaudeAgentOptions, timeout_s: float) -> ResultMessage | str:
-    """The run's result, or what went wrong."""
+@dataclass
+class _Ended:
+    """How Claude Code ended: with a result, which can be an error too, or without one."""
+
+    result: ResultMessage | None
+    error: str = ""  # why there is no result
+    timed_out: bool = False
+    limit: PlanLimit | None = None
+
+
+async def _until_the_end(prompt: str, options: ClaudeAgentOptions, timeout_s: float) -> _Ended:
     result: ResultMessage | None = None
+    limit: PlanLimit | None = None
+    error = "the agent ended without a result"
     try:
         async with asyncio.timeout(timeout_s):
             async for message in query(prompt=prompt, options=options):
                 if isinstance(message, ResultMessage):
                     result = message
+                elif isinstance(message, RateLimitEvent):
+                    info = message.rate_limit_info
+                    limit = PlanLimit(info.resets_at) if info.status == "rejected" else None
     except TimeoutError:
-        return f"timed out after {timeout_s:.0f}s"
+        return _Ended(None, f"timed out after {timeout_s:.0f}s", timed_out=True)
     except ClaudeSDKError as e:
-        return result if result and result.is_error else f"{type(e).__name__}: {e}"
-    return result or "the agent ended without a result"
+        if not (result and result.is_error):
+            result, error = None, f"{type(e).__name__}: {e}"
+    # Extra usage lets a run go on past the limit. Then it ends well, or on something else, such as its budget.
+    is_limited = limit is not None and result is not None and result.is_error and result.subtype == "success"
+    return _Ended(result, "" if result else error, limit=limit if is_limited else None)

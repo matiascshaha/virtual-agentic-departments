@@ -16,7 +16,7 @@ In short:
 - **Messages go over the bus; the work goes through git.** Each piece of work has its own branch,
   such as `req-42/payments-1a2b3c4d5e`, and its own pull request, and plans live in a separate context repo. There is no
   shared disk: every task starts from a fresh clone.
-- **Verification happens in stages.** R50 and R53 require review and repo checks before a PR. A review that cannot run currently warns and lets the change through. Manager-authored changes still lack the worker's mandatory repo checks. The manager verifies the scope on main. VD never merges on GitHub.
+- **Verification happens in stages.** R50 and R53 require review and repo checks before a PR. A review that cannot run opens no pull request (section 4). Manager-authored changes still lack the worker's mandatory repo checks. The manager verifies the scope on main. VD never merges on GitHub.
 - **Every run has limits, but the whole has not been measured yet.** Each model run is capped at
   $5 and 30 minutes, with 3 retries after 5, 10 and 20 seconds. The department eval has 22 tasks, and only
   six of them have had a real run, a single trial each.
@@ -317,7 +317,7 @@ never get the same task (R20). Each task a manager assigns starts a new agent. T
 code makes its id, such as `worker-1a2b3c4d5e`, and the tool returns it; the name the manager gives is
 only a label (R46). To go on with an agent, the manager passes that id back: its tasks run in order,
 and the worker remembers the earlier ones. If another copy holds that agent's lock, the task goes
-back on the queue for 5 seconds.
+back on the queue for 5 seconds. The same happens, for 3 seconds, while it is not the task's turn yet (section 5).
 
 **The records list every agent a manager started, and which still have work.** Each turn shows it the
 list. A message that arrives twice does not repeat finished work: the second copy finds the task
@@ -332,8 +332,10 @@ The workspace is deleted when the task ends.
 ```mermaid
 flowchart TD
     pull["Pull one task from the role queue"] --> lease{"Agent's lock free?"}
-    lease -- no --> later["Back on the queue, retry in 5 s"]
-    lease -- yes --> clone["Fresh clone on its own branch<br/>resume the session if one exists"]
+    lease -- no --> later["Back on the queue, retry in a few seconds"]
+    lease -- yes --> place{"A place free, and nobody<br/>in the task's files?"}
+    place -- no --> later
+    place -- yes --> clone["Fresh clone on its own branch<br/>resume the session if one exists"]
     clone --> run["Run the model<br/>heartbeat every 10 s<br/>$5 cap, 30 min limit"]
     run --> ok{"Run succeeded?"}
     ok -- yes --> changed{"Done, and files changed?"}
@@ -387,7 +389,8 @@ suggestions. Problems go back to the same worker, and the next review is told wh
 and what the worker answered. Checks and reviews share 3 tries: after 3 without a pass the result goes
 to the manager as blocked, with what failed, and the manager decides. Suggestions never block; they go to the manager
 with the result. Each review is a run of its own with its cost, capped at a quarter of the worker's
-budget and 10 minutes. A review that cannot run lets the change through and says so.
+budget and 10 minutes. A review that cannot run is tried once more. After that the change goes to the manager as blocked: no
+pull request opens by itself for a change that only its author has checked.
 
 **The review holds a change to the project's written rules (R38).** They are the `code-standard`
 skill, when the agent has it, and each repo's own instructions (R55), which win in their repo. The
@@ -422,7 +425,43 @@ seconds. A timeout is retried; a budget error is not, because a retry would hit 
 the last attempt the worker sends "blocked" with what was tried, what failed and a next step, and
 nothing is pushed (R35).
 
-## 5. Each piece of work has its own branch and pull request (R51)
+## 5. Many agents work at once without getting in each other's way (R64)
+
+Related decisions include [D68](#d68), [D69](#d69), [D70](#d70).
+
+**One number says how many agents work at once: `limits.max_agents`, 6 by default.** An agent has a place while it works: a worker
+from before its clones until its result is delivered, and a manager for one turn. The places are in the records, so the
+number holds over all processes and machines. An agent's place counts only while its lock is held, so
+the place of a machine that died is free again within 30 seconds.
+
+**Workers leave one place for managers.** A message from a person or a worker's question so gets its turn while long tasks run. A
+worker that waits for an answer gives its place away, and takes it back when the answer is there, even when that makes one too many for a
+while. A manager always gets a turn when no other manager has one.
+
+**Two workers are never in the same files.** `assign_task` names the files or folders that a task changes. The task waits while
+a worker of any request is in one of them. A manager's turn shows which files are in use, and by whom. What still overlaps, such as a
+manager's own small change, is caught when main is merged in before the checks.
+
+**The usage limit of the Claude plan pauses everyone.** Claude Code then refuses each run at once, for hours at worst. The runner
+pushes the work so far, and all agents wait until the limit resets, but at most 30 minutes at a time: a refused run costs nothing, and the limit can be
+lifted before its time. Then each goes on in the same session and folder, and no retry is used up. A machine that restarts in between finds
+the work on the agent's branch. The person gets one message for each limit, and `vd status` shows the pause. A limit of one model
+pauses all agents.
+
+**What breaks first when there are more agents.** Measured on Dec 23, with stand-ins for Claude, on 4 cores:
+
+| What | What was seen |
+| --- | --- |
+| The usage limit of the Claude plan | The first to break. Before the pause was built, one limit made 11 of 12 workers fail for good. Now none fail |
+| The number itself | `--copies 3` did not limit managers: 12 requests had 14 agents at work at once. Now the number holds |
+| Memory | 24 Claude Code processes with small sessions took 3 GB, about 125 MB each. Sessions grow with the work |
+| NATS and Postgres | No trouble with 19 scripted agents at once: 16 requests with 48 tasks took 15 seconds |
+| Repos that are not on GitHub | Agents that finish together all merge into main themselves, and get in each other's way. They now try 10 times |
+| What agents run, such as test suites | Not measured. It depends on the repo, and is probably what fills the processor first |
+
+How many agents one Claude plan can feed is not known: only real work shows it.
+
+## 6. Each piece of work has its own branch and pull request (R51)
 
 Related decisions include [D32](#d32), [D33](#d33), [D54](#d54), [D55](#d55).
 
@@ -492,7 +531,7 @@ manager ticks it. `check_criteria` checks out the latest main, runs the commands
 resets the clones so files the checks create are never pushed. `finish(done)`
 refuses unless the criteria pass (R33) and every pull request of the scope is merged or closed.
 
-## 6. One folder is built into images and run on Kubernetes
+## 7. One folder is built into images and run on Kubernetes
 
 Related decisions include [D06](#d06), [D07](#d07), [D09](#d09), [D11](#d11), [D25](#d25), [D26](#d26).
 
@@ -559,17 +598,18 @@ per-agent one. Terraform samples for GCP and AWS
 create the cluster, registry and KEDA; they are not part of the library (R19), and the cluster fee
 alone is about $73 a month on either cloud.
 
-## 7. When things fail, the lowest capable level handles it
+## 8. When things fail, the lowest capable level handles it
 
 Related decisions include [D01](#d01), [D51](#d51), [D62](#d62).
 
-**Most failures are retried where they happen; the rest go up one level.** The retry count is
-NATS's delivery count, so a crash mid-task also uses up an attempt. A manager's failed turn follows
+**Most failures are retried where they happen; the rest go up one level.** A crash mid-task also uses up an attempt: for a worker the records count
+how often it started on the task, and for a manager NATS counts how often it delivered the message, restarts during a pause included. A manager's failed turn follows
 the worker's rules but leaves the manager open.
 
 | What fails | What happens |
 | --- | --- |
 | A model run errors or times out | Retried 3 times after 5, 10 and 20 s, then reported as blocked |
+| The usage limit of the Claude plan is reached | Every agent pauses until it resets; nothing fails (section 5) |
 | Claude cannot be reached, for a manager of work that started by itself (R61) | After those tries, once every 15 minutes for two hours, and the person is told once. Only then reported as blocked, so an outage does not end one goal after the other |
 | A run hits its budget | Not retried; blocked, suggesting a bigger budget or a smaller task |
 | A worker copy crashes | The task returns after 60 s; the agent's lock runs out after 30 s |
@@ -586,7 +626,7 @@ the worker's rules but leaves the manager open.
 with the failure details. The manager retries with feedback, reassigns, splits the work again, or
 asks the person, who is involved only for decisions or when limits are hit (R35).
 
-## 8. How you know it works: events, status and an eval
+## 9. How you know it works: events, status and an eval
 
 Related decisions include [D58](#d58), [D62](#d62).
 
@@ -629,7 +669,7 @@ exactly the checks they should. That needs no model, and runs on every pull requ
 seconds and for $0.14 to $1.47 at API prices. Only `use-two-workers` used workers; in the others the manager did all of
 the work itself. The other 16 have never had a real run.
 
-## 9. Not built yet
+## 10. Not built yet
 
 Related decisions include [D22](#d22), [D29](#d29), [D40](#d40), [D42](#d42), [D47](#d47), [D49](#d49).
 
@@ -750,7 +790,7 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d27"></a>D27 | [R10](requirements.md#r10) | Expose the SDK's WebFetch and WebSearch through `web: true` (Dec 11). | The SDK already supplies both operations. | A web MCP server (an MCP fetch server) (removed) |
 | <a name="d28"></a>D28 | [R10](requirements.md#r10) | Keep skills in the image. Defer per-user delivery over MCP. | The department shares skills. At the time of the decision the SDK could not load them from MCP. | Skills served over MCP (deferred) |
 | <a name="d29"></a>D29 | [R9](requirements.md#r9), [R12](requirements.md#r12), [R59](requirements.md#r59) | Plan to have managers list test cases with a skill before assignment. The author writes tests and adds missing cases (Dec 22). | A separate tester would need the manager's context. Having a second perspective on cases helps catch omissions shared by the code and its tests. | A tester agent writes the test plan (rejected)<br>The worker alone decides what to test (replaced) |
-| <a name="d30"></a>D30 | [R33](requirements.md#r33), [R50](requirements.md#r50) | Trigger review in the runner for every change, including a manager's own work (Dec 19). | Review should happen even when the author forgets to request it. A review that cannot run currently warns and lets the change through. That gap remains open. | A review only where the manager thinks it is worth its cost (replaced) |
+| <a name="d30"></a>D30 | [R33](requirements.md#r33), [R50](requirements.md#r50) | Trigger review in the runner for every change, including a manager's own work (Dec 19). | Review should happen even when the author forgets to request it. A change whose review cannot run, also after a second try, goes to the manager and opens no pull request by itself (Dec 23). | A review only where the manager thinks it is worth its cost (replaced) |
 | <a name="d31"></a>D31 | [R22](requirements.md#r22), [R50](requirements.md#r50) | Start a fresh read-only reviewer beside the author, with the task, plan and diff. Exclude the author's reasoning. | A manager reviewing its own plan can miss mistakes and delay workers. Local review avoids another machine and handoff. See [Claude Code review](https://claude.dev/blog/solving-code-review-at-anthropic/) (Oct 2026). | The manager reviews every change (rejected)<br>The code reviewer runs as its own role, on its own machine (rejected) |
 | <a name="d32"></a>D32 | [R40](requirements.md#r40), [R51](requirements.md#r51) | Reserve GitHub merges for a separate PR bot (Dec 19). A person merges until it is ready (Dec 21). | The same risk and approval rules apply regardless of who opened the PR. The old internal reviewer was removed Dec 21. Its [last version](https://github.com/matiascshaha/virtual-agentic-departments/tree/85d5ce1) remains available. | Managers merge to main (replaced) |
 | <a name="d33"></a>D33 | [R23](requirements.md#r23), [R51](requirements.md#r51) | Use one branch from current main and one PR per independently deliverable piece (Dec 19). | Small changes are easier to review and undo. Ready work can merge before the slowest piece finishes. | One pull request for a whole request (replaced) |
@@ -788,3 +828,6 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d65"></a>D65 | [R61](requirements.md#r61), [R39](requirements.md#r39) | Keep the backlog as a table in the records and edit it with commands, not a model (Dec 23). `vd start-due` starts the next goal every 5 minutes, not the managers (Dec 24). Save the goal's request, manager and task in one transaction. | Changing the list is instant and free, and works while no agent runs. Looking for room is not a manager's job. The transaction keeps a goal from starting twice. | The managers look for room (replaced) |
 | <a name="d66"></a>D66 | [R61](requirements.md#r61) | Work on one goal at a time by default and start nothing new while five wait for the person (Dec 23). VD itself says when a goal rests without a result. | Reviews and answers are the scarce part, so more finished work would only pile up. Agents can forget to report. | — |
 | <a name="d67"></a>D67 | [R62](requirements.md#r62), [R4](requirements.md#r4) | Hold only work that started by itself, between pieces of work, once today's runs cost the limit (Dec 23). Count a run without a known cost by its cap and how long it ran. | The person's own requests should never be refused. Stopping a run midway would lose work that was paid for. | — |
+| <a name="d68"></a>D68 | [R64](requirements.md#r64), [R20](requirements.md#r20), [R23](requirements.md#r23) | Keep the places of the agents at work and the files they are in with the agents' locks in the records, under one number (Dec 23). Leave one place for managers. | It holds over all processes and machines, and a crashed machine frees its places by itself. Without the kept place, long tasks could hold back every question and message. | A number of copies per role (kept as an option: it did not limit managers); only instructions about files (replaced: two requests do not know of each other) |
+| <a name="d69"></a>D69 | [R64](requirements.md#r64), [R35](requirements.md#r35) | Pause every agent at the usage limit of the Claude plan and try again at least every 30 minutes (Dec 23). | Retries ran out within a minute, and one limit made nearly every open task fail. A refused run costs nothing, and the limit can be lifted early. | A pause for each model (open) |
+| <a name="d70"></a>D70 | [R2](requirements.md#r2), [R64](requirements.md#r64) | Let workers write to the person only to ask or to answer (Dec 23). Everything else goes in their report. | With more agents, progress messages would bury the questions that need the person. | — |

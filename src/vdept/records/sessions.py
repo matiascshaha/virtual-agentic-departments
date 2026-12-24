@@ -32,6 +32,15 @@ class AgentSession:
     async def exists(self) -> bool:
         return MAIN in await self.records.session_parts(self.lock.agent_id)
 
+    async def has_prompt(self, prompt: str) -> bool:
+        """Whether this was said to the agent before, as a prompt."""
+        for entry in await self.records.load_session(self.lock.agent_id, MAIN) or []:
+            content = (entry.get("message") or {}).get("content") if entry.get("type") == "user" else None
+            texts = [content] if isinstance(content, str) else [block.get("text") for block in content or []]
+            if prompt in texts:
+                return True
+        return False
+
     async def cost_usd(self) -> float:
         """What Claude Code counts for the session so far. It notes this in the session at the end of each run."""
         entries = await self.records.load_session(self.lock.agent_id, MAIN) or []

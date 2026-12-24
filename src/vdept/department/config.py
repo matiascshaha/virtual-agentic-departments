@@ -62,10 +62,11 @@ class Relationship(_Strict):
 
 
 class Limits(_Strict):
-    """Caps on how far managers split work (R3)."""
+    """Caps on how far managers split work (R3), and on how many agents work at once, over all machines (R64)."""
 
     max_depth: int = Field(default=3, ge=1)
     max_reports: int = Field(default=10, ge=1)
+    max_agents: int = Field(default=6, ge=2)  # one place is always left for managers
 
 
 class Channel(_Strict):

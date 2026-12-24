@@ -183,7 +183,8 @@ async def review_change(
 async def _review(turn: Turn, task: Task, question: str) -> Review:
     """The review is a run of its own, with its own cost, in the agent's records."""
     rt, header = turn.rt, turn.agent.header
-    run = Run(turn.agent.name, turn.agent.version, rt.copy_id, turn.me.id, task.id, about="code review")
+    limits = {"max_usd": header.max_budget_usd * BUDGET_SHARE, "max_seconds": REVIEW_MINUTES * 60}
+    run = Run(turn.agent.name, turn.agent.version, rt.copy_id, turn.me.id, task.id, about="code review", **limits)
     await rt.records.start_run(run, turn.lock)
     answer = await rt.harness.ask(
         Question(
@@ -193,8 +194,8 @@ async def _review(turn: Turn, task: Task, question: str) -> Review:
             answer_schema=Verdict.model_json_schema(),
             model=header.model,
             effort=header.effort or "high",
-            max_budget_usd=header.max_budget_usd * BUDGET_SHARE,
-            timeout_s=REVIEW_MINUTES * 60,
+            max_budget_usd=limits["max_usd"],
+            timeout_s=limits["max_seconds"],
         )
     )
     review = Review(None, answer.error or "", answer.limit)

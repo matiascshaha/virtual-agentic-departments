@@ -25,12 +25,13 @@ from ..messages.naming import token
 from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Task
 from ..records.describe import first_line
 from ..records.sessions import AgentSession
+from .daily_limit import is_held
 from .gate import starting_points, until_it_passes
 from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
 from .pauses import run_through_limits
 from .pull_requests import hand_in, open_pulls, push_unfinished
-from .shared import Outcome, Runtime, Turn, log, system_prompt
+from .shared import UNWATCHED, Outcome, Runtime, Turn, log, system_prompt
 from .tools import worker_tools
 
 FINAL_ERRORS = ("budget",)  # errors a retry would only repeat
@@ -101,6 +102,11 @@ class WorkerRunner:
         me = await records.get_agent(env.agent_id or "")
         if me is None or await records.get_task(env.task_id or "") is None:
             log.error("%s: dropping a message about task %s, which is not in the records", self.role, env.task_id)
+            await delivery.ack()
+            return
+        task = await records.get_task(env.task_id)
+        if not task.is_finished and await is_held(rt, me.request_id):
+            await records.hold_task(task.id)  # first, so that it is never nowhere. Not nak: that would count as a try
             await delivery.ack()
             return
         lock = await records.take(me.id, rt.copy_id)
@@ -247,6 +253,8 @@ class WorkerRunner:
             )
         if self.rt.project.context_repo:
             lines.append(f"The plans and specs of this request are in context/{token(me.request_id)}/.")
+        if await self.rt.records.started_by_itself(me.request_id):
+            lines.append(UNWATCHED.format(more=""))
         lines.append(f"Your agent id: {me.id}. Your manager's agent id: {manager.id}.")
         return "\n\n".join(lines)
 

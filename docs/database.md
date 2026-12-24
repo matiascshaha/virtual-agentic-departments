@@ -1,12 +1,13 @@
 # Database design
 
 **Status: designed on Dec 18. Steps 1 to 4 of section 7 are built: every table, and the locks.
-What section 6 lists stays in NATS.** This is how VD keeps its records in Postgres (R48). How VD works today is in [Design](design.md). R-numbers point to [Requirements](requirements.md).
+What section 6 lists stays in NATS.** This is how VD keeps its records in Postgres (R48). See [Design](design.md) for the runtime flow and [Design decisions](design.md#design-decisions) for choices and rationale. R-numbers point to [Requirements](requirements.md).
 
 In short:
 
 - **Five tables hold the work:** what was asked, who is on it, what each agent was told to do, what
   happened each time, and who said what to whom. A sixth holds the sessions: each agent's memory.
+  Two more hold the pull requests that wait and the goals that have not started yet.
 - **NATS is the doorbell, Postgres is the notebook.** A NATS message says that something happened.
   The database says how things stand now. If a message is out of date, the database is right.
 - **An agent is not a machine.** `worker-1a2b3c4d5e` is an identity that a machine takes on while it works. If
@@ -16,9 +17,11 @@ In short:
 
 ## 1. What lives where
 
+Related decisions include [D03](design.md#d03), [D04](design.md#d04), [D58](design.md#d58).
+
 | Place | What it holds |
 | --- | --- |
-| Postgres | Requests, agents, tasks, runs, messages, locks, sessions |
+| Postgres | Goals, requests, agents, tasks, runs, messages, locks, sessions |
 | NATS | Messages on their way: the queue of each role, and the inbox of each agent |
 | Git | Code, each manager's plan, and the roles (`agents/*.md`) |
 
@@ -34,12 +37,14 @@ says which version the tables have, so that a machine leaves them alone when not
 
 ```mermaid
 erDiagram
+    goals |o--o| requests : "becomes"
     requests ||--|{ agents : "is worked on by"
     agents |o--o{ agents : "manages"
     agents ||--o{ tasks : "is given"
     agents ||--o{ runs : "does"
     tasks |o--o{ runs : "is tried in"
     requests ||--o{ messages : "has"
+    requests ||--o{ main_failures : "is started by"
     agents ||--o{ session_entries : "remembers in"
 ```
 
@@ -54,7 +59,24 @@ session is its memory across runs.
 | `text` | Build the payments page | What the person wrote |
 | `status` | `working` | `working`, `blocked` or `done` |
 | `conversation` | `terminal:my-mac:/Users/me/shop` | Where the person wrote it (section 5) |
+| `by_itself` | `true` | Nobody asked for it at that moment: it came from the backlog, a schedule or an event. Such a request waits at the daily limit (R62) |
+| `asked_at` | | When the person last wrote to one of its agents. After that, it does not wait at the limit that day |
 | `created_at`, `finished_at` | | |
+
+### `goals`: what comes next?
+
+The backlog (R61). A goal becomes a request when it starts. It is on the list until that request is done.
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `number` | `12` | Counted by the database: short, because people type it. Numbers can be skipped |
+| `text` | Add refunds | What the person wrote, and what they added in its thread |
+| `position` | `3` | Its place in the list |
+| `conversation` | `slack:T1:D1:1.0` | Becomes the request's (section 5) |
+| `source` | `msg-D1-1.0` | The Slack message that added it, so that one that Slack sends twice adds one goal |
+| `replies` | `{msg-D1-1.1}` | The Slack messages that added to its text, for the same reason |
+| `request_id` | `req-42` | Empty until it starts |
+| `created_at` | | |
 
 ### `agents`: who is on it?
 
@@ -88,6 +110,7 @@ people see those on GitHub.
 | `status` | `done` | `waiting`, `working`, `blocked` or `done` |
 | `result` | Added two endpoints | What the agent reported |
 | `tries` | `1` | How often a worker started on it. A pause at the plan's limit sets it back to 1 |
+| `resend_at` | | Set while the task is on hold at the daily limit (R62), then when to send it again |
 | `created_at`, `sent_at`, `finished_at` | | `sent_at` is empty until the message has gone out |
 
 A field gets its own column only if VD searches by it. Everything else goes in `details`, so the
@@ -108,16 +131,17 @@ again, and `told_reset_at` is the reset time that the person was told about, so 
 | `role`, `version` | `worker`, `a1b36bc4d5e6` | The role file, and which version of it. The version is git's own name for the content, so `git log --find-object=a1b36bc4d5e6` finds the commit |
 | `about` | `code review` | Only when the run reviewed the agent's change (R50) |
 | `machine` | `pod-c` | |
-| `started_at`, `ended_at` | | No `ended_at` means that it is still running, or that it crashed |
+| `started_at`, `ended_at` | | No `ended_at` means that it is still running, or that it crashed and nobody has taken over yet |
 | `result` | `done` | Empty while it runs, then `done`, `blocked`, `failed` or `crashed` |
 | `error` | `overloaded` | Why it failed |
 | `cost_usd` | `0.80` | Empty when unknown, never 0: Claude reports the cost at the end, so a crash loses it |
+| `max_usd`, `max_seconds` | `5`, `1800` | Its own limits. They give an estimate for today's spending when `cost_usd` is empty |
 
 The cost is Claude Code's own estimate: the tokens at API prices. It reports a total for the whole
 session, so VD takes off what the session had cost before the run. With a Claude plan it is not a bill.
 
 A crashed machine cannot write its own last line. The next machine that takes the lock marks the
-unfinished run as `crashed`. A machine that is told to stop in the middle of a run marks it itself.
+unfinished run as `crashed`, and as ended when the old lock ran out. A machine that is told to stop in the middle of a run marks it itself.
 
 The version is on the run and not on the agent, because the role file can change between two runs
 of the same agent.
@@ -140,6 +164,15 @@ of the same agent.
 
 Repos that are not on GitHub have none.
 
+### `main_failures`: when did a failing main put us to work?
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `repo`, `number` | `backend`, 3 | Together the key. The number counts up for each repo, so only one machine can save the next one |
+| `jobs` | `[[456931515, "Test (macos-latest)", 49894254573]]` | What failed: the workflow, the job and the run on GitHub. An empty name is the workflow file itself |
+| `request_id` | `req-42` | The request that was started, or whose manager was told again |
+| `created_at` | | At most 3 in 24 hours for each repo (R63) |
+
 ### `messages`: who said what to whom?
 
 | Column | Example | Meaning |
@@ -160,6 +193,8 @@ program that shows it may not have the database.
 saved in one step. So a crash never leaves a message marked as read with its work lost.
 
 ### `session_entries`: what does each agent remember?
+
+See [D03](design.md#d03) for why sessions live alongside work records.
 
 A session is the record of everything an agent and Claude said and did (R32). VD loads it when the
 agent gets more work, so the agent remembers the earlier work on any machine. An agent has one
@@ -213,6 +248,8 @@ table, and it will be by far the largest.
 
 ## 4. Locks: one machine per agent
 
+Related decisions include [D01](design.md#d01), [D02](design.md#d02).
+
 Two machines must never be the same agent at once. They would tangle its session, do the work
 twice and cost twice as much. It can happen when:
 
@@ -249,11 +286,17 @@ advisory lock for the whole project, counts the places whose agents' locks are h
 
 ## 5. Following up (R47)
 
+Related decisions include [D45](design.md#d45), [D52](design.md#d52), [D59](design.md#d59).
+
 The `conversation` column tells VD which request a message belongs to: the newest one with that
 conversation.
 
 - **Slack:** a new message starts a request, and a reply in its thread goes to that request. The conversation is
   `slack:<workspace>:<channel>:<thread>`, which also tells the adapter where to post the answers.
+- **A goal of the backlog (R61):** the thread of the message that added it. When that was written inside another thread, or in the
+  terminal, it goes as for a schedule.
+- **A schedule or an event (R39, R63):** the conversation is `slack-channel:<channel>` until the first message about the request opens a
+  thread there, and then that thread's. Without a Slack channel it is empty.
 - **Terminal:** `vd ask` starts a request. `vd reply "Also add refunds"` goes to the latest request
   sent from that folder on that computer. `--to` names another request, or one agent.
 
@@ -276,6 +319,8 @@ becomes the next task, and none is lost.
 
 ## 6. What stays in NATS
 
+Related decisions include [D04](design.md#d04).
+
 Only messages. Two locks and the notes of the reviewer that used to be part of VD were there too, and went
 with it on Dec 21.
 
@@ -290,6 +335,8 @@ Each step is its own pull request, and VD works after each one.
 4. **Sessions.** What section 6 lists stays in NATS.
 
 ## 8. Postgres on your own machine
+
+Related decisions include [D58](design.md#d58).
 
 `vd dev-server` starts Postgres next to NATS. It uses the Postgres installed on the machine, or else
 the official Docker image. This Postgres has no password, answers only on that machine, and uses port

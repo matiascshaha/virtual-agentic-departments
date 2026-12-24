@@ -74,6 +74,13 @@ async def until(check, seconds: float = TIMEOUT):
             await asyncio.sleep(0.05)
 
 
+async def until_most(count: AtOnce, number: int) -> None:
+    async def is_reached() -> bool:
+        return count.most >= number
+
+    await until(is_reached)
+
+
 async def until_done(rt, *request_ids: str) -> None:
     async def are_done() -> bool:
         return {await rt.records.request_status(request_id) for request_id in request_ids} == {"done"}
@@ -102,23 +109,28 @@ def a_manager(*assignments: dict):
 
 async def test_the_number_holds_over_requests_and_machines(department, backend):
     limits(department, max_agents=4)
-    everyone, workers = AtOnce(), AtOnce()
+    everyone, workers, may_finish = AtOnce(), AtOnce(), asyncio.Event()
     plan = a_manager(*({"task": f"part {i}", "name": f"w{i}"} for i in range(3)))
 
     async def manager(request, call):
         with everyone():
-            await asyncio.sleep(0.05)
             return await plan(request, call)
 
     async def worker(request, call):
         with everyone(), workers():
-            await asyncio.sleep(0.1)
+            await may_finish.wait()
             return await call("finish_task", status="done", summary="ok")
 
     machines = [make_runtime(department, {"manager": manager, "worker": worker}, backend)[0] for _ in range(2)]
     async with all_running(*machines):
         rt = machines[0]
-        await until_done(rt, *[await send_request(backend, rt.names, "manager", "x") for _ in range(4)])
+        requests = [await send_request(backend, rt.names, "manager", "x") for _ in range(4)]
+        await until_most(workers, 3)
+        requests.append(await send_request(backend, rt.names, "manager", "x"))
+        await until_most(everyone, 4)
+        await asyncio.sleep(0.5)  # long enough for a fourth worker to start, if it could
+        may_finish.set()
+        await until_done(rt, *requests)
     assert everyone.most == 4 and workers.most == 3, "one place is left for managers"
 
 

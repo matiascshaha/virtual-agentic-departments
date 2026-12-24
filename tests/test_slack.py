@@ -80,7 +80,7 @@ class FakeSlack:
         await self.until(lambda: envelope in self.confirmed)
 
     def texts(self, thread: str) -> list[str]:
-        return [post["markdown_text"] for post in self.posts if post["thread_ts"] == thread]
+        return [post["markdown_text"] for post in self.posts if post.get("thread_ts") == thread]
 
 
 @pytest.fixture
@@ -110,7 +110,7 @@ async def backend(request):
 
 @asynccontextmanager
 async def connected(rt):
-    channel, client = await slack.connect(rt.backend, rt.names, rt.registry.managers(), "manager", "xoxb-1", "xapp-1")
+    channel, client = await slack.connect(rt.backend, rt.project, rt.registry.managers(), "manager", "xoxb-1", "xapp-1")
     delivering = asyncio.create_task(channel.deliver_forever())
     try:
         yield channel
@@ -289,7 +289,7 @@ async def test_requests_from_a_terminal_are_not_posted(department, workspace):
 async def test_a_refused_token_stops_at_once(department, workspace, tokens):
     rt, _ = make_runtime(department, {})
     with pytest.raises(SlackApiError, match="invalid_auth"):
-        await asyncio.wait_for(slack.connect(rt.backend, rt.names, ["manager"], "manager", *tokens), TIMEOUT)
+        await asyncio.wait_for(slack.connect(rt.backend, rt.project, ["manager"], "manager", *tokens), TIMEOUT)
 
 
 def test_long_text_is_split_at_the_end_of_a_line():

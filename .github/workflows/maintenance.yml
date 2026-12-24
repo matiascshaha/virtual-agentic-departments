@@ -1,7 +1,7 @@
 name: Maintenance
+# By hand only for now: a schedule here needs the secret CLAUDE_CODE_OAUTH_TOKEN, which is not saved yet.
+# To run it every night, add under `on:` schedule: [{ cron: "17 7 * * *" }]
 on:
-  schedule:
-    - cron: "17 7 * * *" # every night, in UTC
   workflow_dispatch:
 
 permissions:

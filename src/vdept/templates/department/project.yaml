@@ -42,3 +42,26 @@ limits:
 #   - adapter: slack
 #     target: manager            # the manager that gets the requests
 #     credentials: slack-token   # the Kubernetes secret with SLACK_BOT_TOKEN and SLACK_APP_TOKEN
+
+# Requests that start every day (R39). In a cluster `vd generate` makes a CronJob for each; on one machine its own
+# scheduler has to run `vd start-due` (see the README). This one removes unused code, one small pull request per repo.
+# schedules:
+#   - name: dead-code
+#     at: "02:00"                  # with the quotes
+#     time_zone: America/New_York
+#     target: manager
+#     slack_channel: C0123456789   # optional: the Slack channel where it gets a thread
+#     request: Have a worker do the dead-code job of the codebase-maintenance skill on each of our repos. Do not do it yourself.
+
+# What starts a request without anyone asking (R63): a check that fails on the main branch of a GitHub repo.
+# events:
+#   - when: main-fails
+#     target: manager
+#     slack_channel: C0123456789   # optional: the Slack channel where it gets a thread
+
+# Goals the department works through by itself, whenever it has room (R61). You keep the list with `vd backlog` or in Slack.
+# Work that starts by itself, schedules too, waits until tomorrow once the day has cost this much (R62).
+# daily_limit: {usd: 20, time_zone: America/New_York}
+# backlog:
+#   target: manager
+#   slack_channel: C0123456789   # optional: where a goal added in the terminal gets a thread

@@ -10,6 +10,19 @@ create table if not exists requests (
 );
 alter table requests add column if not exists conversation text;  -- for a database from before this column
 create index if not exists requests_conversation on requests (conversation, created_at);
+alter table requests add column if not exists by_itself boolean not null default false;
+alter table requests add column if not exists asked_at timestamptz;
+
+create table if not exists goals (
+    number integer primary key generated always as identity,
+    text text not null,
+    position integer not null,
+    conversation text,
+    source text unique,
+    replies text[] not null default '{}',
+    request_id text unique references requests,
+    created_at timestamptz not null default now()
+);
 
 create table if not exists agents (
     id text primary key,
@@ -46,6 +59,8 @@ create table if not exists tasks (
 alter table tasks add column if not exists tries integer not null default 0;  -- for a database from before it
 create index if not exists tasks_agent_id on tasks (agent_id, created_at);
 create index if not exists tasks_unsent on tasks (created_at) where sent_at is null;
+alter table tasks add column if not exists resend_at timestamptz;
+create index if not exists tasks_on_hold on tasks (resend_at) where resend_at is not null;
 
 create table if not exists runs (
     id text primary key,
@@ -63,6 +78,9 @@ create table if not exists runs (
 );
 create index if not exists runs_agent_id on runs (agent_id, started_at);
 create index if not exists runs_task_id on runs (task_id);
+alter table runs add column if not exists max_usd numeric;
+alter table runs add column if not exists max_seconds numeric;
+create index if not exists runs_started_at on runs (started_at);
 
 create table if not exists pull_requests (
     url text primary key,
@@ -80,6 +98,17 @@ create table if not exists pull_requests (
 );
 create index if not exists pull_requests_agent_id on pull_requests (agent_id);
 create index if not exists pull_requests_open on pull_requests (created_at) where status = 'open';
+
+-- jobs: a list of [workflow id, job name, run id].
+create table if not exists main_failures (
+    repo text not null,
+    number integer not null,
+    jobs jsonb not null,
+    request_id text not null references requests,
+    created_at timestamptz not null default now(),
+    primary key (repo, number)
+);
+create index if not exists main_failures_request_id on main_failures (request_id);
 
 create table if not exists messages (
     id text primary key,

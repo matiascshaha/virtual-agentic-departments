@@ -1,0 +1,52 @@
+{{- /* One CronJob per schedule (R39), and one every 5 minutes if there are events (R63). It only sends requests to the managers.
+       Kubernetes 1.27 or later, for timeZone. */}}
+{{- range $name, $s := .Values.schedules }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $.Values.project }}-schedule-{{ $name }}
+  labels:
+    {{- include "vd.labels" $ | nindent 4 }}
+spec:
+  schedule: {{ $s.cron | quote }}
+  timeZone: {{ $s.timeZone | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            {{- include "vd.labels" $ | nindent 12 }}
+        spec:
+          restartPolicy: OnFailure
+          {{- with $.Values.image.pullSecrets }}
+          imagePullSecrets:
+            {{- range . }}
+            - name: {{ . }}
+            {{- end }}
+          {{- end }}
+          containers:
+            - name: schedule
+              image: {{ include "vd.image" (list $ $s.target) | quote }}
+              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              command: ["vd", "start-due", "--path", "/dept"]
+              env:
+                {{- include "vd.env" $ | nindent 16 }}
+                - name: VD_DATABASE
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $.Values.secrets.name }}
+                      key: VD_DATABASE
+                {{- if $s.asksGitHub }}
+                - name: GH_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $.Values.secrets.name }}
+                      key: GH_TOKEN
+                {{- end }}
+              {{- with $s.resources }}
+              resources:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+{{- end }}

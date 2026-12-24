@@ -24,7 +24,6 @@ from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
 from .daily_limit import is_held
 from .heartbeat import heartbeat, while_locked
-from .main_checks import watch_main
 from .plan import REQUIREMENTS, plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
@@ -59,7 +58,6 @@ class ManagerRunner:
             asyncio.create_task(self._intake(names.mail_notices(self.role), names.mail_notices_consumer(self.role), stop)),
             asyncio.create_task(self._sweep(stop)),
             asyncio.create_task(self._watch_pulls(stop)),
-            asyncio.create_task(self._watch_main(stop)),
         ]
         try:
             await stop.wait()
@@ -128,11 +126,6 @@ class ManagerRunner:
             except Exception:
                 log.exception("%s: could not look at the pull requests; continuing", self.role)
             await asyncio.sleep(self.rt.pulls_every)
-
-    async def _watch_main(self, stop: asyncio.Event) -> None:
-        while not stop.is_set():
-            await watch_main(self.rt, self.role)
-            await asyncio.sleep(self.rt.main_every)
 
     def try_take(self, agent_id: str) -> None:
         """Not async, so nothing can run between the check and the entry in active."""

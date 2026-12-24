@@ -429,9 +429,9 @@ async def _watch(stream: AsyncGenerator[Envelope], backend: Backend, request_id:
 
 @app.command("start-due")
 def start_due(path: Path = PathArg, nats_url: str = NatsOpt, database: str = DatabaseOpt) -> None:
-    """Start what is due, then stop: schedules, and the next goal of the backlog. For the scheduler of this computer or cluster (R39, R61)."""
+    """Start what is due, then stop: schedules (R39), the backlog (R61) and events (R63). For the scheduler of this computer or cluster."""
     from .department.validate import validate
-    from .runtime import backlog, schedules
+    from .runtime import backlog, main_checks, schedules
 
     dept, issues = validate(path.resolve())
     if dept is None:
@@ -443,6 +443,7 @@ def start_due(path: Path = PathArg, nats_url: str = NatsOpt, database: str = Dat
         project, names, backend = await _bus(path.resolve(), nats_url, database)
         try:
             started = await schedules.start_due(project, backend, names)
+            started += await main_checks.start_failing(project, backend, names, managers)
             started += await backlog.go_on(project, backend, names, managers)
         finally:
             await backend.close()

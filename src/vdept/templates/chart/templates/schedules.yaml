@@ -1,4 +1,5 @@
-{{- /* One CronJob per schedule (R39). It only sends the request to the manager. Kubernetes 1.27 or later, for timeZone. */}}
+{{- /* One CronJob per schedule (R39), and one every 5 minutes if there are events (R63). It only sends requests to the managers.
+       Kubernetes 1.27 or later, for timeZone. */}}
 {{- range $name, $s := .Values.schedules }}
 ---
 apiVersion: batch/v1
@@ -37,6 +38,13 @@ spec:
                     secretKeyRef:
                       name: {{ $.Values.secrets.name }}
                       key: VD_DATABASE
+                {{- if $s.asksGitHub }}
+                - name: GH_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $.Values.secrets.name }}
+                      key: GH_TOKEN
+                {{- end }}
               {{- with $s.resources }}
               resources:
                 {{- toYaml . | nindent 16 }}

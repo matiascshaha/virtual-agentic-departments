@@ -76,6 +76,9 @@ class Channel(_Strict):
     credentials: str = "slack-token"  # the Kubernetes secret with the channel's tokens
 
 
+OFTEN = "often"  # the CronJob that runs every 5 minutes. No schedule can have this name
+
+
 class _StartsByItself(_Strict):
     """What a request that no person sends needs: a manager and, optionally, a place in Slack."""
 
@@ -130,6 +133,11 @@ class Project(_Strict):
     events: list[WorkEvent] = Field(default_factory=list)
     daily_limit: DailyLimit | None = None
     backlog: Backlog | None = None
+
+    @property
+    def starts_often(self) -> bool:
+        """Whether `vd start-due` has to run every 5 minutes, and not only at the times of the schedules."""
+        return bool(self.events or self.backlog or self.daily_limit)
 
     def repo(self, name: str) -> Repo | None:
         return next((r for r in self.repos if r.name == name), None)

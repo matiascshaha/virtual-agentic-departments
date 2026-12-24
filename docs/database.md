@@ -1,7 +1,7 @@
 # Database design
 
 **Status: designed on Dec 18. Steps 1 to 4 of section 7 are built: every table, and the locks.
-What section 6 lists stays in NATS.** This is how VD keeps its records in Postgres (R48). How VD works today is in [Design](design.md). R-numbers point to [Requirements](requirements.md).
+What section 6 lists stays in NATS.** This is how VD keeps its records in Postgres (R48). See [Design](design.md) for the runtime flow and [Design decisions](design.md#design-decisions) for choices and rationale. R-numbers point to [Requirements](requirements.md).
 
 In short:
 
@@ -16,6 +16,8 @@ In short:
   made up.
 
 ## 1. What lives where
+
+Related decisions include [D03](design.md#d03), [D04](design.md#d04), [D58](design.md#d58).
 
 | Place | What it holds |
 | --- | --- |
@@ -185,6 +187,8 @@ saved in one step. So a crash never leaves a message marked as read with its wor
 
 ### `session_entries`: what does each agent remember?
 
+See [D03](design.md#d03) for why sessions live alongside work records.
+
 A session is the record of everything an agent and Claude said and did (R32). VD loads it when the
 agent gets more work, so the agent remembers the earlier work on any machine. An agent has one
 session, stored as many entries.
@@ -237,6 +241,8 @@ table, and it will be by far the largest.
 
 ## 4. Locks: one machine per agent
 
+Related decisions include [D01](design.md#d01), [D02](design.md#d02).
+
 Two machines must never be the same agent at once. They would tangle its session, do the work
 twice and cost twice as much. It can happen when:
 
@@ -270,6 +276,8 @@ agent.
 
 ## 5. Following up (R47)
 
+Related decisions include [D45](design.md#d45), [D52](design.md#d52), [D59](design.md#d59).
+
 The `conversation` column tells VD which request a message belongs to: the newest one with that
 conversation.
 
@@ -301,6 +309,8 @@ becomes the next task, and none is lost.
 
 ## 6. What stays in NATS
 
+Related decisions include [D04](design.md#d04).
+
 Only messages. Two locks and the notes of the reviewer that used to be part of VD were there too, and went
 with it on Dec 21.
 
@@ -315,6 +325,8 @@ Each step is its own pull request, and VD works after each one.
 4. **Sessions.** What section 6 lists stays in NATS.
 
 ## 8. Postgres on your own machine
+
+Related decisions include [D58](design.md#d58).
 
 `vd dev-server` starts Postgres next to NATS. It uses the Postgres installed on the machine, or else
 the official Docker image. This Postgres has no password, answers only on that machine, and uses port

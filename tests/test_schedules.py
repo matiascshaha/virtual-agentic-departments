@@ -130,6 +130,7 @@ async def test_its_thread_in_slack_works_like_any_other(department, clock, backe
         ({"at": "24:00"}, "at"),
         ({"time_zone": "New York"}, "is not a time zone"),
         ({"name": "Night work"}, "must be lowercase"),
+        ({"name": "often"}, "is taken"),
         ({"name": "n" * 39}, "too long for a CronJob"),
         ({"target": "nobody"}, "is not a listed agent"),
         ({"target": "worker"}, "must be a manager"),

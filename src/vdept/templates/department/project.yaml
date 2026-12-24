@@ -45,7 +45,7 @@ limits:
 # Requests that start every day (R39). In a cluster `vd generate` makes a CronJob for each; on one machine its own
 # scheduler has to run `vd start-due` (see the README). This one removes unused code, one small pull request per repo.
 # schedules:
-#   - name: maintenance
+#   - name: dead-code
 #     at: "02:00"                  # with the quotes
 #     time_zone: America/New_York
 #     target: manager

@@ -18,6 +18,7 @@ from .environments import ENVIRONMENTS_DIR, Environment
 from .mcp_servers import OWN_SERVER
 from .routing import HUMAN
 
+MAX_SCHEDULE_NAMES = 42  # Kubernetes allows 52 for a CronJob, and `-schedule-` goes between them
 SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
 
 
@@ -57,6 +58,8 @@ def _schedule_problems(schedule: Schedule, project: Project, agents: dict[str, A
     problems = []
     if not NAME_RE.match(schedule.name):
         problems.append(f"name {schedule.name!r} {NAME_RULE}")
+    if len(project.project) + len(schedule.name) > MAX_SCHEDULE_NAMES:
+        problems.append(f"its name and the project's are together longer than {MAX_SCHEDULE_NAMES} characters, too long for a CronJob")
     try:
         ZoneInfo(schedule.time_zone)
     except (OSError, ValueError, LookupError):
@@ -64,8 +67,8 @@ def _schedule_problems(schedule: Schedule, project: Project, agents: dict[str, A
     target = agents.get(schedule.target)
     if schedule.target not in project.agents:
         problems.append(f"target {schedule.target!r} is not a listed agent")
-    elif target and not (target.is_manager and target.is_always_on):
-        problems.append(f"target {schedule.target!r} must be a manager that is always on: it looks at the clock (R39)")
+    elif target and not target.is_manager:
+        problems.append(f"target {schedule.target!r} must be a manager (R39)")
     if schedule.slack_channel and not any(channel.adapter == "slack" for channel in project.channels):
         problems.append("slack_channel needs the slack adapter under channels")
     return problems

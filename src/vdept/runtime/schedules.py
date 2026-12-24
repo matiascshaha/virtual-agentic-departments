@@ -1,28 +1,40 @@
-"""Requests that start by themselves every day, such as the nightly cleanup (R39)."""
+"""Requests that start every day, such as the nightly cleanup (R39).
+
+Nothing in the department watches the clock. The scheduler of the place it runs in does, a Kubernetes CronJob or the
+computer's own, and runs `vd start-due`.
+"""
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from ..backends.base import Backend
 from ..channels.terminal import send_request
-from .shared import Runtime, log
+from ..department.config import Project
+from ..messages.naming import Names
+
+log = logging.getLogger("vdept")
 
 
-async def start_due(rt: Runtime, role: str) -> None:
-    """Start the role's schedules whose time has passed today, unless the last request of one is still open.
+async def start_due(project: Project, backend: Backend, names: Names) -> list[str]:
+    """Start the schedules whose time has passed today, unless the last request of one is still open. Returns the new requests.
 
-    The id holds the date, so however many copies look, a day has one request.
+    The id holds the date, so however often this runs, a schedule has one request a day.
     """
-    for schedule in rt.project.schedules:
+    started = []
+    for schedule in project.schedules:
         now = datetime.now(ZoneInfo(schedule.time_zone))
-        if schedule.target != role or f"{now:%H:%M}" < schedule.at:
-            continue
         prefix = f"req-{schedule.name}"
         request_id = f"{prefix}-{now:%Y-%m-%d}"
-        last = await rt.records.latest_dated(prefix)
-        if last and (last >= request_id or await rt.records.request_status(last) != "done"):
+        last = await backend.records.latest_dated(prefix)
+        if f"{now:%H:%M}" < schedule.at or (last and last >= request_id):
+            continue
+        if last and await backend.records.request_status(last) != "done":
+            log.info("%s does not start: %s is still open", schedule.name, last)
             continue
         conversation = f"slack-channel:{schedule.slack_channel}" if schedule.slack_channel else None
-        await send_request(rt.backend, rt.names, role, schedule.request, "schedule", conversation, request_id)
-        log.info("%s: started %s on schedule", role, request_id)
+        await send_request(backend, names, schedule.target, schedule.request, "schedule", conversation, request_id)
+        started.append(request_id)
+    return started

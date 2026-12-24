@@ -42,7 +42,8 @@ limits:
 #     target: manager            # the manager that gets the requests
 #     credentials: slack-token   # the Kubernetes secret with SLACK_BOT_TOKEN and SLACK_APP_TOKEN
 
-# Requests that start by themselves every day (R39). This one removes unused code, one small pull request per repo.
+# Requests that start every day (R39). In a cluster `vd generate` makes a CronJob for each; on one machine its own
+# scheduler has to run `vd start-due` (see the README). This one removes unused code, one small pull request per repo.
 # schedules:
 #   - name: maintenance
 #     at: "02:00"                  # with the quotes

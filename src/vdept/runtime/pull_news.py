@@ -10,10 +10,14 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, replace
 
-from ..github import FROM_US, PullActivity, github_name, read_activity
-from ..records.base import GITHUB, Message, Pull, Task
+from ..git import GitError
+from ..github import FROM_US, GitHubError, PullActivity, github_name, read_activity
+from ..records.base import GITHUB, GONE, Message, Pull, Task
 from .gate import ROUNDS
+from .repos import refresh
 from .shared import Runtime, log
+
+NO_REPO = "Could not resolve to a Repository"  # what GitHub answers when there is none, or the login may not see it
 
 
 @dataclass
@@ -25,7 +29,13 @@ class News:
 
 
 async def watch_pulls(rt: Runtime) -> None:
-    for pull in await rt.records.due_pulls(rt.pulls_every):
+    pulls = await rt.records.due_pulls(rt.pulls_every)
+    try:
+        if pulls:
+            await refresh(rt)
+    except GitError as e:
+        log.warning("%s", e)
+    for pull in pulls:
         try:
             for item in await tell_news(rt, pull):
                 await rt.send_saved(item)
@@ -35,18 +45,50 @@ async def watch_pulls(rt: Runtime) -> None:
             log.warning("could not see how %s is doing; trying again later: %s", pull.url, e)
 
 
+class RepoGone(LookupError):
+    """The repo of a pull request left the organization, or has another name now, so no agent can work on it, at least for now."""
+
+
+def repo_on_github(rt: Runtime, pull: Pull) -> str:
+    """Repos come and go in an organization, so there the pull request's own address counts. GitHub follows it when a repo is renamed."""
+    if rt.project.github_org:
+        return github_name(pull.url.partition("/pull/")[0])
+    repo = rt.repos.get(pull.repo)
+    if on_github := repo and github_name(repo.url):
+        return on_github
+    raise LookupError(f"{pull.repo} is not one of the project's GitHub repos any more")
+
+
 async def look(rt: Runtime, pull: Pull) -> PullActivity:
-    repo = rt.project.repo(pull.repo)
-    on_github = repo and github_name(repo.url)
-    if not on_github:
-        raise LookupError(f"{pull.repo} is not one of the project's GitHub repos any more")
-    return await read_activity(on_github, pull.number)
+    """Whoever calls this looked shortly before which repos there are."""
+    try:
+        activity = await read_activity(repo_on_github(rt, pull), pull.number)
+    except GitHubError as e:
+        if rt.project.github_org and NO_REPO in str(e):
+            raise RepoGone(f"The repo {pull.repo} is gone from GitHub, or VD may not see it any more") from e
+        raise
+    if activity.status == "open" and pull.repo not in rt.repos:  # only possible in an organization
+        if not rt.has_looked:
+            raise LookupError(f"it is not known yet whether {rt.project.github_org} still has {pull.repo}")
+        raise RepoGone(f"The repo {pull.repo} was archived, renamed or moved, or VD may not work in it any more")
+    return activity
+
+
+async def note_gone(rt: Runtime, pull: Pull, *tell: Message) -> list[Task | Message]:
+    return await rt.records.update_pull(replace(pull, told=[*pull.told, GONE]), pull.told, tell)
 
 
 async def tell_news(rt: Runtime, pull: Pull) -> list[Task | Message]:
-    activity, main = await look(rt, pull), rt.project.repo(pull.repo).branch
     agent = await rt.records.get_agent(pull.agent_id)
     manager_id = agent.manager_id or agent.id
+    try:
+        activity = await look(rt, pull)
+    except RepoGone as e:
+        if pull.is_gone:
+            return []
+        text = f"{e}. So nobody works on {pull.url} now, and you can finish without it. If the work is still needed, ask the person."
+        return await note_gone(rt, pull, Message(agent.request_id, GITHUB, manager_id, text))
+    told, main = [key for key in pull.told if key != GONE], activity.base
     whose = "Your own pull request" if agent.id == manager_id else f"The pull request of {agent.label}"
     if activity.status != "open":
         text = (
@@ -60,9 +102,9 @@ async def tell_news(rt: Runtime, pull: Pull) -> list[Task | Message]:
         )
     news = [item for item in find_news(activity, main) if item.key not in pull.told]
     rounds = _rounds(pull, activity, news)
-    if not news and rounds == pull.failed_rounds:
+    if not news and rounds == pull.failed_rounds and told == pull.told:
         return []
-    updated, tell = replace(pull, told=[*pull.told, *(item.key for item in news)], failed_rounds=rounds), []
+    updated, tell = replace(pull, told=[*told, *(item.key for item in news)], failed_rounds=rounds), []
     if news:
         found = "\n".join(item.text for item in news)
         is_stuck = rounds > ROUNDS and agent.id != manager_id

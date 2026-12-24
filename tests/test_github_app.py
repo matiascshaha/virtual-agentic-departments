@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -17,7 +18,17 @@ from typer.testing import CliRunner
 from vdept import github_app
 from vdept.cli import app as cli
 from vdept.deploy import images
-from vdept.github_app import PERMISSIONS, App, GitHubAppError, make_token, renew_forever, write_token
+from vdept.github_app import (
+    CREATING,
+    PERMISSIONS,
+    App,
+    GitHubAppError,
+    answer_new_repo,
+    create_context_repo,
+    make_token,
+    renew_forever,
+    write_token,
+)
 
 PRIVATE = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 PEM = PRIVATE.private_bytes(
@@ -31,7 +42,9 @@ class FakeGitHub:
         self.granted = PERMISSIONS | {"metadata": "read", "administration": "write"}
         self.asked: list[dict] = []
         self.failures = 0
+        self.account, self.selection = "Acme", "all"
         self.url = ""
+        self.repos: dict[str, dict] = {}
 
     def _check_login(self, request: web.Request) -> None:
         login = request.headers["Authorization"].removeprefix("Bearer ")
@@ -46,6 +59,24 @@ class FakeGitHub:
             return web.json_response({"message": "Not Found"}, status=404)
         return web.json_response({"id": 7, "permissions": self.granted})
 
+    async def on_organization(self, request: web.Request) -> web.Response:
+        self._check_login(request)
+        account = {"login": self.account, "type": "Organization"}
+        return web.json_response({"id": 7, "account": account, "repository_selection": self.selection, "permissions": self.granted})
+
+    async def repo(self, request: web.Request) -> web.Response:
+        assert request.headers["Authorization"] == f"Bearer token-{len(self.asked)}"
+        return web.json_response({}, status=200 if request.match_info["repo"] in self.repos else 404)
+
+    async def new_repo(self, request: web.Request) -> web.Response:
+        assert request.headers["Authorization"] == f"Bearer token-{len(self.asked)}"
+        assert self.asked[-1] == {"permissions": CREATING}
+        body = await request.json()
+        if body["name"] in self.repos:
+            return web.json_response({"message": "name already exists on this account"}, status=422)
+        self.repos[body["name"]] = body
+        return web.json_response(body, status=201)
+
     async def token(self, request: web.Request) -> web.Response:
         self._check_login(request)
         self.asked.append(await request.json())
@@ -57,6 +88,9 @@ async def github():
     fake = FakeGitHub()
     app = web.Application()
     app.router.add_get("/repos/{owner}/{repo}/installation", fake.installation)
+    app.router.add_get("/orgs/{org}/installation", fake.on_organization)
+    app.router.add_get("/repos/{owner}/{repo}", fake.repo)
+    app.router.add_post("/orgs/{org}/repos", fake.new_repo)
     app.router.add_post("/app/installations/7/access_tokens", fake.token)
     async with TestServer(app) as server:
         fake.url = str(server.make_url("")).rstrip("/")
@@ -68,6 +102,46 @@ async def test_a_token_covers_only_the_projects_repos_and_what_agents_need(githu
     assert github.asked == [{"repositories": ["api", "web"], "permissions": PERMISSIONS}]
 
 
+async def test_a_token_for_an_organization_covers_what_the_app_is_installed_on_there(github, caplog):
+    assert await make_token(APP, [], github.url, org="acme") == "token-1"
+    assert github.asked == [{"permissions": PERMISSIONS}], "without a list, so new repos are in it too"
+    assert not caplog.messages
+    github.selection = "selected"
+    await make_token(APP, ["acme/api"], github.url, org="acme")
+    assert "repositories" not in github.asked[-1] and "installed on selected repos of acme only" in caplog.text
+
+
+async def test_a_token_for_another_account_is_refused(github):
+    github.account = "somebody"
+    with pytest.raises(GitHubAppError, match="on somebody, not on acme"):
+        await make_token(APP, [], github.url, org="acme")
+    assert github.asked == []
+
+
+async def test_a_repo_is_created_with_a_token_that_no_agent_gets(github, tmp_path):
+    file = tmp_path / "token"
+
+    async def ask(name: str) -> str:
+        wanted = json.dumps({"name": name, "description": "Invoices"}).encode()
+        return (await answer_new_repo(wanted, APP, "acme", file, github.url)).decode()
+
+    assert await ask("billing") == ""
+    assert github.repos == {"billing": {"name": "billing", "description": "Invoices", "private": True, "auto_init": True}}
+    assert file.read_text() == "token-2" and github.asked == [{"permissions": CREATING}, {"permissions": PERMISSIONS}]
+    assert "administration" not in PERMISSIONS
+    assert "name already exists" in await ask("billing")
+    del github.granted["administration"]
+    assert "lacks permissions: administration: write" in await ask("web")
+    assert (await answer_new_repo(b"nonsense", APP, "acme", file, github.url)) != b""
+    assert list(github.repos) == ["billing"]
+
+
+async def test_the_context_repo_is_created_once(github):
+    assert await create_context_repo(APP, "acme", "vd-context", github.url)
+    assert github.repos["vd-context"]["private"]
+    assert not await create_context_repo(APP, "acme", "vd-context", github.url)
+
+
 async def test_a_missing_permission_is_named(github):
     github.granted = github.granted | {"issues": "read"}
     del github.granted["checks"]
@@ -77,7 +151,7 @@ async def test_a_missing_permission_is_named(github):
 
 
 async def test_a_repo_without_the_app_is_explained(github):
-    with pytest.raises(GitHubAppError, match="Install the App on this repo"):
+    with pytest.raises(GitHubAppError, match="Install the App there"):
         await make_token(APP, ["me/elsewhere"], github.url)
 
 

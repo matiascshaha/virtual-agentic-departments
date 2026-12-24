@@ -17,7 +17,7 @@ from pathlib import Path
 from ..backends.base import Delivery
 from ..department.config import AgentSpec
 from ..department.routing import resolve_route
-from ..git import Git, GitError, clone, git_env, install_commit_checks
+from ..git import Git, GitError, clone, git_env
 from ..github import GitHubError
 from ..harness.base import HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, new_id
@@ -31,6 +31,7 @@ from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
 from .pauses import run_through_limits
 from .pull_requests import hand_in, open_pulls, push_unfinished
+from .repos import checkout_repos, refresh
 from .shared import UNWATCHED, Outcome, Runtime, Turn, log, system_prompt
 from .tools import worker_tools
 
@@ -41,21 +42,19 @@ def backoff(attempt: int, base: float = 5.0) -> float:
     return min(base * 2 ** max(attempt - 1, 0), 60.0)
 
 
-async def merged_commits(rt: Runtime, me: Agent) -> set[str]:
-    return {pull.commit for pull in await rt.records.pulls(me.request_id) if pull.status == "merged"}
-
-
-async def checkout_repos(rt: Runtime, names: list[str], dest: Path, me: Agent) -> dict[str, Git]:
-    repos, merged = dict[str, Git](), await merged_commits(rt, me)
-    for name in names:
-        repo = rt.project.repo(name)
-        if repo is None:
-            continue
-        git = await clone(repo, dest / name, me.role)
-        await git.checkout_branch(me.branch, repo.branch, merged)
-        await install_commit_checks(git)
-        repos[name] = git
-    return repos
+async def without_gone(rt: Runtime, task: Task, wanted: list[str], needed: list[str]) -> list[str]:
+    """The repos to check out, of an organization as it is now. An agent that goes on after it had finished gets the repos of all its
+    earlier tasks, and one of those may be gone. Any other repo that is missing is a mistake, or not there yet."""
+    if not rt.project.github_org:
+        return wanted
+    is_new = await refresh(rt)
+    gone = [name for name in wanted if name not in rt.repos]
+    if gone and not (is_new and "from" in task.details and not set(gone) & set(needed)):
+        raise GitError(
+            f"github.com/{rt.project.github_org} has no repo {', '.join(gone)} that VD can use"
+            + ("" if is_new else ", or it is new: GitHub does not answer")
+        )
+    return [name for name in wanted if name not in gone]
 
 
 @dataclass
@@ -67,6 +66,7 @@ class Work:
     task: Task
     manager: Agent
     merged: list[str] = field(default_factory=list)  # the repos whose change is on main already
+    gone: list[str] = field(default_factory=list)  # repos of its earlier tasks that the project no longer has
 
 
 class WorkerRunner:
@@ -147,11 +147,13 @@ class WorkerRunner:
         rt, header, me, task = self.rt, self.agent.header, work.me, work.task
         workspace.mkdir(parents=True, exist_ok=True)
         library = [rt.project.shared_library] if rt.project.shared_library else []
-        wanted = list(dict.fromkeys(header.repos + list(task.details.get("repos") or []) + library))
+        asked = list(dict.fromkeys(header.repos + list(task.details.get("repos") or []) + library))
+        wanted = await without_gone(rt, task, asked, header.repos + library)
+        work.gone = [name for name in asked if name not in wanted]
         repos = await checkout_repos(rt, wanted, workspace / "repos", me)
         context = None
-        if rt.project.context_repo and rt.project.repo(rt.project.context_repo):
-            context = await clone(rt.project.repo(rt.project.context_repo), workspace / "context", self.role)
+        if rt.project.context_repo:
+            context = await clone(rt.repo(rt.project.context_repo), workspace / "context", self.role)
         turn = Turn(
             rt=rt,
             agent=self.agent,
@@ -186,7 +188,7 @@ class WorkerRunner:
             return result, turn.outcome
         await self.deliver_changes(turn, work, result)
         if context is not None and await context.commit_all(f"{me.label}: {task.id} context"):
-            pushed = await context.push(rt.project.repo(rt.project.context_repo).branch)
+            pushed = await context.push(rt.repo(rt.project.context_repo).branch)
             if not pushed.ok:
                 turn.outcome.summary += f"\n\nNote: could not push the context repo: {pushed.output.strip()[-500:]}"
         await acknowledge_mail(turn)
@@ -247,6 +249,8 @@ class WorkerRunner:
             f"Your branch: {me.branch}, checked out in each repo under repos/ ({', '.join(repos) or 'none'}). Commit your work there. When "
             "you finish as done, the runner checks and reviews it, pushes it and opens its pull request."
         )
+        if work.gone:
+            lines.append(f"These repos of your earlier work are not in the project any more: {', '.join(work.gone)}.")
         if pulls := await open_pulls(self.rt, me.request_id, me.id):
             lines.append(
                 "Your open pull requests, which get what you commit now:\n" + "\n".join(f"- repos/{p.repo}: {p.url}" for p in pulls)
@@ -277,6 +281,8 @@ class WorkerRunner:
             task = Task(agent.id, f"Result from {self.role} (task {work.task.id}, {status}):\n\n{summary}")
             if files := work.task.details.get("files"):
                 task.details["files"] = files
+            if self.rt.project.github_org:  # the next role's file cannot name them
+                task.details["repos"] = work.task.details.get("repos") or []
             following = (agent, task)
             details["routed"] = {"role": target, "agent_id": agent.id, "task_id": task.id}
         to_send = await self.rt.records.report(

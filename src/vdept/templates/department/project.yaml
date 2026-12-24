@@ -1,6 +1,10 @@
 # project.yaml: the team (R13). Deployment settings go in the Helm values.yaml.
 project: __PROJECT__
 
+# VD works on every repo of this GitHub organization, new ones too (R52). It keeps its plans there in a private repo called
+# vd-context, which you create. Or leave this out and list the repos.
+# github_org: acme
+
 repos: []
 #  - name: backend
 #    url: github.com/you/backend

@@ -29,11 +29,12 @@ from .places import place_for_turn
 from .plan import REQUIREMENTS, plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
+from .repos import checkout_repos, merged_commits, refresh
 from .sending import send_unsent, tell_person_once
 from .shared import UNWATCHED, Runtime, Turn, log, system_prompt
 from .team import describe
 from .tools import manager_tools
-from .worker import backoff, checkout_repos, merged_commits
+from .worker import backoff
 
 OUTAGE_TRIES = 8  # two hours
 STARTED_BY_ITSELF = {  # by the channel of a request that no person sent
@@ -228,9 +229,10 @@ class ManagerAtWork:
         await self.rt.agent_event("failed", me, summary=error)
 
     async def prepare(self, me: Agent, task: Task) -> None:
-        """Clone the context repo, and the project's repos on the manager's own branch (a manager picks
-        the repo per task, and may make small changes itself)."""
+        """Clone the context repo, and the repos in project.yaml on the manager's own branch (a manager picks
+        the repo per task, and may make small changes itself). It opens an organization's repos when it needs them."""
         rt = self.rt
+        await refresh(rt)
         if self.workspace.exists():
             shutil.rmtree(self.workspace)
         self.workspace.mkdir(parents=True)
@@ -238,7 +240,7 @@ class ManagerAtWork:
         code_repos = [r.name for r in rt.project.repos if r.name != context_name]
         self.repos = await checkout_repos(rt, code_repos, self.workspace / "repos", me)
         if context_name:
-            self.context = await clone(rt.project.repo(context_name), self.workspace / "context", self.agent.name)
+            self.context = await clone(rt.repo(context_name), self.workspace / "context", self.agent.name)
             path = plan_path(self.context.path, me.branch)
             if not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -257,8 +259,8 @@ class ManagerAtWork:
     async def sync_repos(self, me: Agent) -> None:
         """Before a turn: each repo on the manager's branch or, when that has nothing of its own, on the latest main."""
         merged = await merged_commits(self.rt, me)
-        for name, git in self.repos.items():
-            main = self.rt.project.repo(name).branch
+        for name, git in list(self.repos.items()):
+            main = self.rt.repo(name).branch
             try:
                 await push_unfinished(self.rt, self.lock, git, me, name, f"{me.label}: work left from an earlier turn")
                 await git("fetch", "-q", "origin")
@@ -268,7 +270,7 @@ class ManagerAtWork:
 
     async def push_repos(self, me: Agent) -> None:
         """After a turn: push any change the manager made itself and did not hand in."""
-        for name, git in self.repos.items():
+        for name, git in list(self.repos.items()):  # a turn that was stopped can still be opening one
             try:
                 await push_unfinished(self.rt, self.lock, git, me, name, f"{me.label}: manager's own change")
             except (GitError, GitHubError) as e:
@@ -277,7 +279,7 @@ class ManagerAtWork:
     async def refresh_context(self) -> None:
         if self.context is None:
             return
-        base = self.rt.project.repo(self.rt.project.context_repo).branch
+        base = self.rt.repo(self.rt.project.context_repo).branch
         if await self.context.remote_branch_exists(base):
             await self.context("pull", "-q", "--rebase", "origin", base, check=False)
 
@@ -309,6 +311,7 @@ class ManagerAtWork:
             await rt.send(rt.names.mailbox(self.id), env)
             await delivery.ack()
             return False
+        await refresh(rt)
         await self.refresh_context()
         await self.sync_repos(me)
         await records.begin(lock, task.id)
@@ -488,6 +491,8 @@ class ManagerAtWork:
                 "While you have no change of your own there, that is the latest main. Changes you commit are pushed at the end of your "
                 "turn; open_pull_request hands them in."
             )
+        if self.rt.project.github_org:
+            where.append("Other repos are not checked out, also not those you opened before a restart: open_repo does it.")
         if is_unwatched:
             where.append(UNWATCHED.format(more="once when pull requests wait for them to be merged, "))
         return head + "\n\n" + "\n".join(where)

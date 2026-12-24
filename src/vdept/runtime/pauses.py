@@ -82,7 +82,7 @@ async def save_work(turn: Turn) -> list[str]:
     """Push the work so far, so a machine that stops during the pause loses nothing. What fails is tried again at the next pause.
     Returns what the agent has to know about it."""
     rt, me, notes = turn.rt, turn.me, []
-    for name, git in turn.repos.items():
+    for name, git in list(turn.repos.items()):  # one can be opened meanwhile
         try:
             if await git.current_branch() != me.branch:
                 notes.append(f"Your work in repos/{name} is not on {me.branch}, so it was not committed or pushed.")

@@ -70,7 +70,7 @@ async def starting_points(turn: Turn) -> dict[str, str]:
     for name, git in turn.repos.items():
         points[name] = await git.commit_at("HEAD")
         if name in before and await git.contains(before[name]):
-            if await has_unmerged_work(git, turn.me.branch, turn.rt.project.repo(name).branch):
+            if await has_unmerged_work(git, turn.me.branch, turn.rt.repo(name).branch):
                 points[name] = before[name]
     return points
 
@@ -93,7 +93,7 @@ async def make_ready(turn: Turn, repos: list[str], message: str) -> list[str]:
     to do first."""
     to_do = []
     for name in repos:
-        git, main, here = turn.repos[name], turn.rt.project.repo(name).branch, await turn.repos[name].current_branch()
+        git, main, here = turn.repos[name], turn.rt.repo(name).branch, await turn.repos[name].current_branch()
         if here != turn.me.branch:
             to_do.append(f"- repos/{name}: your work is on {here}, not on your branch {turn.me.branch}. Move it there.")
             continue
@@ -114,7 +114,7 @@ async def new_conflicts(turn: Turn, repos: list[str]) -> list[str]:
     """What went into main during the checks and the review can conflict with the change."""
     found = []
     for name in repos:
-        git, main = turn.repos[name], turn.rt.project.repo(name).branch
+        git, main = turn.repos[name], turn.rt.repo(name).branch
         if files := await conflicts_with_main(git, main):
             found.append(_conflict(name, main, files))
     return found
@@ -138,7 +138,7 @@ async def run_checks(turn: Turn, repos: list[str]) -> list[Check | StandardCheck
     checks: list[Check | StandardCheck] = []
     standard = standard_file(turn.rt.skills_of(turn.agent.name), STANDARD_CHECK)
     for name in repos:
-        git, main = turn.repos[name], turn.rt.project.repo(name).branch
+        git, main = turn.repos[name], turn.rt.repo(name).branch
         script, own = await git.file_at(f"origin/{main}", CHECK_SCRIPT), git.path / CHECK_SCRIPT
         from_main = bool(script)
         if not script and own.is_file():
@@ -182,7 +182,7 @@ async def try_change(turn: Turn, task: Task, repos: list[str], earlier: list[Pro
         return this
     pulls = await turn.rt.records.pulls(turn.me.request_id)
     passed = {p.repo: p.commit for p in pulls if p.branch == turn.me.branch and p.status == "open"}
-    mains = {name: turn.rt.project.repo(name).branch for name in repos}
+    mains = {name: turn.rt.repo(name).branch for name in repos}
     since = {name: await reviewed_until(turn.repos[name], main, passed.get(name)) for name, main in mains.items()}
     diff, rules = await describe_change(turn.repos, since), await instructions_for(turn.repos, since, mains)
     this.review = await review_change(turn, task, diff, earlier, "\n".join(c.line() for c in this.checks), reply, rules)

@@ -190,3 +190,16 @@ def on_github(department: Path, remotes: Path, monkeypatch):
     fake = FakeGitHub(remotes)
     monkeypatch.setattr(github, "gh", fake)
     return fake
+
+
+@pytest.fixture
+def organization(department: Path, remotes: Path, on_github):
+    """The department names only the organization, which has the same repos, with the context repo under its default name."""
+    project = yaml.safe_load((department / "project.yaml").read_text())
+    for key in ("repos", "shared_library", "context_repo"):
+        del project[key]
+    (department / "project.yaml").write_text(yaml.safe_dump(project | {"github_org": "acme"}, sort_keys=False))
+    make_bare_repo(department.parent, "vd-context", {"README.md": "plans\n"})
+    for name in ("backend", "shared", "vd-context"):
+        on_github.add_repo(name)
+    return on_github

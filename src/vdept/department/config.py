@@ -21,6 +21,7 @@ from .mcp_servers import McpServer
 NAME_RE = re.compile(r"^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$")
 NAME_RULE = "must be lowercase letters, digits and dashes, and not end in a dash"
 DEFAULT_MODEL = "claude-opus-5-5"
+CONTEXT_REPO = "vd-context"  # the default with github_org: without a context repo no manager can finish
 
 
 class ConfigError(Exception):
@@ -35,6 +36,14 @@ class Repo(_Strict):
     name: str
     url: str
     branch: str = "main"
+
+
+class FoundRepo(Repo):
+    """One of the organization's repos, as GitHub lists it (R52). Nobody writes these in project.yaml."""
+
+    description: str = ""
+    is_private: bool = False
+    pushed_at: str = ""
 
 
 class Route(_Strict):
@@ -122,7 +131,8 @@ class Backlog(_StartsByItself):
 
 class Project(_Strict):
     project: str
-    repos: list[Repo] = Field(default_factory=list)
+    github_org: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")  # VD works on all of its repos (R52)
+    repos: list[Repo] = Field(default_factory=list)  # with github_org, only what is not there or needs another branch
     shared_library: str | None = None
     context_repo: str | None = None
     agents: list[str]
@@ -135,13 +145,16 @@ class Project(_Strict):
     daily_limit: DailyLimit | None = None
     backlog: Backlog | None = None
 
+    @model_validator(mode="after")
+    def _plans_need_a_place(self) -> Project:
+        if self.github_org and self.context_repo is None:
+            self.context_repo = CONTEXT_REPO
+        return self
+
     @property
     def starts_often(self) -> bool:
         """Whether `vd start-due` has to run every 5 minutes, and not only at the times of the schedules."""
         return bool(self.events or self.backlog or self.daily_limit)
-
-    def repo(self, name: str) -> Repo | None:
-        return next((r for r in self.repos if r.name == name), None)
 
 
 class AgentHeader(_Strict):

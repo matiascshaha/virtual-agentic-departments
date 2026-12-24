@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from urllib.parse import urlparse
 
 import nats
+from nats.errors import Error as NatsError
+from nats.errors import NoRespondersError
 from nats.errors import TimeoutError as NatsTimeoutError
 from nats.js import JetStreamContext
 from nats.js.api import (
@@ -22,7 +24,7 @@ from nats.js.errors import BadRequestError, NotFoundError
 
 from ..messages.naming import Names
 from ..records.base import Records
-from .base import Backend
+from .base import Backend, NobodyAnswers
 
 ACK_WAIT_SECONDS = 60.0
 log = logging.getLogger("vdept")
@@ -135,6 +137,12 @@ class NatsBus:
         except NotFoundError:
             pass
 
+    async def ask(self, subject: str, data: bytes, timeout: float) -> bytes:
+        try:
+            return (await self.nc.request(subject, data, timeout=timeout)).data
+        except (NoRespondersError, NatsTimeoutError, TimeoutError) as e:
+            raise NobodyAnswers(subject) from e
+
     async def close(self) -> None:
         # Pull subscriptions first: a drain waits on every open subscription.
         for sub in self._subs.values():
@@ -175,3 +183,20 @@ async def nats_backend(url: str, names: Names, records: Records, ack_wait: float
     bus = NatsBus(nc, js, names, ack_wait=ack_wait)
     await bus.setup()
     return Backend(bus=bus, records=records)
+
+
+async def answer_forever(url: str, subject: str, answer: Callable[[bytes], Awaitable[bytes]]) -> None:
+    """Serve ``Bus.ask`` on ``subject``, one question at a time. NATS may start later than this, and may go away for a while."""
+    while True:
+        try:
+            nc = await nats.connect(url, name=subject, allow_reconnect=True, max_reconnect_attempts=-1, error_cb=_log_error)
+        except (OSError, NatsError):
+            await asyncio.sleep(5)
+            continue
+        try:
+            async for message in (await nc.subscribe(subject)).messages:
+                await message.respond(await answer(message.data))
+        except NatsError as e:
+            await _log_error(e)
+        finally:
+            await nc.close()

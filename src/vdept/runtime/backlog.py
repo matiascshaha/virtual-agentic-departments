@@ -122,7 +122,7 @@ def _rests_for(time: timedelta, members: list[Member]) -> bool:
 def open_pulls(overview: Overview, members: list[Member]) -> list[Pull]:
     """Those that the person can merge: one that is held did not pass."""
     ids = {member.agent.id for member in members}
-    return [pull for pull in overview.open_pulls if pull.agent_id in ids and not pull.is_held]
+    return [pull for pull in overview.open_pulls if pull.agent_id in ids and not pull.is_held and not pull.is_gone]
 
 
 def _unsaid(boss: Member, members: list[Member], pulls: list[Pull], messages: list[Message]) -> tuple[str, bool]:

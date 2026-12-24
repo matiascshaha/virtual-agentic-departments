@@ -11,6 +11,7 @@ import signal
 import subprocess
 import tempfile
 from collections.abc import AsyncGenerator
+from functools import partial
 from importlib import resources
 from pathlib import Path
 
@@ -19,6 +20,7 @@ import typer
 from .backends.base import Backend
 from .channels import terminal
 from .department.config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, load_project
+from .git import GitError
 from .messages.envelope import Envelope
 from .messages.naming import Names
 from .records.local import PORT as DATABASE_PORT
@@ -56,7 +58,7 @@ def init(
     project_file.write_text(project_file.read_text().replace("__PROJECT__", name))
     (path / ".gitignore").write_text(".vdept/\n.env\n")
     typer.echo(f"Created department {name!r} in {path}")
-    typer.echo("Next: add your repos to project.yaml, then run `vd validate`.")
+    typer.echo("Next: add your repos or your GitHub organization to project.yaml, then run `vd validate`.")
 
 
 @app.command("validate")
@@ -64,7 +66,9 @@ def validate_cmd(path: Path = PathArg) -> None:
     """Check every agent file and reference before shipping (R26)."""
     dept, registry = _validated(path)
     managers = ", ".join(registry.managers())
-    typer.secho(f"OK: {len(dept.agents)} agents ({managers} as manager), {len(dept.project.repos)} repos.", fg="green")
+    org = dept.project.github_org
+    repos = f"the repos of github.com/{org}" if org else f"{len(dept.project.repos)} repos"
+    typer.secho(f"OK: {len(dept.agents)} agents ({managers} as manager), {repos}.", fg="green")
 
 
 def _validated(path: Path, *, upgrade: bool = False):
@@ -309,6 +313,7 @@ async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None
     from .deploy.images import SKILLS_DIR
     from .harness.claude import ClaudeHarness
     from .runtime.department import InvalidDepartment, load_runtime, start
+    from .runtime.repos import refresh
 
     try:
         project = load_project(root)
@@ -343,6 +348,12 @@ async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None
         copies = 1  # the cluster runs more copies of the image instead
     tasks = start(rt, stop, roles, copies)
     most = rt.registry.limits.max_agents
+    if project.github_org:
+        try:
+            await refresh(rt)
+            typer.echo(f"{len(rt.repos)} repos: {', '.join(rt.repos)}")
+        except GitError as e:  # the agents try again, and report it
+            typer.secho(f"warning  {e}", fg="yellow")
     typer.echo(
         f"Running {', '.join(roles or rt.agents)}, at most {most} agents at once, on {nats_url}. Workspaces in {work}. Ctrl-C to stop."
     )
@@ -575,10 +586,13 @@ def slack(path: Path = PathArg, nats_url: str = NatsOpt, database: str = Databas
 def github_token(
     to: Path = typer.Option(..., resolve_path=True, help="File to keep the token in. Give containers its folder, read-only."),
     path: Path = PathArg,
+    nats_url: str = NatsOpt,
 ) -> None:
-    """Work as a GitHub App (R54): keep a fresh one-hour token for the project's repos in a file, until stopped."""
+    """Work as a GitHub App (R54): keep a fresh one-hour token for the project's repos in a file, until stopped. With github_org it also
+    creates the repos that managers ask for (R52)."""
+    from .backends.nats import answer_forever
     from .github import github_name
-    from .github_app import APP_ID, APP_KEY, App, GitHubAppError, renew_forever, write_token
+    from .github_app import APP_ID, APP_KEY, App, GitHubAppError, answer_new_repo, create_context_repo, renew_forever, write_token
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if missing := [name for name in (APP_ID, APP_KEY) if not os.environ.get(name)]:
@@ -587,19 +601,31 @@ def github_token(
         project = load_project(path.resolve())
     except ConfigError as e:
         _fail(str(e))
-    repos = [name for repo in project.repos if (name := github_name(repo.url))]
-    if not repos:
+    org, repos = project.github_org, [name for repo in project.repos if (name := github_name(repo.url))]
+    if not repos and not org:
         _fail("project.yaml has no repo on GitHub.")
     github_app = App(os.environ[APP_ID], os.environ[APP_KEY])
 
     async def main() -> None:
         try:
             to.parent.mkdir(parents=True, exist_ok=True)
-            await write_token(github_app, repos, to)
+            await write_token(github_app, repos, to, org=org)
         except (GitHubAppError, OSError) as e:
             _fail(str(e))
-        typer.echo(f"The token for {', '.join(repos)} is in {to}, and is replaced every half hour. Ctrl-C to stop.")
-        await renew_forever(github_app, repos, to)
+        covered = f"what the App is installed on in github.com/{org}" if org else ", ".join(repos)
+        typer.echo(f"The token for {covered} is in {to}, and is replaced every half hour. Ctrl-C to stop.")
+        renewing = renew_forever(github_app, repos, to, org=org)
+        if not org:
+            return await renewing
+        if project.context_repo not in {repo.name for repo in project.repos}:
+            try:
+                if await create_context_repo(github_app, org, project.context_repo):
+                    typer.echo(f"Created the private repo {project.context_repo} for the agents' plans.")
+                    await write_token(github_app, repos, to, org=org)
+            except (GitHubAppError, OSError) as e:
+                typer.echo(f"VD cannot create repos in github.com/{org}: {e}", err=True)
+        answer = partial(answer_new_repo, app=github_app, org=org, file=to)
+        await asyncio.gather(renewing, answer_forever(nats_url, Names(project.project).new_repos, answer))
 
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(main())

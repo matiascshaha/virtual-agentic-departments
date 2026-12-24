@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from ..github import github_name
+from ..github import github_name, is_in
 from .config import (
     NAME_RE,
     NAME_RULE,
@@ -93,7 +93,10 @@ def _time_zone_problems(time_zone: str) -> list[str]:
 
 def _event_problems(event: WorkEvent, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
     problems = _start_problems(event, project, agents)
-    if not any(github_name(repo.url) for repo in project.repos if repo.name != project.context_repo):
+    if project.github_org:
+        if not project.daily_limit:
+            problems.append("needs a daily_limit with github_org, because checks can fail in many repos at once (R62)")
+    elif not any(github_name(repo.url) for repo in project.repos if repo.name != project.context_repo):
         problems.append(f"{event.when} needs a repo on GitHub")
     return problems
 
@@ -163,13 +166,15 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
     for repo in project.repos:
         if "github.com" in repo.url.lower() and github_name(repo.url) is None:
             issues.append(Issue("project.yaml", f"{repo.url!r} is not a GitHub repo address such as github.com/owner/name"))
+        elif project.github_org and (on_github := github_name(repo.url)) and not is_in(project.github_org, on_github):
+            issues.append(Issue("project.yaml", f"{repo.url!r} is not in github_org {project.github_org!r}, the only one VD may work in"))
 
     repo_names = [r.name for r in project.repos]
     if len(set(repo_names)) != len(repo_names):
         issues.append(Issue("project.yaml", "repos have duplicate names"))
     for field_name in ("shared_library", "context_repo"):
         value = getattr(project, field_name)
-        if value and value not in repo_names:
+        if value and value not in repo_names and not project.github_org:  # with github_org, GitHub says so when the agents run
             issues.append(Issue("project.yaml", f"{field_name} {value!r} is not one of the repos"))
 
     for i, rule in enumerate(project.routes):
@@ -224,7 +229,7 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
             missing = f"environments/{environment}.yaml or environments/{environment}.Dockerfile"
             issues.append(Issue(f"agents/{name}.md", f"environment {environment!r} does not exist: add {missing}"))
         for repo in spec.header.repos:
-            if repo not in repo_names:
+            if repo not in repo_names and not project.github_org:
                 issues.append(Issue(f"agents/{name}.md", f"repo {repo!r} is not in project.yaml repos"))
         for server in spec.header.mcp_servers:
             if server == OWN_SERVER or not SERVER_NAME_RE.match(server):

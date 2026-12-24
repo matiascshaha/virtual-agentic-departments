@@ -159,14 +159,20 @@ class TooManyOpen(Exception):
 
 
 class Records(Protocol):
-    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> None:
-        """Save a request together with its first manager and that manager's task."""
+    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> bool:
+        """Save a request together with its first manager and that manager's task. False if its id is taken: nothing changes then."""
 
     async def latest_request(self, conversation: str) -> str | None:
         """The id of the newest request that was sent in this conversation (R47)."""
 
     async def conversation(self, request_id: str) -> str | None:
         """Where a request was sent from, so that its channel can answer there."""
+
+    async def set_conversation(self, request_id: str, conversation: str) -> None:
+        """Where a request goes on, when it did not start from a person's message."""
+
+    async def latest_dated(self, prefix: str) -> str | None:
+        """The newest request id made of this prefix and a date, such as req-maintenance-2026-12-23 (R39)."""
 
     async def first_manager(self, request_id: str) -> Agent | None: ...
 

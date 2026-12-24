@@ -107,8 +107,8 @@ retries: 3
 Main `project.yaml` keys: `repos`, `shared_library` (the repo for code more than one
 service uses), `context_repo` (where plans and specs live), `agents`, `routes` (where a
 result goes next), `relationships` (who may message whom; leave it out and anyone can
-message anyone), `limits` (`max_depth` levels of managers, `max_reports` agents at work per manager)
-and `channels`.
+message anyone), `limits` (`max_depth` levels of managers, `max_reports` agents at work per manager),
+`channels` (see [Slack](#slack)) and `schedules` (see [Schedules](#schedules)).
 
 ## Slack
 
@@ -150,6 +150,28 @@ A request that starts inside a thread brings the thread's earlier messages along
 also needs `SLACK_BOT_TOKEN` where `vd run` starts, so an agent with a shell can read that token. Its answers to
 the person still go through `vd slack`. An app made before this was added needs the scopes in the manifest that it
 lacks, and has to be installed again.
+
+## Schedules
+
+A schedule sends a manager the same request every day. The nightly cleanup, which removes unused code with one small
+pull request per repo:
+
+```yaml
+schedules:
+  - name: maintenance
+    at: "02:00"                  # with the quotes
+    time_zone: America/New_York
+    target: manager              # a manager that is always on
+    slack_channel: C0123456789   # optional: where it gets a thread. Needs the Slack channel above
+    request: Do the dead-code job of the codebase-maintenance skill on each of our repos.
+```
+
+The worker needs the skill the request names, and a new department's worker has this one. For the Slack channel, add
+the app to it and copy its id from the bottom of the channel's details.
+
+While the last request is still open, for example because a pull request waits for you, no new one starts. When the
+department was off at that time, it starts once it is back. So a schedule you add after its time today starts
+right away. Every start costs money, like any other request. To stop it, remove the schedule and restart `vd run`.
 
 ## Skills and MCP servers
 

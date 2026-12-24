@@ -1,7 +1,7 @@
 """Validation before shipping (R26).
 
 Checks every agent file, unique names, that every reference exists (routes,
-relationships, channel targets, repos, environments) and that the department has a manager role.
+relationships, channel and schedule targets, repos, environments) and that the department has a manager role.
 Any error stops build, deploy and run.
 """
 
@@ -10,9 +10,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from ..github import github_name
-from .config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, Project, load_agent, load_environment, load_project
+from .config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, Project, Schedule, load_agent, load_environment, load_project
 from .environments import ENVIRONMENTS_DIR, Environment
 from .mcp_servers import OWN_SERVER
 from .routing import HUMAN
@@ -50,6 +51,24 @@ def _load_environments(files: list[Path], issues: list[Issue]) -> dict[str, Envi
         except ConfigError as e:
             issues.append(Issue(where, str(e)))
     return environments
+
+
+def _schedule_problems(schedule: Schedule, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
+    problems = []
+    if not NAME_RE.match(schedule.name):
+        problems.append(f"name {schedule.name!r} {NAME_RULE}")
+    try:
+        ZoneInfo(schedule.time_zone)
+    except (OSError, ValueError, LookupError):
+        problems.append(f"time_zone {schedule.time_zone!r} is not a time zone such as America/New_York")
+    target = agents.get(schedule.target)
+    if schedule.target not in project.agents:
+        problems.append(f"target {schedule.target!r} is not a listed agent")
+    elif target and not (target.is_manager and target.is_always_on):
+        problems.append(f"target {schedule.target!r} must be a manager that is always on: it looks at the clock (R39)")
+    if schedule.slack_channel and not any(channel.adapter == "slack" for channel in project.channels):
+        problems.append("slack_channel needs the slack adapter under channels")
+    return problems
 
 
 def validate(root: Path) -> tuple[Department | None, list[Issue]]:
@@ -134,6 +153,11 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
             issues.append(Issue(f"project.yaml channels[{i}]", f"target {channel.target!r} is not a listed agent"))
         elif channel.target in active and not active[channel.target].is_manager:
             issues.append(Issue(f"project.yaml channels[{i}]", f"target {channel.target!r} must be a manager (R31)"))
+
+    if len({schedule.name for schedule in project.schedules}) != len(project.schedules):
+        issues.append(Issue("project.yaml schedules", "two schedules have the same name"))
+    for i, schedule in enumerate(project.schedules):
+        issues += [Issue(f"project.yaml schedules[{i}]", problem) for problem in _schedule_problems(schedule, project, active)]
 
     environment_files = sorted([*(root / ENVIRONMENTS_DIR).glob("*.yaml"), *(root / ENVIRONMENTS_DIR).glob("*.Dockerfile")])
     environments = _load_environments(environment_files, issues)

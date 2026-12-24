@@ -26,6 +26,7 @@ from .heartbeat import heartbeat, while_locked
 from .plan import REQUIREMENTS, plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
+from .schedules import start_due
 from .sending import send_unsent
 from .shared import Runtime, Turn, log, run_agent, system_prompt
 from .team import describe
@@ -96,7 +97,8 @@ class ManagerRunner:
             await delivery.ack()
 
     async def _sweep(self, stop: asyncio.Event) -> None:
-        """Send tasks that were saved but not sent, and take over managers that have mail and whose lock has run out."""
+        """Send tasks that were saved but not sent, and take over managers that have mail and whose lock has run out.
+        Also start the requests that are due by now."""
         while not stop.is_set():
             await asyncio.sleep(self.rt.renew_every)
             try:
@@ -104,6 +106,7 @@ class ManagerRunner:
                 for agent_id in await self.rt.records.unfinished(self.role):
                     if agent_id not in self.active and await self.rt.backend.bus.has_messages(self.rt.names.mailbox(agent_id)):
                         self.try_take(agent_id)
+                await start_due(self.rt, self.role)
             except asyncio.CancelledError:
                 raise
             except Exception:

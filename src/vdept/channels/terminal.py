@@ -29,13 +29,20 @@ def conversation() -> str:
 
 
 async def send_request(
-    backend: Backend, names: Names, target: str, text: str, channel: str = "cli", conversation: str | None = None
+    backend: Backend,
+    names: Names,
+    target: str,
+    text: str,
+    channel: str = "cli",
+    conversation: str | None = None,
+    request_id: str | None = None,
 ) -> str:
-    request_id = new_id("req")
+    """Start a request. With the id of one that already started, nothing happens."""
+    request_id = request_id or new_id("req")
     manager = Agent(id=new_id(token(target)), request_id=request_id, role=target, branch=f"{request_id}/main")
     task = Task(manager.id, text, {"channel": channel})
-    await backend.records.create_request(text, manager, task, conversation)
-    await send_saved(backend, names, (), task)
+    if await backend.records.create_request(text, manager, task, conversation):
+        await send_saved(backend, names, (), task)
     return request_id
 
 

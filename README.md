@@ -163,10 +163,11 @@ schedules:
     time_zone: America/New_York
     target: manager              # a manager that is always on
     slack_channel: C0123456789   # optional: where it gets a thread. Needs the Slack channel above
-    request: Do the dead-code job of the codebase-maintenance skill on each of our repos.
+    request: Have a worker do the dead-code job of the codebase-maintenance skill on each of our repos. Do not do it yourself.
 ```
 
-The worker needs the skill the request names, and a new department's worker has this one. For the Slack channel, add
+The worker needs the skill the request names, and a new department's worker has this one. Say that a worker does it:
+a manager does a small job itself, and it does not have the skill. For the Slack channel, add
 the app to it and copy its id from the bottom of the channel's details.
 
 While the last request is still open, for example because a pull request waits for you, no new one starts. When the

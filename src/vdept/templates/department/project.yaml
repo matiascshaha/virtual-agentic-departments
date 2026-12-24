@@ -49,4 +49,4 @@ limits:
 #     time_zone: America/New_York
 #     target: manager
 #     slack_channel: C0123456789   # optional: the Slack channel where it gets a thread
-#     request: Do the dead-code job of the codebase-maintenance skill on each of our repos.
+#     request: Have a worker do the dead-code job of the codebase-maintenance skill on each of our repos. Do not do it yourself.

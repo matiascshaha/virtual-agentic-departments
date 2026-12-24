@@ -576,12 +576,18 @@ with a skill, the cases that must be tested, for each piece and for the whole, b
 work. The worker writes the tests, and the code review blocks a change that leaves a case without
 one. Today the worker decides what to test.
 
-**Repos that agents create (R52), and their limited access (R54), are specified, not built.** The manager that
+**A department can work as a GitHub App (R54, partly built).** `vd github-token` runs outside the agents' containers and is
+the only part of VD that holds the App's private key. Every half hour it asks GitHub for a new one-hour token, limited to
+the repos in project.yaml and to the permissions agents need, and replaces it in a file. Containers get that file's folder
+read-only, and `gh` in the images reads the file at every call, so git, VD and the agent's shell all have a fresh token
+during long tasks. The key itself is never in the file.
+
+**Repos that agents create (R52), and an organization for each project (R54), are specified, not built.** The manager that
 plans the work is to create a repo it needs through the GitHub plugin, without asking a person, and tell VD, which keeps
 a project's repos in the records, so every agent can use a new one at once. Every new repo is made the same way, by
 following the `repo-setup` skill that ships with VD. Each project has a GitHub organization of its own, made by a person,
 and agents work in it as a GitHub App, with one-hour keys that reach nothing else. The App's master key stays out of
-agents' containers; which part of VD holds it is still open. Before each task, VD adds any repo in that organization it
+agents' containers. Before each task, VD adds any repo in that organization it
 does not know yet, so a repo the manager forgot to report is not missed. Projects' code repos are to be public, so VD is
 to scan each change for secrets before it pushes it (R58).
 
@@ -687,7 +693,7 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d44"></a>D44 | [R56](requirements.md#r56), [R57](requirements.md#r57) | Bind each Slack workspace permanently to one project. Split requests across projects at the channel boundary (Dec 21, planned). | An agent handling one request should never need another project's credentials. | One request that covers two projects (rejected) |
 | <a name="d45"></a>D45 | [R47](requirements.md#r47), [R57](requirements.md#r57) | Use `VD_PROJECT` to select the terminal project (Dec 21, planned). The folder on one computer identifies the latest conversation (Dec 18, built). | A folder can identify a follow-up without accidentally creating a new project when someone changes directories. | In a terminal, the folder decides the project (rejected) |
 | <a name="d46"></a>D46 | [R31](requirements.md#r31), [R56](requirements.md#r56), [R57](requirements.md#r57) | Plan to start a project on the first request in an unmapped Slack workspace. Wait for organization access and resume automatically (Dec 21). | A dedicated setup command would add a step to every project and be awkward to invoke from Slack. | A person starts each project with a command (rejected) |
-| <a name="d47"></a>D47 | [R7](requirements.md#r7), [R23](requirements.md#r23), [R54](requirements.md#r54) | Plan to install one GitHub App per project organization and issue renewable one-hour installation tokens (Dec 21). Today agents share a fine-grained `GH_TOKEN`. | The App separates agent PRs from human approvals and limits access without manually rotating a second account's tokens. Master key custody remains open. | Agents use the person's own GitHub login (rejected)<br>A second GitHub account, with a token for each project (rejected) |
+| <a name="d47"></a>D47 | [R7](requirements.md#r7), [R23](requirements.md#r23), [R54](requirements.md#r54) | Plan to install one GitHub App per project organization and issue renewable one-hour installation tokens (Dec 21). `vd github-token` issues them for the repos in project.yaml (Dec 24). A shared fine-grained `GH_TOKEN` still works. | The App separates agent PRs from human approvals and limits access without manually rotating a second account's tokens. The process that makes tokens holds the master key, outside the agents' containers. | Agents use the person's own GitHub login (rejected)<br>A second GitHub account, with a token for each project (rejected) |
 | <a name="d48"></a>D48 | [R14](requirements.md#r14), [R40](requirements.md#r40), [R54](requirements.md#r54) | Plan for public code repos with protected main and one private context repo per project (Dec 21). | The team chose public code repos for branch protection on the free plan. Managers push plans directly, so the private context repo has different needs. | Private repos for projects' code (not chosen) |
 | <a name="d49"></a>D49 | [R54](requirements.md#r54), [R58](requirements.md#r58) | Plan to scan every commit before VD pushes and enable GitHub push protection (Dec 21). | Host protection can miss plain passwords or be bypassed. Direct agent pushes bypass VD's scan. Coverage with App credentials remains unverified. | Only GitHub's push protection against leaked secrets (rejected) |
 | <a name="d50"></a>D50 | [R43](requirements.md#r43), [R54](requirements.md#r54) | Defer routing every GitHub call through a credential service. Keep the App master key outside agent containers in the planned design. | Mediating all calls would keep even task credentials away from agents but requires more work. See [Managed Agents vaults](https://platform.claude.com/docs/en/managed-agents/vaults). | No GitHub key near agents: a service makes every GitHub call for them (deferred) |

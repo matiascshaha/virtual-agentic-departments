@@ -1,0 +1,107 @@
+"""Working as a GitHub App (R54): one-hour tokens for the project's repos, made from the App's private key.
+
+`vd github-token` runs outside the agents' containers and holds the key. It keeps a fresh token in a file. The containers
+get the file's folder read-only, and `gh` in the images reads the file at every call, so work longer than an hour goes on.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import jwt
+
+from .files import replace_file
+
+log = logging.getLogger(__name__)
+
+API = "https://api.github.com"
+APP_ID, APP_KEY = "VD_GITHUB_APP_ID", "VD_GITHUB_APP_KEY"
+TOKEN_FILE = "VD_GITHUB_TOKEN_FILE"  # where the images' gh finds the token
+# A token gets these and nothing else, however much the App may do.
+PERMISSIONS = {
+    "contents": "write",
+    "pull_requests": "write",
+    "issues": "write",
+    "checks": "read",
+    "statuses": "read",
+    "actions": "read",
+}
+RENEW_AFTER = 30 * 60  # a token lasts an hour, so a renewal can fail for half an hour before work stops
+RETRY_AFTER = 60
+LOOK_EVERY = 30  # short sleeps against the wall clock: a computer that slept has a token that is too old
+TIMEOUT = aiohttp.ClientTimeout(total=30)
+
+
+class GitHubAppError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class App:
+    id: str
+    key: str  # the private key, in PEM
+
+    def login(self) -> str:
+        """The App's own login, good for a few minutes. It only serves to ask for tokens."""
+        now = int(time.time())
+        try:
+            return jwt.encode({"iss": self.id, "iat": now - 60, "exp": now + 9 * 60}, self.key, algorithm="RS256")
+        except (ValueError, TypeError, jwt.PyJWTError) as e:
+            raise GitHubAppError(f"{APP_KEY} is not a private key. It must hold the whole .pem file, with its first and last line.") from e
+
+
+async def make_token(app: App, repos: Sequence[str], api: str = API) -> str:
+    """A token for only these repos (`owner/name`), which must belong to one owner."""
+    if len({repo.split("/")[0].lower() for repo in repos}) != 1:
+        raise GitHubAppError(f"One token covers the repos of one GitHub account or organization, not {', '.join(repos) or 'none'}.")
+    headers = {"Authorization": f"Bearer {app.login()}", "Accept": "application/vnd.github+json"}
+    async with aiohttp.ClientSession(headers=headers, timeout=TIMEOUT, trust_env=True) as session:
+        installation = await _ask(session, "GET", f"{api}/repos/{repos[0]}/installation")
+        granted = installation["permissions"]
+        if missing := [f"{name}: {level}" for name, level in PERMISSIONS.items() if granted.get(name) not in (level, "write")]:
+            raise GitHubAppError(f"The GitHub App lacks permissions: {', '.join(missing)}. Add them, then accept them on the installation.")
+        asked = {"repositories": [repo.split("/")[1] for repo in repos], "permissions": PERMISSIONS}
+        made = await _ask(session, "POST", f"{api}/app/installations/{installation['id']}/access_tokens", asked)
+        return made["token"]
+
+
+async def _ask(session: aiohttp.ClientSession, method: str, url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    try:
+        async with session.request(method, url, json=body) as response:
+            if response.ok:
+                return await response.json()
+            problem = (await response.text())[:300]
+    except (aiohttp.ClientError, TimeoutError) as e:
+        raise GitHubAppError(f"GitHub did not answer: {e or type(e).__name__}") from e
+    hint = {
+        401: f" Check that {APP_ID} and {APP_KEY} belong to the same App.",
+        404: " Install the App on this repo.",
+        422: " Install the App on every repo of the project.",
+    }.get(response.status, "")
+    raise GitHubAppError(f"GitHub answered {response.status} to {method} {url}: {problem}{hint}")
+
+
+async def write_token(app: App, repos: Sequence[str], file: Path, api: str = API) -> None:
+    replace_file(file, await make_token(app, repos, api), mode=0o600)
+
+
+async def renew_forever(app: App, repos: Sequence[str], file: Path, api: str = API) -> None:
+    """Replace the token in the file before it ends. A failed try is logged and repeated."""
+    due = time.time() + RENEW_AFTER
+    while True:
+        await asyncio.sleep(LOOK_EVERY)
+        if time.time() < due:
+            continue
+        try:
+            await write_token(app, repos, file, api)
+            due = time.time() + RENEW_AFTER
+        except (GitHubAppError, OSError) as e:
+            log.warning("no new GitHub token, trying again in %s seconds: %s", RETRY_AFTER, e)
+            due = time.time() + RETRY_AFTER

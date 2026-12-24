@@ -192,7 +192,7 @@ The [decision table](design.md#design-decisions) records each choice, its ration
 | [R51](#r51) | Who merges outside GitHub? The runner currently merges there after checks and review. Confirm that policy. |
 | [R52](#r52) | Which files and rules belong in standard repo setup? What happens outside GitHub? Today agents receive both configured and task-specific repos, and there is one context repo. |
 | [R53](#r53) | Worker checks are built. Manager-authored changes still need the same checks. What should block delivery when a repo is reported unchecked? |
-| [R54](#r54) | Where should VD keep the master key? What minimum permissions does the App need? Does the PR bot need its own App? Does the ban on reading other projects cover public, unauthenticated reads as well as credential scope? Public visibility alone cannot enforce that ban. |
+| [R54](#r54) | In a cluster, where should VD keep the master key? On one machine, `vd github-token` holds it outside the containers. Does the PR bot need its own App? Does the ban on reading other projects cover public, unauthenticated reads as well as credential scope? Public visibility alone cannot enforce that ban. |
 | [R55](#r55) | How should Codex receive all relevant nested instructions? Claude currently receives them for managers, workers and reviewers. |
 | [R56](#r56) | How will VD associate an App installation with its project? One department still serves one project with its own database schema. |
 | [R57](#r57) | How can a new workspace and its own token be connected without redeploying the department? The current channel configuration supports one Slack workspace. |

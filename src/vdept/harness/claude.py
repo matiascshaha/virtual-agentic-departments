@@ -23,12 +23,13 @@ from claude_agent_sdk import (
 )
 
 from ..department.mcp_servers import OWN_SERVER, McpServer
+from ..github_app import TOKEN_FILE
 from .base import Answer, HarnessRequest, HarnessResult, Question, ToolError, ToolSpec
 
 SERVER = OWN_SERVER
 BUILTIN_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "TodoWrite"]
 READ_ONLY_TOOLS = ["Read", "Glob", "Grep"]
-NO_GITHUB_TOKEN = {"GH_TOKEN": "", "GITHUB_TOKEN": ""}
+NO_GITHUB_TOKEN = {"GH_TOKEN": "", "GITHUB_TOKEN": "", TOKEN_FILE: ""}
 MAIL_EVENTS = ("PostToolUse", "PostToolUseFailure", "Stop")
 WEB_TOOLS = ["WebFetch", "WebSearch"]  # built into the SDK; an agent opts in with `web: true`
 

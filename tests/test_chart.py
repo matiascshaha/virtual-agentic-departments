@@ -36,6 +36,7 @@ def test_generate_writes_one_chart_for_the_department(department):
         "agents.yaml",
         "channels.yaml",
         "nats.yaml",
+        "schedules.yaml",
         "secrets.yaml",
         "setup-job.yaml",
     }
@@ -136,6 +137,24 @@ def test_a_channel_follows_the_department_and_keeps_its_resources(department):
     with_slack(department, credentials="my-slack")
     _, again, _ = generate(department)
     assert again["channels"]["slack"] == {"target": "manager", "secret": "my-slack", "resources": {"limits": {"memory": "256Mi"}}}
+
+
+def with_schedule(department, at: str) -> None:
+    project = yaml.safe_load((department / "project.yaml").read_text())
+    nightly = {"name": "tidy", "at": at, "time_zone": "Europe/Paris", "target": "manager", "request": "Tidy up."}
+    (department / "project.yaml").write_text(yaml.safe_dump(project | {"schedules": [nightly]}, sort_keys=False))
+
+
+def test_a_schedule_becomes_a_cron_job_that_follows_the_department(department):
+    with_schedule(department, "02:05")
+    out, values, _ = generate(department)
+    assert values["schedules"] == {"tidy": {"cron": "5 2 * * *", "timeZone": "Europe/Paris", "target": "manager", "resources": {}}}
+    values["schedules"]["tidy"]["resources"] = {"limits": {"memory": "256Mi"}}
+    (out / "values.yaml").write_text(yaml.safe_dump(values))
+    with_schedule(department, "13:30")
+    _, again, _ = generate(department)
+    assert again["schedules"]["tidy"]["cron"] == "30 13 * * *"
+    assert again["schedules"]["tidy"]["resources"] == {"limits": {"memory": "256Mi"}}
 
 
 def test_build_and_push_read_the_registry_from_values(department, monkeypatch):

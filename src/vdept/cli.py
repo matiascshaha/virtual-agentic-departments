@@ -427,6 +427,24 @@ async def _watch(stream: AsyncGenerator[Envelope], backend: Backend, request_id:
                     break
 
 
+@app.command("start-due")
+def start_due(path: Path = PathArg, nats_url: str = NatsOpt, database: str = DatabaseOpt) -> None:
+    """Start the schedules in project.yaml that are due, then stop. For the scheduler of this computer or cluster (R39)."""
+    from .runtime import schedules
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    async def main() -> None:
+        project, names, backend = await _bus(path.resolve(), nats_url, database)
+        try:
+            started = await schedules.start_due(project, backend, names)
+        finally:
+            await backend.close()
+        typer.echo(f"Started {', '.join(started)}." if started else "Nothing to start.")
+
+    asyncio.run(main())
+
+
 @app.command()
 def reply(
     text: str = typer.Argument(..., help="Your answer, or what you want added or changed."),

@@ -42,6 +42,7 @@ erDiagram
     agents ||--o{ runs : "does"
     tasks |o--o{ runs : "is tried in"
     requests ||--o{ messages : "has"
+    requests ||--o{ main_failures : "is started by"
     agents ||--o{ session_entries : "remembers in"
 ```
 
@@ -134,6 +135,15 @@ of the same agent.
 | `looked_at`, `created_at` | | Every manager's machine looks, but each pull request is due only once a minute |
 
 Repos that are not on GitHub have none.
+
+### `main_failures`: when did a failing main put us to work?
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `repo`, `number` | `backend`, 3 | Together the key. The number counts up for each repo, so only one machine can save the next one |
+| `jobs` | `[[456931515, "Test (macos-latest)", 49894254573]]` | What failed: the workflow, the job and the run on GitHub. An empty name is the workflow file itself |
+| `request_id` | `req-42` | The request that was started, or whose manager was told again |
+| `created_at` | | At most 3 in 24 hours for each repo (R63) |
 
 ### `messages`: who said what to whom?
 
@@ -252,7 +262,7 @@ conversation.
 
 - **Slack:** a new message starts a request, and a reply in its thread goes to that request. The conversation is
   `slack:<workspace>:<channel>:<thread>`, which also tells the adapter where to post the answers.
-- **A schedule (R39):** the conversation is `slack-channel:<channel>` until the first message about the request opens a
+- **A schedule or an event (R39, R63):** the conversation is `slack-channel:<channel>` until the first message about the request opens a
   thread there, and then that thread's. Without a Slack channel it is empty.
 - **Terminal:** `vd ask` starts a request. `vd reply "Also add refunds"` goes to the latest request
   sent from that folder on that computer. `--to` names another request, or one agent.

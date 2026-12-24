@@ -34,7 +34,6 @@ async def start_due(project: Project, backend: Backend, names: Names) -> list[st
         if last and await backend.records.request_status(last) != "done":
             log.info("%s does not start: %s is still open", schedule.name, last)
             continue
-        conversation = f"slack-channel:{schedule.slack_channel}" if schedule.slack_channel else None
-        await send_request(backend, names, schedule.target, schedule.request, "schedule", conversation, request_id)
+        await send_request(backend, names, schedule.target, schedule.request, "schedule", schedule.conversation, request_id)
         started.append(request_id)
     return started

@@ -108,7 +108,7 @@ Main `project.yaml` keys: `repos`, `shared_library` (the repo for code more than
 service uses), `context_repo` (where plans and specs live), `agents`, `routes` (where a
 result goes next), `relationships` (who may message whom; leave it out and anyone can
 message anyone), `limits` (`max_depth` levels of managers, `max_reports` agents at work per manager),
-`channels` (see [Slack](#slack)) and `schedules` (see [Schedules](#schedules)).
+`channels` (see [Slack](#slack)), `schedules` (see [Schedules](#schedules)) and `events` (see [Events](#events)).
 
 ## Slack
 
@@ -195,8 +195,44 @@ The agents do not watch the clock. `uv run vd start-due` starts what is due and 
 - **On another machine:** a line in `crontab -e`, such as `0 2 * * * cd ~/my-dept && uv run vd start-due`.
 
 Running it more often does no harm: a schedule has one request a day, and none before its time. While the last request
-is still open, for example because a pull request waits for you, no new one starts until the next day. Every start
+is still open, for example because a pull request waits for you, no new one starts: the command looks again the next time it runs. Every start
 costs money, like any other request. To stop it, remove the schedule, and in a cluster deploy again.
+
+## Events
+
+An event starts a request without anyone asking. There is one kind so far: a check that fails on the main branch of one of
+your GitHub repos.
+
+```yaml
+events:
+  - when: main-fails
+    target: manager
+    slack_channel: C0123456789   # optional: where it gets a thread, as for a schedule
+```
+
+`uv run vd start-due` looks at the GitHub Actions runs that pushes to main started, and stops again. When a job failed, a manager gets a request with links
+to what failed, and the fix comes as a pull request for you to merge. If main fails already when you turn this on, it
+starts right away.
+
+It is the same command that starts the [schedules](#schedules), but now it has to run every 5 minutes:
+
+- **In a cluster:** nothing to do. The chart gets one more CronJob, `<project>-schedule-often`. It reads `GH_TOKEN` from the
+  [shared secret](#secrets), not from a manager's own.
+- **On a Mac:** use the file from [Schedules](#schedules), but put `<key>StartInterval</key><integer>300</integer>` in place of
+  `StartCalendarInterval` and its list. This one job then starts your schedules too, at most 5 minutes late.
+- **On another machine:** `*/5 * * * * cd ~/my-dept && uv run vd start-due`, also in place of the line for a schedule.
+
+What it does with a failure:
+
+- **One request for one failure.** What fails while a manager works on that request is looked at when it is done, or after 24 hours.
+- **When the fix did not work,** the same manager goes on with its memory.
+- **At most 3 times in 24 hours for each repo.** The third time, the manager is told to explain to you what it could not fix.
+- **Not seen:** other CI services, runs that a push to main did not start, such as nightly ones, and a job that hangs until its `timeout-minutes`,
+  which GitHub reports as cancelled.
+
+Each start costs money, like any other request. Agents read the logs of what failed. On a public repo, others may have
+written part of that text, so mind what your agents can reach ([Secrets](#secrets)). To stop it, remove the event, and in
+a cluster deploy again.
 
 ## Skills and MCP servers
 
@@ -326,7 +362,7 @@ The chart has:
 - NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own);
   agents wait up to `nats.waitSeconds` (300) for it at startup instead of crashing
 - a pod for each channel in `project.yaml`, such as [Slack](#slack)
-- a CronJob for each [schedule](#schedules) in `project.yaml`
+- a CronJob for each [schedule](#schedules) in `project.yaml`, and one that runs every 5 minutes if there are [events](#events)
 - a setup job that creates the tables, streams and role queues (`vd setup`) on every install and upgrade
 
 It does not have Postgres: bring your own and put its URL in the secret as `VD_DATABASE`.
@@ -378,7 +414,7 @@ keep them is up to you.
 
 - **Repository access:** only the department's repos (project.yaml) and its context repo.
 - **Permissions:** Contents and Pull requests read and write. Add Workflows read and write only
-  if agents should edit `.github/workflows`.
+  if agents should edit `.github/workflows`, and Actions read if you use [events](#events).
 - **Expiration:** set one and renew it. A token that expires stops pushes, not the department.
 
 Pushes and pull requests show up as the token's owner; commits keep each agent's name. Any

@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 from ..messages.envelope import new_id
 
@@ -109,6 +109,23 @@ class Pull:
     is_held: bool = False  # we made it a draft, because what was pushed last did not pass
     told: list[str] = field(default_factory=list)  # keys of the news that was told
     failed_rounds: int = 0  # times in a row that checks or a bot found something wrong
+
+
+class FailedJob(NamedTuple):
+    workflow_id: int
+    name: str  # empty when the workflow file itself is broken
+    run_id: int
+
+
+@dataclass
+class MainFailure:
+    """One time that failing checks on a repo's main branch put a manager to work (R63)."""
+
+    repo: str  # its name in the project
+    number: int  # 1 for the repo's first
+    jobs: list[FailedJob]
+    request_id: str
+    seconds_ago: float = field(default=0.0, compare=False)
 
 
 @dataclass
@@ -263,6 +280,17 @@ class Records(Protocol):
     async def update_pull(self, pull: Pull, told_before: list[str], tell: Sequence[Message] = ()) -> list[Task | Message]:
         """Save the news about a pull request together with the messages that tell it, and return what to send now.
         When another machine was first, nothing changes and the answer is empty."""
+
+    # Failing checks on a main branch (R63). Each is saved in one step with what it leads to. When another machine was
+    # first, its number is taken: nothing changes, and the answer is False or None.
+    async def main_failures(self, repo: str) -> list[MainFailure]:
+        """Newest first."""
+
+    async def start_for_failure(self, failure: MainFailure, manager: Agent, task: Task, conversation: str | None = None) -> bool:
+        """Start a request, as ``create_request`` does."""
+
+    async def tell_about_failure(self, failure: MainFailure, message: Message) -> Task | Message | None:
+        """Write to a manager, as ``add_message`` does, and return what to send now."""
 
     # Runs.
     async def start_run(self, run: Run, lock: Lock) -> None: ...

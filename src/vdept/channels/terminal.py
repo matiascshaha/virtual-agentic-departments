@@ -38,12 +38,17 @@ async def send_request(
     request_id: str | None = None,
 ) -> str:
     """Start a request. With the id of one that already started, nothing happens."""
-    request_id = request_id or new_id("req")
-    manager = Agent(id=new_id(token(target)), request_id=request_id, role=target, branch=f"{request_id}/main")
-    task = Task(manager.id, text, {"channel": channel})
+    manager, task = new_request(target, text, channel, request_id)
     if await backend.records.create_request(text, manager, task, conversation):
         await send_saved(backend, names, (), task)
-    return request_id
+    return manager.request_id
+
+
+def new_request(target: str, text: str, channel: str, request_id: str | None = None) -> tuple[Agent, Task]:
+    """A request's first manager and its task, not saved yet."""
+    request_id = request_id or new_id("req")
+    manager = Agent(id=new_id(token(target)), request_id=request_id, role=target, branch=f"{request_id}/main")
+    return manager, Task(manager.id, text, {"channel": channel})
 
 
 async def send_reply(

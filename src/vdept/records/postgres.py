@@ -20,8 +20,10 @@ from .base import (
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
+    FailedJob,
     Lock,
     LockLost,
+    MainFailure,
     Member,
     Message,
     Overview,
@@ -70,15 +72,7 @@ class PostgresRecords:
 
     async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> bool:
         async with self._changing() as db:
-            is_new = await db.fetchval(
-                "insert into requests (id, text, conversation) values ($1, $2, $3) on conflict (id) do nothing returning true",
-                manager.request_id,
-                text,
-                conversation,
-            )
-            if is_new:
-                await _add(db, manager, task)
-            return bool(is_new)
+            return await _create_request(db, text, manager, task, conversation)
 
     async def latest_request(self, conversation: str) -> str | None:
         return await self.pool.fetchval("select id from requests where conversation = $1 order by created_at desc limit 1", conversation)
@@ -337,6 +331,31 @@ class PostgresRecords:
             )
             return [await _deliver(db, message) for message in tell] if changed else []
 
+    async def main_failures(self, repo: str) -> list[MainFailure]:
+        rows = await self.pool.fetch(
+            """select repo, number, jobs, request_id, extract(epoch from now() - created_at)::float8 as seconds_ago
+               from main_failures where repo = $1 order by number desc""",
+            repo,
+        )
+        return [MainFailure(**{**dict(row), "jobs": [FailedJob(*job) for job in json.loads(row["jobs"])]}) for row in rows]
+
+    async def start_for_failure(self, failure: MainFailure, manager: Agent, task: Task, conversation: str | None = None) -> bool:
+        with contextlib.suppress(asyncpg.UniqueViolationError):  # raised past the transaction, so all of it is undone
+            async with self._changing() as db:
+                await _create_request(db, task.instructions, manager, task, conversation)
+                await _add_failure(db, failure)
+                return True
+        return False
+
+    async def tell_about_failure(self, failure: MainFailure, message: Message) -> Task | Message | None:
+        with contextlib.suppress(asyncpg.UniqueViolationError):
+            async with self._changing() as db:
+                await _keep(db, message.recipient)
+                to_send = await _deliver(db, message)
+                await _add_failure(db, failure)
+                return to_send
+        return None
+
     async def start_run(self, run: Run, lock: Lock) -> None:
         async with self._holding(lock) as db:
             await db.execute(
@@ -413,6 +432,28 @@ class PostgresRecords:
 
     async def aclose(self) -> None:
         await self.pool.close()
+
+
+async def _create_request(db: asyncpg.Connection, text: str, manager: Agent, task: Task, conversation: str | None) -> bool:
+    is_new = await db.fetchval(
+        "insert into requests (id, text, conversation) values ($1, $2, $3) on conflict (id) do nothing returning true",
+        manager.request_id,
+        text,
+        conversation,
+    )
+    if is_new:
+        await _add(db, manager, task)
+    return bool(is_new)
+
+
+async def _add_failure(db: asyncpg.Connection, failure: MainFailure) -> None:
+    await db.execute(
+        "insert into main_failures (repo, number, jobs, request_id) values ($1, $2, $3::jsonb, $4)",
+        failure.repo,
+        failure.number,
+        json.dumps(failure.jobs),
+        failure.request_id,
+    )
 
 
 async def _add(db: asyncpg.Connection, agent: Agent, task: Task) -> None:

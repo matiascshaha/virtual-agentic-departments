@@ -18,6 +18,7 @@ from .base import (
     Agent,
     Lock,
     LockLost,
+    MainFailure,
     Member,
     Message,
     Overview,
@@ -41,6 +42,7 @@ class MemoryRecords:
         self._runs: dict[str, Run] = {}
         self._messages: dict[str, Message] = {}
         self._pulls: dict[str, Pull] = {}
+        self._main_failures: list[tuple[MainFailure, float]] = []  # with the time
         self._looked: dict[str, float] = {}  # a pull request's url to when it was last looked at
         self._agents: dict[str, Agent] = {}
         self._tasks: dict[str, Task] = {}
@@ -303,6 +305,22 @@ class MemoryRecords:
             return []
         self._pulls[pull.url] = replace(known, status=pull.status, told=list(pull.told), failed_rounds=pull.failed_rounds)
         return [self._deliver(message) for message in tell]
+
+    async def main_failures(self, repo: str) -> list[MainFailure]:
+        now = time.monotonic()
+        return [replace(failure, seconds_ago=now - at) for failure, at in reversed(self._main_failures) if failure.repo == repo]
+
+    def _save_failure(self, failure: MainFailure) -> bool:
+        if any((known.repo, known.number) == (failure.repo, failure.number) for known, _ in self._main_failures):
+            return False
+        self._main_failures.append((failure, time.monotonic()))
+        return True
+
+    async def start_for_failure(self, failure: MainFailure, manager: Agent, task: Task, conversation: str | None = None) -> bool:
+        return self._save_failure(failure) and await self.create_request(task.instructions, manager, task, conversation)
+
+    async def tell_about_failure(self, failure: MainFailure, message: Message) -> Task | Message | None:
+        return self._deliver(message) if self._save_failure(failure) else None
 
     async def start_run(self, run: Run, lock: Lock) -> None:
         self._check(lock)

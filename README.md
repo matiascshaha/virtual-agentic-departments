@@ -41,6 +41,7 @@ When an agent asks you a question, `vd ask` prints the command to answer it:
 ```sh
 uv run vd reply --to manager-1a2b3c4d5e "Yes, return the build version too"
 uv run vd reply "Also add it to the docs"   # go on with your latest request from this folder, also when it is done
+uv run vd backlog add "Add refunds"     # for later: it starts by itself, see Backlog
 uv run vd status                        # who is working on what, how it went, and the cost
 uv run vd status req-1a2b3c4d5e         # every run of one request
 uv run vd watch                         # the same, live, on http://localhost:4280
@@ -76,7 +77,7 @@ NATS, and the new version does not read them.
 
 ```
 my-dept/
-  project.yaml            the team: repos, agents, routes, relationships, limits, channels
+  project.yaml            the team: repos, agents, routes, relationships, limits, channels, backlog
   agents/<name>.md        one agent: a YAML header, then its system prompt
   environments/           the containers agents run in, when they need more than the base image
   skills/<name>/SKILL.md  your own skills, for the agents that list them
@@ -108,7 +109,8 @@ Main `project.yaml` keys: `repos`, `shared_library` (the repo for code more than
 service uses), `context_repo` (where plans and specs live), `agents`, `routes` (where a
 result goes next), `relationships` (who may message whom; leave it out and anyone can
 message anyone), `limits` (`max_depth` levels of managers, `max_reports` agents at work per manager),
-`channels` (see [Slack](#slack)) and `schedules` (see [Schedules](#schedules)).
+`channels` (see [Slack](#slack)), `schedules` (see [Schedules](#schedules)), `events` (see [Events](#events)),
+`backlog` (see [Backlog](#backlog)) and `daily_limit` (see [Daily limit](#daily-limit)).
 
 ## Slack
 
@@ -195,8 +197,92 @@ The agents do not watch the clock. `uv run vd start-due` starts what is due and 
 - **On another machine:** a line in `crontab -e`, such as `0 2 * * * cd ~/my-dept && uv run vd start-due`.
 
 Running it more often does no harm: a schedule has one request a day, and none before its time. While the last request
-is still open, for example because a pull request waits for you, no new one starts until the next day. Every start
+is still open, for example because a pull request waits for you, no new one starts: the command looks again the next time it runs. Every start
 costs money, like any other request. To stop it, remove the schedule, and in a cluster deploy again.
+
+## Events
+
+An event starts a request without anyone asking. There is one kind so far: a check that fails on the main branch of one of
+your GitHub repos.
+
+```yaml
+events:
+  - when: main-fails
+    target: manager
+    slack_channel: C0123456789   # optional: where it gets a thread, as for a schedule
+```
+
+`uv run vd start-due` looks at the GitHub Actions runs that pushes to main started, and stops again. When a job failed, a manager gets a request with links
+to what failed, and the fix comes as a pull request for you to merge. If main fails already when you turn this on, it
+starts right away.
+
+It is the same command that starts the [schedules](#schedules), but now it has to run every 5 minutes:
+
+- **In a cluster:** nothing to do. The chart gets one more CronJob, `<project>-schedule-often`. It reads `GH_TOKEN` from the
+  [shared secret](#secrets), not from a manager's own.
+- **On a Mac:** use the file from [Schedules](#schedules), but put `<key>StartInterval</key><integer>300</integer>` in place of
+  `StartCalendarInterval` and its list. This one job then starts your schedules too, at most 5 minutes late.
+- **On another machine:** `*/5 * * * * cd ~/my-dept && uv run vd start-due`, also in place of the line for a schedule.
+
+What it does with a failure:
+
+- **One request for one failure.** What fails while a manager works on that request is looked at when it is done, or after 24 hours.
+- **When the fix did not work,** the same manager goes on with its memory.
+- **At most 3 times in 24 hours for each repo.** The third time, the manager is told to explain to you what it could not fix.
+- **Not seen:** other CI services, runs that a push to main did not start, such as nightly ones, and a job that hangs until its `timeout-minutes`,
+  which GitHub reports as cancelled.
+
+Each start costs money, like any other request. Agents read the logs of what failed. On a public repo, others may have
+written part of that text, so mind what your agents can reach ([Secrets](#secrets)). To stop it, remove the event, and in
+a cluster deploy again.
+
+## Backlog
+
+The backlog is your list of goals. The department starts the next one by itself whenever it has room, also while you are
+away. Turn it on in `project.yaml`, then restart `vd run` and `vd slack`. No agent watches the list: `vd start-due`
+starts the next goal, so it has to run every 5 minutes, set up as for [events](#events), and a goal can wait that long:
+
+```yaml
+daily_limit: {usd: 20, time_zone: America/New_York}   # the backlog needs one, see below
+backlog:
+  target: manager
+  at_once: 1                   # goals the agents work on at the same time
+  slack_channel: C0123456789   # optional: where a goal you add in the terminal gets a thread
+```
+
+Write to the app in Slack, or put `vd` in front in the terminal:
+
+| Command | What it does |
+| --- | --- |
+| `backlog` | Shows what is at work, what waits for you, what comes next, and why nothing starts |
+| `backlog add Add refunds to the shop` | Adds a goal at the end |
+| `backlog move 12 1` | Makes goal 12 the next one |
+| `backlog change 12 Add refunds, in euros` | Replaces the text of a goal that has not started |
+| `backlog remove 12` | Takes it off the list. If it has started, its work goes on, and it no longer holds up the others |
+
+In Slack, each goal has its thread. What you write there before it starts is added to the goal, and after that it goes to
+the manager, like in any request.
+
+- **When a goal waits for you,** for an answer or a merge, the next one starts. Once five wait, nothing starts until you
+  take care of one.
+- **Put work that builds on other work in one goal.** A goal cannot wait for another one, but a manager does wait for a
+  merge between the pieces of its own.
+- **You hear about a goal** when it is done, when it fails, or when it needs a decision or a merge from you.
+- **When Claude cannot be reached,** the goal at work tries again every 15 minutes for two hours, and no other one starts.
+
+## Daily limit
+
+Once the department has spent `usd` today, work that it started by itself, from the backlog, a schedule or an event, waits
+until midnight in `time_zone`. Nothing is lost, and you are told once. What you ask for goes on, and so does a goal or a
+scheduled request you write to that day.
+
+- **All work counts,** also what you ask for. The dollars are Claude Code's own estimates at API prices, so with a Claude
+  plan they are not a bill, but still show how much was used.
+- **A day can end above it.** What is under way is finished first. A typical worker's task costs under $1, but one where every
+  try and review reaches its default cap costs about $19.
+- `vd start-due` also sends the work that waited on its way again, up to 5 minutes after midnight. So a daily limit needs it to
+  run every 5 minutes too, set up as for [events](#events).
+- To change it, edit `project.yaml` and restart `vd run` and `vd slack`.
 
 ## Skills and MCP servers
 
@@ -326,7 +412,8 @@ The chart has:
 - NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own);
   agents wait up to `nats.waitSeconds` (300) for it at startup instead of crashing
 - a pod for each channel in `project.yaml`, such as [Slack](#slack)
-- a CronJob for each [schedule](#schedules) in `project.yaml`
+- a CronJob for each [schedule](#schedules) in `project.yaml`, and one that runs every 5 minutes if there are [events](#events),
+  a [backlog](#backlog) or a [daily limit](#daily-limit)
 - a setup job that creates the tables, streams and role queues (`vd setup`) on every install and upgrade
 
 It does not have Postgres: bring your own and put its URL in the secret as `VD_DATABASE`.
@@ -402,8 +489,8 @@ App has more, so agents cannot edit `.github/workflows` with it.
 <https://github.com/settings/personal-access-tokens/new>:
 
 - **Repository access:** only the department's repos (project.yaml) and its context repo.
-- **Permissions:** Contents, Issues and Pull requests read and write; Commit statuses read-only. Add Workflows read and write only
-  if agents should edit `.github/workflows`.
+- **Permissions:** Contents, Issues and Pull requests read and write; Commit statuses read-only. Add Workflows read and write
+  only if agents should edit `.github/workflows`, and Actions read if you use [events](#events).
 - **Expiration:** set one and renew it. A token that expires stops pushes, not the department.
 
 Pushes and pull requests show up as the token's owner; commits keep each agent's name. Any
@@ -512,11 +599,11 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `files.py` | Writing a file in one step |
 | `department/` | Load and check a department, its environments, routes and relationships, and compile the agent registry |
 | `messages/` | The message envelope and subject names |
-| `runtime/` | Running the agents: worker and manager runners, their tools and plan files, the checks and the code review, pull requests |
-| `records/` | Requests, agents, tasks, runs, pull requests, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
+| `runtime/` | Running the agents: worker and manager runners, their tools and plan files, the checks and the code review, pull requests, and what starts by itself: schedules, the backlog and the daily limit |
+| `records/` | Goals, requests, agents, tasks, runs, pull requests, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
 | `backends/` | The bus: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
-| `channels/` | The terminal channel, the Slack channel, the status view and the live page (`vd watch`) |
+| `channels/` | The terminal channel, the Slack channel, the backlog's commands, the status view and the live page (`vd watch`) |
 | `deploy/` | The base image, one image per environment and one per agent; the Helm chart; deploy and ship |
 | `templates/` | The department `vd init` creates, and the chart's fixed templates |
 

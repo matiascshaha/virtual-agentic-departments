@@ -148,13 +148,42 @@ def with_schedule(department, at: str) -> None:
 def test_a_schedule_becomes_a_cron_job_that_follows_the_department(department):
     with_schedule(department, "02:05")
     out, values, _ = generate(department)
-    assert values["schedules"] == {"tidy": {"cron": "5 2 * * *", "timeZone": "Europe/Paris", "target": "manager", "resources": {}}}
+    assert values["schedules"] == {
+        "tidy": {"cron": "5 2 * * *", "timeZone": "Europe/Paris", "target": "manager", "asksGitHub": False, "resources": {}}
+    }
     values["schedules"]["tidy"]["resources"] = {"limits": {"memory": "256Mi"}}
     (out / "values.yaml").write_text(yaml.safe_dump(values))
     with_schedule(department, "13:30")
     _, again, _ = generate(department)
     assert again["schedules"]["tidy"]["cron"] == "30 13 * * *"
     assert again["schedules"]["tidy"]["resources"] == {"limits": {"memory": "256Mi"}}
+
+
+def with_event(department) -> None:
+    project = yaml.safe_load((department / "project.yaml").read_text())
+    project["repos"][0]["url"] = "github.com/acme/backend"
+    (department / "project.yaml").write_text(yaml.safe_dump(project | {"events": [{"when": "main-fails", "target": "manager"}]}))
+
+
+def test_events_get_one_cron_job_every_5_minutes(department):
+    with_schedule(department, "02:05")
+    before = (department / "project.yaml").read_text()
+    with_event(department)
+    _, values, _ = generate(department)
+    often = {"cron": "*/5 * * * *", "timeZone": "Etc/UTC", "target": "manager", "asksGitHub": True, "resources": {}}
+    assert values["schedules"]["often"] == often and values["schedules"]["tidy"]["asksGitHub"]
+    (department / "project.yaml").write_text(before)
+    _, again, _ = generate(department)
+    assert set(again["schedules"]) == {"tidy"} and not again["schedules"]["tidy"]["asksGitHub"]
+
+
+@pytest.mark.parametrize("more", [{}, {"backlog": {"target": "manager"}}])
+def test_a_daily_limit_gets_the_same_cron_job_without_the_github_token(department, more):
+    project = yaml.safe_load((department / "project.yaml").read_text())
+    limit = {"daily_limit": {"usd": 5, "time_zone": "America/New_York"}}
+    (department / "project.yaml").write_text(yaml.safe_dump(project | limit | more))
+    _, values, _ = generate(department)
+    assert set(values["schedules"]) == {"often"} and not values["schedules"]["often"]["asksGitHub"]
 
 
 def test_build_and_push_read_the_registry_from_values(department, monkeypatch):
@@ -254,3 +283,21 @@ def test_helm_fills_the_secret_from_a_manager_only_when_asked(department):
     external = docs["ExternalSecret"]["spec"]
     assert external["target"]["name"] == external["secretStoreRef"]["name"] == "demo-secrets"
     assert external["data"] == [{"secretKey": "ANTHROPIC_API_KEY", "remoteRef": {"key": "anthropic-api-key"}}]
+
+
+@pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
+def test_helm_gives_a_cron_job_the_github_token_only_for_events(department):
+    def variables() -> dict[str, list[str]]:
+        out, _, _ = generate(department, "--registry", "ghcr.io/me")
+        subprocess.run(["helm", "lint", str(out)], check=True)
+        rendered = subprocess.run(["helm", "template", "demo", str(out)], check=True, capture_output=True, text=True).stdout
+        jobs = [d for d in yaml.safe_load_all(rendered) if d and d["kind"] == "CronJob"]
+        containers = {d["metadata"]["name"]: d["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0] for d in jobs}
+        assert all(container["command"] == ["vd", "start-due", "--path", "/dept"] for container in containers.values())
+        return {name: [variable["name"] for variable in container["env"]] for name, container in containers.items()}
+
+    with_schedule(department, "02:05")
+    assert variables() == {"demo-schedule-tidy": ["VD_NATS", "VD_NATS_WAIT", "VD_DATABASE"]}
+    with_event(department)
+    needed = ["VD_NATS", "VD_NATS_WAIT", "VD_DATABASE", "GH_TOKEN"]
+    assert variables() == {"demo-schedule-tidy": needed, "demo-schedule-often": needed}

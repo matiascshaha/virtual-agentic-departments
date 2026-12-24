@@ -1,7 +1,7 @@
 """Validation before shipping (R26).
 
 Checks every agent file, unique names, that every reference exists (routes,
-relationships, channel and schedule targets, repos, environments) and that the department has a manager role.
+relationships, channel, schedule, event and backlog targets, repos, environments) and that the department has a manager role.
 Any error stops build, deploy and run.
 """
 
@@ -13,7 +13,20 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ..github import github_name
-from .config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, Project, Schedule, load_agent, load_environment, load_project
+from .config import (
+    NAME_RE,
+    NAME_RULE,
+    OFTEN,
+    AgentSpec,
+    Backlog,
+    ConfigError,
+    Project,
+    Schedule,
+    WorkEvent,
+    load_agent,
+    load_environment,
+    load_project,
+)
 from .environments import ENVIRONMENTS_DIR, Environment
 from .mcp_servers import OWN_SERVER
 from .routing import HUMAN
@@ -58,18 +71,40 @@ def _schedule_problems(schedule: Schedule, project: Project, agents: dict[str, A
     problems = []
     if not NAME_RE.match(schedule.name):
         problems.append(f"name {schedule.name!r} {NAME_RULE}")
+    if schedule.name == OFTEN:
+        problems.append(f"the name {OFTEN!r} is taken: the chart uses it for the CronJob that runs every 5 minutes")
     if len(project.project) + len(schedule.name) > MAX_SCHEDULE_NAMES:
         problems.append(f"its name and the project's are together longer than {MAX_SCHEDULE_NAMES} characters, too long for a CronJob")
+    return problems + _time_zone_problems(schedule.time_zone) + _start_problems(schedule, project, agents)
+
+
+def _backlog_problems(backlog: Backlog, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
+    problems = [] if project.daily_limit else ["needs a daily_limit, because goals start while nobody is watching (R62)"]
+    return problems + _start_problems(backlog, project, agents)
+
+
+def _time_zone_problems(time_zone: str) -> list[str]:
     try:
-        ZoneInfo(schedule.time_zone)
+        ZoneInfo(time_zone)
     except (OSError, ValueError, LookupError):
-        problems.append(f"time_zone {schedule.time_zone!r} is not a time zone such as America/New_York")
-    target = agents.get(schedule.target)
-    if schedule.target not in project.agents:
-        problems.append(f"target {schedule.target!r} is not a listed agent")
+        return [f"time_zone {time_zone!r} is not a time zone such as America/New_York"]
+    return []
+
+
+def _event_problems(event: WorkEvent, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
+    problems = _start_problems(event, project, agents)
+    if not any(github_name(repo.url) for repo in project.repos if repo.name != project.context_repo):
+        problems.append(f"{event.when} needs a repo on GitHub")
+    return problems
+
+
+def _start_problems(item: Schedule | WorkEvent | Backlog, project: Project, agents: dict[str, AgentSpec]) -> list[str]:
+    problems, target = [], agents.get(item.target)
+    if item.target not in project.agents:
+        problems.append(f"target {item.target!r} is not a listed agent")
     elif target and not target.is_manager:
-        problems.append(f"target {schedule.target!r} must be a manager (R39)")
-    if schedule.slack_channel and not any(channel.adapter == "slack" for channel in project.channels):
+        problems.append(f"target {item.target!r} must be a manager")
+    if item.slack_channel and not any(channel.adapter == "slack" for channel in project.channels):
         problems.append("slack_channel needs the slack adapter under channels")
     return problems
 
@@ -161,6 +196,19 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
         issues.append(Issue("project.yaml schedules", "two schedules have the same name"))
     for i, schedule in enumerate(project.schedules):
         issues += [Issue(f"project.yaml schedules[{i}]", problem) for problem in _schedule_problems(schedule, project, active)]
+    if project.starts_often and len(project.project) + len(OFTEN) > MAX_SCHEDULE_NAMES:
+        issues.append(
+            Issue("project.yaml project", f"the name is longer than {MAX_SCHEDULE_NAMES - len(OFTEN)} characters, too long for a CronJob")
+        )
+    if len({event.when for event in project.events}) != len(project.events):
+        issues.append(Issue("project.yaml events", "two entries have the same `when`"))
+    for i, event in enumerate(project.events):
+        issues += [Issue(f"project.yaml events[{i}]", problem) for problem in _event_problems(event, project, active)]
+
+    if project.daily_limit:
+        issues += [Issue("project.yaml daily_limit", problem) for problem in _time_zone_problems(project.daily_limit.time_zone)]
+    if project.backlog:
+        issues += [Issue("project.yaml backlog", problem) for problem in _backlog_problems(project.backlog, project, active)]
 
     environment_files = sorted([*(root / ENVIRONMENTS_DIR).glob("*.yaml"), *(root / ENVIRONMENTS_DIR).glob("*.Dockerfile")])
     environments = _load_environments(environment_files, issues)

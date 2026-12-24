@@ -53,6 +53,12 @@ async def send_message(backend: Backend, names: Names, managers: Collection[str]
     await backend.records.mark_message_sent(message.id)
 
 
+async def tell_person_once(backend: Backend, names: Names, message: Message) -> None:
+    """Something VD itself has to say, in the name of an agent. The same id is told once, however often it is said."""
+    if await backend.records.add_notice(message):
+        await send_saved(backend, names, (), message)
+
+
 async def send_saved(backend: Backend, names: Names, managers: Collection[str], item: Task | Message) -> None:
     """Send what was just saved. If that fails, a running manager sends it later."""
     try:

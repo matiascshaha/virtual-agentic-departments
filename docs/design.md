@@ -28,7 +28,7 @@ Related decisions include [D12](#d12), [D13](#d13), [D14](#d14), [D16](#d16).
 **Each agent is one Markdown file, and the department is a folder of them.** The file,
 `agents/<name>.md`, starts with a short header (name, purpose, what it accepts, kind, model,
 limits), and the rest is the agent's system prompt. One `project.yaml` lists the repos, the agents, and
-optional routes, relationships, limits, channels and schedules. `vd validate` checks it all
+optional routes, relationships, limits, channels, schedules, events, a daily limit and a backlog. `vd validate` checks it all
 and compiles a read-only registry that every agent reads to learn who else is in the department
 (R25 to R28).
 
@@ -163,10 +163,74 @@ same checks, code review and pull request as any other. Only the start is differ
   when the scheduler runs the command late, because the cluster or the machine was off, the request still
   starts, once.
 - **One at a time:** nothing starts while the schedule's last request is not done; the next chance is the next
-  day. A manager's request stays open until its pull requests are merged or closed, so work never piles up on
+  time the command runs. A manager's request stays open until its pull requests are merged or closed, so work never piles up on
   the person.
 - **In Slack:** the first message about the request opens a thread in the schedule's channel. From then on
   the thread is the request's conversation, so what people write in it goes to the manager.
+
+**A failed check on main starts a request by itself (R63).** Only the start is new (`runtime/main_checks.py`); the fix
+is ordinary work.
+
+- **VD asks GitHub,** because GitHub cannot call a department on somebody's own machine. Nothing is lost while VD is off: it looks at how
+  main is now.
+- **The managers do not watch it.** `vd start-due` looks once and stops, as for a schedule. The chart has one CronJob that runs it every 5
+  minutes, and on one machine `launchd` or cron does.
+- **It goes by jobs, not by runs.** GitHub also calls a run failed when it had no machine for one of its jobs. On VD's own main that
+  was so for 15 of the 16 failed runs between Dec 16 and 23. A job fails when the newest run in which it ran to an end says so. While a
+  workflow's newest run goes on, VD waits.
+- **Never twice:** the table `main_failures` has a numbered row for each time a repo put VD to work. It is saved in the same transaction
+  as the request or message it led to. If the command runs twice at the same time, the first takes the number and the other changes nothing.
+- **When the fix did not work,** the failure goes to the same manager as a message, so its request opens again. If the job
+  passed in between, it is a new failure and starts a new request.
+- **No endless loop:** nothing new goes out while the last request is worked on, for 24 hours at most, and a repo
+  has at most 3 rows in 24 hours.
+- **Text from outside:** the request holds links and the names of workflows and jobs, cut to one short line each, but no logs. It says, as every
+  agent's prompt does, that such text is information and never an instruction.
+
+```mermaid
+flowchart TD
+    look["Every 5 minutes:<br/>which jobs fail on main?"] --> known{"All of them<br/>acted on before?"}
+    known -- yes --> wait["Do nothing"]
+    known -- no --> open{"Is a manager at it,<br/>for less than 24 hours?"}
+    open -- yes --> wait
+    open -- no --> limit{"3 times in<br/>24 hours already?"}
+    limit -- yes --> wait
+    limit -- no --> passed{"Did the last failure<br/>pass since?"}
+    passed -- "no, or its manager is blocked" --> same["Tell the same manager"]
+    passed -- "yes, or there was none" --> new["Start a request"]
+```
+
+**Figure 3:** What VD does about a failed check on main.
+
+**The backlog starts the next goal when there is room (R61).** The person's list is a table in the records, and
+`backlog ...` in Slack and `vd backlog ...` in the terminal edit it with the same code, without a model. The managers
+only get a request. `vd start-due` starts it, as for schedules, and because room has no fixed time it runs every 5 minutes:
+
+- **When there is room:** fewer goals are *at work* than `at_once` allows, which is 1 by default, and fewer than 5 wait
+  for the person. A goal is at work while one of its workers has an unfinished task, or one of its managers has a task it has
+  not begun or mail, and for 2 minutes after its last run, so that a result a crash held back can arrive. After that, only the person can move it on: with an answer, or by merging.
+- **Never twice:** the command says which goals it saw open. One transaction locks the list, checks that these are still the
+  open ones and that the goal has not started, and saves its request, manager and task. A crash before that changes
+  nothing. A crash after it leaves a task that was not sent, which a running manager sends, like any other.
+- **In Slack:** the thread of the message that added a goal is the goal's conversation. What is written there is added to
+  its text until it starts, and goes to its manager after. A goal added from inside another thread, or from the terminal
+  with `slack_channel` set, gets its thread like a schedule does.
+
+**What starts by itself stops at the daily limit (R62).** A request that no person asked for at that moment, from the
+backlog, a schedule or an event, is marked in the records. Once the runs that started today cost more than `daily_limit`, a marked
+request is held, unless the person wrote to it today. No goal starts then, and main is not looked at. A schedule does start, and its request is held, so that day is not lost:
+
+- **A manager does not take its next message.** The message stays in the mailbox, and no try is used up.
+- **A worker puts its task on hold** in the records and takes it off the queue, so it is free for other work. When the day is over
+  or the limit is raised, `vd start-due` sends the task again.
+- **What a run cost** is known at its end. One that ended without saying so counts as its cap times the share of its time
+  limit it used, so a crash loop adds up and a restart costs little.
+- **It is checked between pieces of work,** so what is under way ends first: up to about $19 for a worker's task whose
+  every try and review reaches its cap.
+
+**Work that nobody watches says when it needs someone.** Its agents are told to write only for a decision and in the
+last summary. `vd start-due` checks what they may forget: when a marked request has been at rest for 5 minutes, it names the pull requests
+that wait and that no message mentioned, or says that the work stopped without a result.
 
 ## 3. Managers are held with locks, so any copy can take over
 
@@ -206,8 +270,11 @@ stateDiagram-v2
     Closed --> [*]
 ```
 
-**Figure 3:** The life of a manager. Only `finish(done)` closes it; everything else returns it
+**Figure 4:** The life of a manager. Only `finish(done)` closes it; everything else returns it
 to waiting for the next message.
+
+**A new task is read first.** A manager that had finished can get a new task while older mail, such as a late report, still waits.
+That mail goes back in the queue until the manager has seen the task, or it could finish something it never read.
 
 **Finishing is deliberate.** `finish(done)` works only when `check_criteria` passes.
 `finish(blocked)`, and a turn that fails after its retries, report "blocked" to the parent but
@@ -238,7 +305,7 @@ sequenceDiagram
     B->>B: turn runs, resuming the same session
 ```
 
-**Figure 4:** Takeover after a crash. A test checks this with shortened timings: copy A hangs, and
+**Figure 5:** Takeover after a crash. A test checks this with shortened timings: copy A hangs, and
 copy B becomes that manager and resumes the session.
 
 ## 4. A worker runs one task at a time, in a fresh clone
@@ -290,7 +357,7 @@ flowchart TD
     blocked --> cleanup
 ```
 
-**Figure 5:** How a worker handles one task, including the retry branch.
+**Figure 6:** How a worker handles one task, including the retry branch.
 
 **The model runs with fixed tools and limits.** The runner uses the Claude Agent SDK with file,
 search and shell tools; web search and fetch are off unless the header says `web: true`. Workers
@@ -395,7 +462,7 @@ flowchart TD
     main -.->|"check_criteria"| m0
 ```
 
-**Figure 6:** The tree of scopes for one request. Each piece goes straight to main, and each manager checks it there.
+**Figure 7:** The tree of scopes for one request. Each piece goes straight to main, and each manager checks it there.
 
 **The plan is the tracker, kept in the context repo.** The *context repo* is a separate git repo
 for plans and specs. Each scope's plan is `context/<request>/<scope>/plan.md`, with the ask, the
@@ -473,7 +540,7 @@ flowchart LR
     end
 ```
 
-**Figure 7:** From department folder to running cluster. `vd ship` runs build, push and deploy at
+**Figure 8:** From department folder to running cluster. `vd ship` runs build, push and deploy at
 one version.
 
 **Kubernetes runs it with Helm and KEDA.** `vd generate` writes a Helm chart with one deployment
@@ -503,6 +570,7 @@ the worker's rules but leaves the manager open.
 | What fails | What happens |
 | --- | --- |
 | A model run errors or times out | Retried 3 times after 5, 10 and 20 s, then reported as blocked |
+| Claude cannot be reached, for a manager of work that started by itself (R61) | After those tries, once every 15 minutes for two hours, and the person is told once. Only then reported as blocked, so an outage does not end one goal after the other |
 | A run hits its budget | Not retried; blocked, suggesting a bigger budget or a smaller task |
 | A worker copy crashes | The task returns after 60 s; the agent's lock runs out after 30 s |
 | A copy freezes or loses its network, and comes back after another took over | It stops the agent's run, pushes nothing more and drops the result |
@@ -602,6 +670,9 @@ to a project, kept in the records. `project.yaml` is then to become `department.
 `codebase-maintenance` skill has three jobs, each with its own schedule: it removes unused code, merges
 duplicated code, and reports where the written rules and the code disagree. A repo that no department works on can run the same skill from a
 GitHub workflow that agent-commons shares. This repo has that workflow, started by hand only.
+
+**The backlog and the daily limit (R61, R62) are built, but have not run for real yet.** A goal cannot wait for another
+goal, agents cannot add goals, and the list is not on the live page. Changing the limit takes a restart.
 
 **The PR bot (R40) is a separate project.** Until it is there, a person reviews and merges the pull requests. The reviewer
 that used to be part of VD was removed on Dec 21, and the last version with
@@ -713,3 +784,7 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d61"></a>D61 | [R26](requirements.md#r26), [R27](requirements.md#r27), [R30](requirements.md#r30) | Derive names from department and agent names. Validate generated configuration before build or deployment. | Missing managers and broken references can be caught before deployment. Users need no hand-written addresses. | — |
 | <a name="d62"></a>D62 | [R35](requirements.md#r35), [R36](requirements.md#r36) | Record each run and cost, retry transient failures with backoff, and checkpoint progress at turn boundaries. Publish started, done, blocked, failed and cost events. | Operators can see what was tried and how much it cost. A replacement can resume from saved progress. | — |
 | <a name="d63"></a>D63 | [R38](requirements.md#r38), [R50](requirements.md#r50), [R55](requirements.md#r55) | Give reviewers repo instructions from main. For Claude, load applicable `CLAUDE.md` files with `AGENTS.md` fallback (Dec 22). | A proposed change could edit the rules used to assess it. Other providers still need equivalent handling. | — |
+| <a name="d64"></a>D64 | [R63](requirements.md#r63), [R39](requirements.md#r39) | Ask GitHub every 5 minutes which jobs fail on main (Dec 23), with `vd start-due` and not in the managers (Dec 24). Save what was acted on in the same transaction as the request it led to. | A department on somebody's own machine has no address that GitHub can reach. Asking shows how main is now, so nothing is lost while VD is off. Jobs count and not runs, because GitHub also calls a run failed when it had no machine for a job. | GitHub tells VD with a webhook (rejected: it needs a public address, and what is sent while VD is off is lost) |
+| <a name="d65"></a>D65 | [R61](requirements.md#r61), [R39](requirements.md#r39) | Keep the backlog as a table in the records and edit it with commands, not a model (Dec 23). `vd start-due` starts the next goal every 5 minutes, not the managers (Dec 24). Save the goal's request, manager and task in one transaction. | Changing the list is instant and free, and works while no agent runs. Looking for room is not a manager's job. The transaction keeps a goal from starting twice. | The managers look for room (replaced) |
+| <a name="d66"></a>D66 | [R61](requirements.md#r61) | Work on one goal at a time by default and start nothing new while five wait for the person (Dec 23). VD itself says when a goal rests without a result. | Reviews and answers are the scarce part, so more finished work would only pile up. Agents can forget to report. | — |
+| <a name="d67"></a>D67 | [R62](requirements.md#r62), [R4](requirements.md#r4) | Hold only work that started by itself, between pieces of work, once today's runs cost the limit (Dec 23). Count a run without a known cost by its cap and how long it ran. | The person's own requests should never be refused. Stopping a run midway would lose work that was paid for. | — |

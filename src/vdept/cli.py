@@ -1,4 +1,4 @@
-"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, slack, github-token, status, watch, dev-server."""
+"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, backlog, slack, github-token, status, watch, dev-server."""
 
 from __future__ import annotations
 
@@ -429,15 +429,22 @@ async def _watch(stream: AsyncGenerator[Envelope], backend: Backend, request_id:
 
 @app.command("start-due")
 def start_due(path: Path = PathArg, nats_url: str = NatsOpt, database: str = DatabaseOpt) -> None:
-    """Start the schedules in project.yaml that are due, then stop. For the scheduler of this computer or cluster (R39)."""
-    from .runtime import schedules
+    """Start what is due, then stop: schedules (R39), the backlog (R61) and events (R63). For the scheduler of this computer or cluster."""
+    from .department.validate import validate
+    from .runtime import backlog, main_checks, schedules
 
+    dept, issues = validate(path.resolve())
+    if dept is None:
+        _fail(f"Validation failed ({len(issues)} error(s)). Run `vd validate`.")
+    managers = [name for name, spec in dept.agents.items() if spec.is_manager]
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     async def main() -> None:
         project, names, backend = await _bus(path.resolve(), nats_url, database)
         try:
             started = await schedules.start_due(project, backend, names)
+            started += await main_checks.start_failing(project, backend, names, managers)
+            started += await backlog.go_on(project, backend, names, managers)
         finally:
             await backend.close()
         typer.echo(f"Started {', '.join(started)}." if started else "Nothing to start.")
@@ -483,6 +490,39 @@ def reply(
 
 
 @app.command()
+def backlog(
+    words: list[str] = typer.Argument(None, help="Nothing to see the list, or: add <goal>, change 12 <goal>, move 12 1, remove 12."),
+    path: Path = PathArg,
+    nats_url: str = NatsOpt,
+    database: str = DatabaseOpt,
+) -> None:
+    """The goals that VD works through by itself, one after the other: see, add, change, move or remove them (R61)."""
+    from .channels.backlog import BacklogCommands, parse
+    from .department.validate import validate
+
+    dept, issues = validate(path.resolve())
+    if dept is None:
+        _fail(f"Validation failed ({len(issues)} error(s)). Run `vd validate`.")
+    managers = [name for name, spec in dept.agents.items() if spec.is_manager]
+
+    async def main() -> None:
+        project, _, backend = await _bus(path.resolve(), nats_url, database)
+        commands, command = BacklogCommands(backend, project, managers, start="vd backlog"), parse(" ".join(words or []))
+        thread = project.backlog and project.backlog.conversation
+        try:
+            answer = await commands.answer(command, thread)
+        finally:
+            await backend.close()
+        if command is None:
+            _fail(answer)
+        typer.echo(answer)
+        if command.name == "add" and not thread:
+            typer.echo("`vd backlog` shows how it is doing. To hear of it in Slack, add it there or set backlog.slack_channel.")
+
+    asyncio.run(main())
+
+
+@app.command()
 def slack(path: Path = PathArg, nats_url: str = NatsOpt, database: str = DatabaseOpt) -> None:
     """Connect the department to Slack, until Ctrl-C: people write to it there, and its answers come back in the thread (R31)."""
     from slack_sdk.errors import SlackApiError
@@ -510,7 +550,7 @@ def slack(path: Path = PathArg, nats_url: str = NatsOpt, database: str = Databas
         names = Names(dept.project.project)
         backend = await _connect(nats_url, database, names)
         try:
-            channel, client = await connect(backend, names, managers, target, os.environ[BOT_TOKEN], os.environ[APP_TOKEN])
+            channel, client = await connect(backend, dept.project, managers, target, os.environ[BOT_TOKEN], os.environ[APP_TOKEN])
         except SlackApiError as e:
             await backend.close()
             _fail(f"Slack refused a token ({e.response['error']}). Check {BOT_TOKEN} (xoxb-...) and {APP_TOKEN} (xapp-...).")

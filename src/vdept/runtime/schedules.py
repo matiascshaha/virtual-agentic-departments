@@ -21,7 +21,8 @@ log = logging.getLogger("vdept")
 async def start_due(project: Project, backend: Backend, names: Names) -> list[str]:
     """Start the schedules whose time has passed today, unless the last request of one is still open. Returns the new requests.
 
-    The id holds the date, so however often this runs, a schedule has one request a day.
+    The id holds the date, so however often this runs, a schedule has one request a day. At the daily limit it starts too, and
+    waits like other work (R62): tomorrow, today's would be forgotten.
     """
     started = []
     for schedule in project.schedules:
@@ -34,7 +35,6 @@ async def start_due(project: Project, backend: Backend, names: Names) -> list[st
         if last and await backend.records.request_status(last) != "done":
             log.info("%s does not start: %s is still open", schedule.name, last)
             continue
-        conversation = f"slack-channel:{schedule.slack_channel}" if schedule.slack_channel else None
-        await send_request(backend, names, schedule.target, schedule.request, "schedule", conversation, request_id)
+        await send_request(backend, names, schedule.target, schedule.request, "schedule", schedule.conversation, request_id, by_itself=True)
         started.append(request_id)
     return started

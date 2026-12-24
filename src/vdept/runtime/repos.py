@@ -38,7 +38,7 @@ async def project_repos(project: Project) -> dict[str, Repo]:
     context, place = repos.get(project.context_repo), f"github.com/{project.github_org}"
     if context is None:
         raise GitError(
-            f"There is no repo {project.context_repo!r} in {place} that VD can use. The agents keep their plans there. `vd github-token` makes it, if the GitHub App may create repos. Or create it, private, at "
+            f"There is no repo {project.context_repo!r} in {place} that VD can use. The agents keep their plans there. Create it, private, at "
             f"https://github.com/organizations/{project.github_org}/repositories/new, and give VD access to it: for a GitHub App that is not "
             "installed on all repos, on the App's installation page."
         )

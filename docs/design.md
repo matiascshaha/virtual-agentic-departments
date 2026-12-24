@@ -575,9 +575,9 @@ to scan each change for secrets before it pushes it (R58).
 projects, each with its own repos, requests and records, and each channel maps its places, such as a Slack workspace,
 to a project, kept in the records. `project.yaml` is then to become `department.yaml`, which holds only the team (R13).
 
-**The nightly cleanup (R39) is built, and has run for real once, without its skill.** It starts with unused code only: the
-`codebase-maintenance` skill also merges duplicated code and compares the written rules with the code, and
-those jobs come after the first proves useful. A repo that no department works on can run the same skill from a
+**The nightly cleanup (R39) is built, and has run for real once, without its skill.** The
+`codebase-maintenance` skill has three jobs, each with its own schedule: it removes unused code, merges
+duplicated code, and reports where the written rules and the code disagree. A repo that no department works on can run the same skill from a
 GitHub workflow that agent-commons shares. This repo has that workflow, started by hand only.
 
 **The PR bot (R40) is a separate project.** Until it is there, a person reviews and merges the pull requests. The reviewer

@@ -150,18 +150,21 @@ outbox, so what agents say while it is down is posted when it is back. If a mess
 the person is told in the thread. A request that starts inside a thread brings the earlier messages of
 that thread along, so an answer to something an agent posted there by itself makes sense.
 
-**A schedule starts a request by itself (R39).** The nightly cleanup is ordinary work: a manager gets the
+**A schedule starts a request every day (R39).** The nightly cleanup is ordinary work: a manager gets the
 request, gives each repo to a worker with the `codebase-maintenance` skill, and the change goes through the
 same checks, code review and pull request as any other. Only the start is different:
 
-- **Who looks at the clock:** the sweep of the manager role the schedule names, every 10 seconds in every
-  copy. So there is no extra process to run or keep alive, and that role must be always on.
-- **Never twice:** the request's id is made from the schedule's name and the date. When several copies are
-  due at once, one saves the request and the others find the id taken.
-- **Missed nights:** a schedule is due when today's time has passed and today's request does not exist. If
-  the machine was off at 02:00, it starts once, when the machine is back.
-- **One at a time:** nothing starts while the schedule's last request is not done. A manager's request stays
-  open until its pull requests are merged or closed, so work never piles up on the person.
+- **Who looks at the clock:** not VD. `vd start-due` sends the requests that are due and stops, and the
+  scheduler of the place VD runs in calls it: a Kubernetes CronJob for each schedule, which `vd generate`
+  makes, or `launchd` or cron on one machine. The managers only get a request.
+- **Never twice:** the request's id is made from the schedule's name and the date. If the command runs more
+  than once, or twice at the same time, the id is taken.
+- **Missed nights:** a schedule is due when today's time has passed and today's request does not exist. So
+  when the scheduler runs the command late, because the cluster or the machine was off, the request still
+  starts, once.
+- **One at a time:** nothing starts while the schedule's last request is not done; the next chance is the next
+  day. A manager's request stays open until its pull requests are merged or closed, so work never piles up on
+  the person.
 - **In Slack:** the first message about the request opens a thread in the schedule's channel. From then on
   the thread is the request's conversation, so what people write in it goes to the manager.
 
@@ -595,9 +598,9 @@ to scan each change for secrets before it pushes it (R58).
 projects, each with its own repos, requests and records, and each channel maps its places, such as a Slack workspace,
 to a project, kept in the records. `project.yaml` is then to become `department.yaml`, which holds only the team (R13).
 
-**The nightly cleanup (R39) is built, but has not run for real yet.** It starts with unused code only: the
-`codebase-maintenance` skill also merges duplicated code and compares the written rules with the code, and
-those jobs come after the first proves useful. A repo that no department works on can run the same skill from a
+**The nightly cleanup (R39) is built, and has run for real once, without its skill.** The
+`codebase-maintenance` skill has three jobs, each with its own schedule: it removes unused code, merges
+duplicated code, and reports where the written rules and the code disagree. A repo that no department works on can run the same skill from a
 GitHub workflow that agent-commons shares. This repo has that workflow, started by hand only.
 
 **The PR bot (R40) is a separate project.** Until it is there, a person reviews and merges the pull requests. The reviewer
@@ -702,7 +705,7 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d53"></a>D53 | [R3](requirements.md#r3), [R45](requirements.md#r45), [R49](requirements.md#r49) | Use direct messages and manager-only announcements. Record lasting decisions in the plan. | Late joiners miss live broadcasts. Shared boards risk amplifying a wrong conclusion. See [multi-agent governance](https://www.anthropic.com/research/multi-agent-governance). | — |
 | <a name="d54"></a>D54 | [R33](requirements.md#r33), [R49](requirements.md#r49), [R51](requirements.md#r51) | Treat a code dependency as ready when merged to main (Dec 19). Run scope-wide commands at scope completion, after piece-level gates (Dec 20). | A waiting team can use merged code. Scope commands can fail while other pieces are still unfinished. | — |
 | <a name="d55"></a>D55 | [R40](requirements.md#r40), [R47](requirements.md#r47), [R51](requirements.md#r51) | Read GitHub for PR events about once per minute while a manager runs (Dec 22). | The external bot only needs to interact with GitHub. VD also sees human comments and can resume the original author. | — |
-| <a name="d56"></a>D56 | [R38](requirements.md#r38), [R39](requirements.md#r39) | Schedule nightly work in VD using the `codebase-maintenance` skill from agent-commons (Dec 23). The first stage covers unused code. | Replacing the brief per-repo workflow avoids storing a Claude token on GitHub for every project. Repos outside VD can still use the standalone workflow. | — |
+| <a name="d56"></a>D56 | [R38](requirements.md#r38), [R39](requirements.md#r39) | Schedule nightly work in VD using the `codebase-maintenance` skill from agent-commons (Dec 23). `vd start-due` sends the requests, run by a Kubernetes CronJob per schedule or by the machine's own scheduler, and unused code, duplicated code and written rules each have a schedule (Dec 24). | Replacing the brief per-repo workflow avoids storing a Claude token on GitHub for every project. Watching the clock is not a manager's job; it was for a few hours on Dec 23. Repos outside VD can still use the standalone workflow. | — |
 | <a name="d57"></a>D57 | [R12](requirements.md#r12), [R14](requirements.md#r14), [R60](requirements.md#r60) | Keep one `requirements.md` in each project's context repo. Managers maintain it with the `requirements-doc` skill (Dec 22). | Concurrent requests see new requirements before planning. Removing dropped requests prevents stale instructions. Compliance currently relies on agent instructions. | — |
 | <a name="d58"></a>D58 | [R36](requirements.md#r36), [R44](requirements.md#r44), [R48](requirements.md#r48) | Use PostgreSQL locally and in deployments (Dec 18). `vd dev-server` starts an installed server or the official Docker image. | Local runs exercise the deployed record model. History stays until deleted. See [local setup](database.md#8-postgres-on-your-own-machine) and [self-hosted Managed Agents](https://platform.claude.com/docs/en/managed-agents/self-hosted). | — |
 | <a name="d59"></a>D59 | [R2](requirements.md#r2), [R6](requirements.md#r6), [R31](requirements.md#r31), [R47](requirements.md#r47) | Use a channel adapter per platform. In Slack a thread is a conversation. An agent ID prefix addresses a specific agent, e.g. `worker-1a2b3c4d5e: yes`. Configure the adapter, manager and Kubernetes secret in the team definition. | People can reply without looking up IDs while retaining the option to reach a particular worker. Only Slack direct messages have been used in a real workspace. Agents that need Slack tools use the agent-commons Slack plugin with the bot token. | — |

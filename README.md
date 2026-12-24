@@ -158,20 +158,45 @@ pull request per repo:
 
 ```yaml
 schedules:
-  - name: maintenance
+  - name: dead-code
     at: "02:00"                  # with the quotes
     time_zone: America/New_York
-    target: manager              # a manager that is always on
+    target: manager
     slack_channel: C0123456789   # optional: where it gets a thread. Needs the Slack channel above
-    request: Do the dead-code job of the codebase-maintenance skill on each of our repos.
+    request: Have a worker do the dead-code job of the codebase-maintenance skill on each of our repos. Do not do it yourself.
 ```
 
-The worker needs the skill the request names, and a new department's worker has this one. For the Slack channel, add
+That skill has two more jobs, `duplicates` (merges duplicated code) and `written-rules` (reports where the docs and the
+code disagree). Give each its own schedule, an hour apart, because they share one record.
+
+The worker needs the skill the request names, and a new department's worker has this one. Say that a worker does it:
+a manager does a small job itself, and it does not have the skill. For the Slack channel, add
 the app to it and copy its id from the bottom of the channel's details.
 
-While the last request is still open, for example because a pull request waits for you, no new one starts. When the
-department was off at that time, it starts once it is back. So a schedule you add after its time today starts
-right away. Every start costs money, like any other request. To stop it, remove the schedule and restart `vd run`.
+The agents do not watch the clock. `uv run vd start-due` starts what is due and stops, and something has to run it:
+
+- **In a cluster:** nothing to do. The chart has a CronJob for each schedule. It needs Kubernetes 1.27 or later.
+- **On a Mac:** save this as `~/Library/LaunchAgents/my-dept.schedule.plist`, with your own folder and times, then run
+  `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/my-dept.schedule.plist`. The time is in the Mac's own time zone.
+  ```xml
+  <?xml version="1.0" encoding="UTF-8"?>
+  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  <plist version="1.0"><dict>
+    <key>Label</key><string>my-dept.schedule</string>
+    <key>ProgramArguments</key>
+    <array><string>/bin/zsh</string><string>-lc</string><string>cd ~/my-dept &amp;&amp; VD_NATS_WAIT=300 uv run vd start-due</string></array>
+    <key>StartCalendarInterval</key>
+    <array>  <!-- one <dict> for each schedule's time -->
+      <dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>0</integer></dict>
+    </array>
+    <key>RunAtLoad</key><true/>  <!-- makes up for a time when the Mac was off -->
+  </dict></plist>
+  ```
+- **On another machine:** a line in `crontab -e`, such as `0 2 * * * cd ~/my-dept && uv run vd start-due`.
+
+Running it more often does no harm: a schedule has one request a day, and none before its time. While the last request
+is still open, for example because a pull request waits for you, no new one starts until the next day. Every start
+costs money, like any other request. To stop it, remove the schedule, and in a cluster deploy again.
 
 ## Skills and MCP servers
 
@@ -301,6 +326,7 @@ The chart has:
 - NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own);
   agents wait up to `nats.waitSeconds` (300) for it at startup instead of crashing
 - a pod for each channel in `project.yaml`, such as [Slack](#slack)
+- a CronJob for each [schedule](#schedules) in `project.yaml`
 - a setup job that creates the tables, streams and role queues (`vd setup`) on every install and upgrade
 
 It does not have Postgres: bring your own and put its URL in the secret as `VD_DATABASE`.

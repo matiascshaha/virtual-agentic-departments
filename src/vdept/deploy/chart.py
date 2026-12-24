@@ -17,6 +17,7 @@ from typing import Any
 
 import yaml
 
+from ..department.config import Schedule
 from ..department.validate import Department
 from ..messages.naming import Names
 
@@ -91,7 +92,13 @@ def default_values(dept: Department, version: str, registry: str | None) -> dict
         "keda": {"enabled": True, "pollingInterval": 15, "lagThreshold": 1},
         "agents": agents,
         "channels": {c.adapter: {"target": c.target, "secret": c.credentials, "resources": {}} for c in dept.project.channels},
+        "schedules": {s.name: _cron_job(s) for s in dept.project.schedules},
     }
+
+
+def _cron_job(schedule: Schedule) -> dict[str, Any]:
+    hour, minute = schedule.at.split(":")
+    return {"cron": f"{int(minute)} {int(hour)} * * *", "timeZone": schedule.time_zone, "target": schedule.target, "resources": {}}
 
 
 def _merge(generated: Any, existing: Any) -> Any:
@@ -125,6 +132,12 @@ def merge_values(generated: dict[str, Any], existing: dict[str, Any] | None, reg
     values["channels"] = {
         name: _merge(spec, existing_channels.get(name) or {}) | {key: spec[key] for key in ("target", "secret")}
         for name, spec in generated["channels"].items()
+    }
+    # And for its schedules.
+    existing_schedules = existing.get("schedules") or {}
+    values["schedules"] = {
+        name: _merge(spec, existing_schedules.get(name) or {}) | {key: spec[key] for key in ("cron", "timeZone", "target")}
+        for name, spec in generated["schedules"].items()
     }
     return values
 

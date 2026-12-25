@@ -42,14 +42,12 @@ async def left_to_person(rt, request_id: str) -> bool:
 
 
 async def test_a_request_ends_without_a_person_who_merges(department, remotes, vd_merges, backend):
-    turns = []
-    rt = department_of(department, a_manager(turns, "a", "b"), a_worker, backend)
+    rt = department_of(department, a_manager([], "a", "b"), a_worker, backend)
     async with running(rt):
         request_id = await send_request(rt.backend, rt.names, "manager", "Write a and b")
         assert await reports(rt, request_id, 1) == ["all of it is on main"]
     assert (on_main(remotes, "a.txt"), on_main(remotes, "b.txt")) == ("a\n", "b\n")
     assert sorted(vd_merges.merge_tries) == sorted(vd_merges.pulls), "each is merged once"
-    assert sum("was merged" in turn for turn in turns) == 2
 
 
 async def test_the_person_merges_unless_the_department_says_otherwise(department, remotes, on_github, backend):

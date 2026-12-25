@@ -104,6 +104,8 @@ class Message:
 
 
 GONE = "gone"  # the key of that news
+VD_MERGES = "vd-merges"  # the same for: VD merges it, and not the person (runtime/merging.py)
+FOR_PERSON = "for-person"  # and for: VD would, but this one is for the person after all
 
 
 @dataclass
@@ -120,11 +122,17 @@ class Pull:
     is_held: bool = False  # we made it a draft, because what was pushed last did not pass
     told: list[str] = field(default_factory=list)  # keys of the news that was told
     failed_rounds: int = 0  # times in a row that checks or a bot found something wrong
+    has_passed: bool = False  # whether that commit passed. False when a manager let it through
 
     @property
     def is_gone(self) -> bool:
         """Its repo left the organization, so nobody waits for it. It stays open, because the repo can come back."""
         return GONE in self.told
+
+    @property
+    def is_for_person(self) -> bool:
+        """Whether the person merges it."""
+        return VD_MERGES not in self.told or FOR_PERSON in self.told
 
 
 class FailedJob(NamedTuple):

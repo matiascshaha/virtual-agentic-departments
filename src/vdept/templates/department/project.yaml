@@ -13,6 +13,10 @@ repos: []
 #  - name: context               # plans, specs and designs (R14)
 #    url: github.com/you/context
 
+# Until the PR bot is there (R40), you merge what the department builds. With this, VD does it itself, once a change passed its
+# checks and the code review.
+# merged_by: vd
+
 # shared_library: shared
 # context_repo: context
 

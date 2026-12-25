@@ -50,7 +50,10 @@ FROM_US = "<!-- written by an agent of the department -->"  # agents may use a p
 
 
 class GitHubError(Exception):
-    pass
+    @property
+    def is_refusal(self) -> bool:
+        """GitHub understood what was asked and says no, and trying again as it is does not help."""
+        return bool(re.search(r"\(HTTP 4(03|05|22)\)", str(self)))
 
 
 @dataclass(frozen=True)
@@ -221,6 +224,11 @@ async def find_pulls(repo: str, branch: str, base: str) -> list[PullRequest]:
 async def open_pull(repo: str, branch: str, base: str, title: str, description: str) -> PullRequest:
     asked = {"title": title, "head": branch, "base": base, "body": description}
     return _pull(json.loads(await gh("api", "-X", "POST", f"repos/{repo}/pulls", body=asked)))
+
+
+async def merge_pull(repo: str, number: int, commit: str) -> None:
+    """Only while it is still at this commit: GitHub refuses it otherwise."""
+    await gh("api", "-X", "PUT", f"repos/{repo}/pulls/{number}/merge", body={"sha": commit, "merge_method": "merge"})
 
 
 async def read_activity(repo: str, number: int) -> PullActivity:

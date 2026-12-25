@@ -425,14 +425,16 @@ async def test_work_that_stops_without_a_result_is_not_forgotten(department, bac
     async def manager(request, call):
         if "Go on" in request.prompt:
             return await finish(call)
-        return "I have looked at it"
+        return await call("message_human", text="I have looked at it")
 
     rt, _ = make_runtime(department, {"manager": manager}, backend)
     await add(rt, "goal a")
     async with running_and_looking(rt, ["manager"]):
-        await until(lambda: told(rt))
+        await until(lambda: told_of(rt, "This work stopped"))
         await asyncio.sleep(1.5)
-        assert [text.partition(" without")[0] for text in await told(rt)] == ["This work stopped"], "once, not each time VD looks"
+        assert [text.partition(" without")[0] for text in await told(rt)] == ["I have looked at it", "This work stopped"], (
+            "once, not each time VD looks"
+        )
         [goal] = await rt.records.goals()
         await send_reply(rt.backend, rt.names, rt.registry.managers(), goal.request_id, "Go on")
         await until(lambda: is_empty(rt))
@@ -463,7 +465,7 @@ async def test_a_question_answered_through_the_manager_does_not_hide_that_work_s
         assert await told(rt) == ["Which one?"]
         [goal] = await rt.records.goals()
         await send_reply(rt.backend, rt.names, rt.registry.managers(), goal.request_id, "The first")
-        await until(lambda: told_of(rt, "stopped without a result"))
+        await until(lambda: told_of(rt, "found no next step"))
         assert "Which one?" not in await ask(rt, "")
 
 

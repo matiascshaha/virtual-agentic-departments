@@ -150,7 +150,8 @@ def _state(
     if agent.status == "blocked":
         return ("ask", member.task.result) if agent.manager_id is None else ("idle", "Waits for its manager to decide")
     if pull and not pull.is_held:
-        return "merge", f"Merge {pull.repo} #{pull.number}"
+        what = f"{pull.repo} #{pull.number}"
+        return ("merge", f"Merge {what}") if pull.is_for_person else ("wait", f"VD merges {what} once its checks pass")
     if agent.status == "done":
         return "done", member.task.result
     reports, merges = waits_for

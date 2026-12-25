@@ -21,6 +21,7 @@ MessageType = Literal[
     "message.new",
     "human.question",
     "mail.waiting",
+    "scope.open",
 ]
 
 

@@ -93,9 +93,11 @@ create table if not exists pull_requests (
     is_held boolean not null default false,
     told jsonb not null default '[]',
     failed_rounds integer not null default 0,
+    has_passed boolean not null default false,
     looked_at timestamptz,
     created_at timestamptz not null default now()
 );
+alter table pull_requests add column if not exists has_passed boolean not null default false;  -- for a database from before it
 create index if not exists pull_requests_agent_id on pull_requests (agent_id);
 create index if not exists pull_requests_open on pull_requests (created_at) where status = 'open';
 

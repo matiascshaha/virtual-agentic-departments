@@ -120,7 +120,7 @@ def _rests_for(time: timedelta, members: list[Member]) -> bool:
 
 
 def open_pulls(overview: Overview, members: list[Member]) -> list[Pull]:
-    """Those that the person can merge: one that is held did not pass."""
+    """Those that can be merged: one that is held did not pass."""
     ids = {member.agent.id for member in members}
     return [pull for pull in overview.open_pulls if pull.agent_id in ids and not pull.is_held and not pull.is_gone]
 
@@ -128,7 +128,9 @@ def open_pulls(overview: Overview, members: list[Member]) -> list[Pull]:
 def _unsaid(boss: Member, members: list[Member], pulls: list[Pull], messages: list[Message]) -> tuple[str, bool]:
     """What the person was not told, and whether it needs an answer."""
     said = [boss.task.result, *(message.text for message in messages if message.recipient == PERSON)]
-    untold = [pull.url for pull in pulls if not any(re.search(rf"{re.escape(pull.url)}(?!\d)", text) for text in said)]
+    untold = [
+        pull.url for pull in pulls if pull.is_for_person and not any(re.search(rf"{re.escape(pull.url)}(?!\d)", text) for text in said)
+    ]
     if untold:
         return "Waiting for you to merge:\n" + "\n".join(f"- {url}" for url in untold), False
     if pulls or boss.agent.status == "blocked" or _unanswered(boss, members, messages):
@@ -152,7 +154,8 @@ def waits_for(request_id: str, overview: Overview, messages: list[Message]) -> s
     if questions := _unanswered(boss, members, messages):
         return f"asks: {first_line(list(questions.values())[-1], 200)}"
     if pulls := open_pulls(overview, members):
-        return "merge " + ", ".join(pull.url for pull in pulls)
+        for_person = [pull.url for pull in pulls if pull.is_for_person]
+        return f"merge {', '.join(for_person)}" if for_person else "nothing: VD merges its pull requests once their checks pass"
     if boss.agent.status == "blocked":
         return f"blocked: {first_line(boss.task.result, 200)}"
     return "stopped without a result"

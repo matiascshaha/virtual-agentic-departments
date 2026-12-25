@@ -481,7 +481,7 @@ an open pull request becomes a draft first, so nobody merges it by mistake.
   branch has moved. What a manager let through did not pass, so the person merges that;
 - the checks on GitHub have ended and none failed, it does not conflict with main, and no comment thread is without an answer;
 - its author is not at work, for example on a fix or on a next task on the same branch;
-- no person wrote on it. Then it is theirs to merge, unless they only had threads and closed them;
+- no person wrote on it. Then it is theirs to merge, unless all they wrote was in threads that are closed by then. Once the manager was told, it stays theirs;
 - all of that was so a minute ago too, because GitHub needs a moment to start its checks.
 
 When a pull request is for the person, or GitHub refuses twice, the manager is told why, once, and asks the person.

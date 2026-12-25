@@ -633,7 +633,7 @@ merged_by: vd   # the default is person
 ```
 
 A pull request is then merged a minute or two after it passed the checks, the code review and its checks on GitHub. No person sees the change first.
-These still wait for you, and the manager tells you: one that a person wrote on (closing a comment thread takes that back), one that a manager let through without a pass, and one
+These still wait for you, and the manager tells you: one that a person wrote on, one that a manager let through without a pass, and one
 that GitHub does not let VD merge, for example because main asks for an approval. To hold one back, write a comment on it.
 
 VD looks at pull requests only while a manager is running, which is always, unless you set `always_on: false`.

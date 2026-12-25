@@ -474,7 +474,17 @@ calls `open_pull_request`, which does the same checks and review first. When a w
 its manager can still let it through with the same tool, and the pull request says so. Work that did not pass is pushed too, but
 an open pull request becomes a draft first, so nobody merges it by mistake.
 
-**VD never merges on GitHub.** The PR bot (R40), a separate project, is to do that; until then, a person does.
+**Who merges on GitHub.** The PR bot (R40), a separate project, is to do that. Until then a person does, or VD itself with
+`merged_by: vd` in project.yaml. That is a stopgap in one file, `runtime/merging.py`, which says how to take it out. When VD looks at an open pull request, it merges it if:
+
+- its commit is the one that passed the checks and the code review. GitHub gets that commit with the request and refuses when the
+  branch has moved. What a manager let through did not pass, so the person merges that;
+- the checks on GitHub have ended and none failed, it does not conflict with main, and no comment thread is without an answer;
+- its author is not at work, for example on a fix or on a next task on the same branch;
+- no person wrote on it. Then it is theirs to merge, unless they only had threads and closed them;
+- all of that was so a minute ago too, because GitHub needs a moment to start its checks.
+
+When a pull request is for the person, or GitHub refuses twice, the manager is told why, once, and asks the person.
 A repo that is not on GitHub has no pull requests, so there the runner merges a change into main once it passes.
 
 **The agent that built a change hears what is found on it** (`runtime/pull_news.py`). While a manager runs, VD looks at each open pull request
@@ -618,9 +628,16 @@ the worker's rules but leaves the manager open.
 | A manager's workspace cannot be prepared | Reported as blocked once the retries are used up; keeps trying and keeps the mail |
 | A push is rejected | Rebase once and push again; a failure is noted in the result |
 | Pre-commit hooks keep failing | Two tries, then commit without the hooks |
+| A manager ends its turn with its scope open and nothing to wait for | VD wakes it, up to three times in a row; then reported as blocked, with the criteria that are not met |
 | A change conflicts with main | Told to the agent that built it, before its pull request opens or after |
 | GitHub does not answer | The change stays on its branch and is reported as blocked; the open pull requests are looked at again a minute later |
 | NATS or Postgres is not up yet | In the cluster, wait up to 300 s, backing off from 1 s to 10 s |
+
+**A manager that stops too early is woken (R65, `runtime/wake_ups.py`).** A manager sleeps until a message comes. So when it ends
+its turn with its scope open and nothing is coming, nobody would wake it: no agent of its own is at work, no pull request can be merged, and
+no answer is due. The runner checks that after each turn and puts a message in the manager's own mailbox, with how many times in a row this is.
+The message is dropped when something else came first. After three times the runner checks the success criteria itself and reports the
+scope as blocked with what it found. A manager that wrote to the person in its turn, or that is blocked, has said what it needs and is not woken.
 
 **What cannot be retried becomes a manager's decision.** A blocked report arrives as a new turn
 with the failure details. The manager retries with feedback, reassigns, splits the work again, or
@@ -849,3 +866,5 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d68"></a>D68 | [R64](requirements.md#r64), [R20](requirements.md#r20), [R23](requirements.md#r23) | Keep the places of the agents at work and the files they are in with the agents' locks in the records, under one number (Dec 23). Leave one place for managers. | It holds over all processes and machines, and a crashed machine frees its places by itself. Without the kept place, long tasks could hold back every question and message. | A number of copies per role (kept as an option: it did not limit managers); only instructions about files (replaced: two requests do not know of each other) |
 | <a name="d69"></a>D69 | [R64](requirements.md#r64), [R35](requirements.md#r35) | Pause every agent at the usage limit of the Claude plan and try again at least every 30 minutes (Dec 23). | Retries ran out within a minute, and one limit made nearly every open task fail. A refused run costs nothing, and the limit can be lifted early. | A pause for each model (open) |
 | <a name="d70"></a>D70 | [R2](requirements.md#r2), [R64](requirements.md#r64) | Let workers write to the person only to ask or to answer (Dec 23). Everything else goes in their report. | With more agents, progress messages would bury the questions that need the person. | — |
+| <a name="d71"></a>D71 | [R40](requirements.md#r40), [R51](requirements.md#r51) | Let VD merge on GitHub until the PR bot does, off by default (Dec 24). Keep it in one file. | Each merge waited for the person, and so did every piece that builds on it. The person builds the bot separately and then removes this. | Only a person merges until the bot is ready (still the default) |
+| <a name="d72"></a>D72 | [R65](requirements.md#r65) | Wake a manager with a message in its own mailbox, at most three times in a row (Dec 24). The manager checks the criteria, not the runner. | It uses the same queue, limits and saved session as any other message. The criteria can take half an hour to run, and `finish` runs them anyway. | A timer that looks at every open scope (rejected: the end of a turn is the only moment it can happen) |

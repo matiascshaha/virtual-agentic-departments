@@ -1,0 +1,185 @@
+"""VD merges its own pull requests, until the PR bot does (R40)."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from conftest import git, make_backend, read_remote_file
+from test_agent_ids import edit_project, is_new
+from test_backlog import told, turn_on
+from test_flow import running
+from test_follow_up import reports
+from test_pull_requests import PASS, WRONG, a_manager, a_worker, change_main, department_of, until
+
+from vdept.channels.terminal import send_request
+from vdept.git import run
+from vdept.records.base import FOR_PERSON
+from vdept.runtime.backlog import waits_for
+
+REFUSED = "gh: Pull Request is not mergeable (HTTP 405)"
+
+
+@pytest.fixture(params=["memory", "real"])
+async def backend(request):
+    b = await make_backend(request, request.param)
+    yield b
+    await b.close()
+
+
+@pytest.fixture
+def vd_merges(department, on_github):
+    edit_project(department, merged_by="vd")
+    return on_github
+
+
+def on_main(remotes, name: str) -> str | None:
+    return read_remote_file(remotes / "backend.git", "main", name)
+
+
+async def left_to_person(rt, request_id: str) -> bool:
+    return any(FOR_PERSON in pull.told for pull in await rt.records.pulls(request_id))
+
+
+async def test_a_request_ends_without_a_person_who_merges(department, remotes, vd_merges, backend):
+    turns = []
+    rt = department_of(department, a_manager(turns, "a", "b"), a_worker, backend)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a and b")
+        assert await reports(rt, request_id, 1) == ["all of it is on main"]
+    assert (on_main(remotes, "a.txt"), on_main(remotes, "b.txt")) == ("a\n", "b\n")
+    assert sorted(vd_merges.merge_tries) == sorted(vd_merges.pulls), "each is merged once"
+    assert sum("was merged" in turn for turn in turns) == 2
+
+
+async def test_the_person_merges_unless_the_department_says_otherwise(department, remotes, on_github, backend):
+    rt = department_of(department, a_manager([], "a"), a_worker, backend)
+    async with running(rt):
+        await send_request(rt.backend, rt.names, "manager", "Write a")
+        await until(lambda: on_github.pulls)
+        await asyncio.sleep(1)
+    assert not on_github.merge_tries
+
+
+async def test_it_waits_for_the_checks_on_github_and_for_the_fix_of_a_failed_one(department, remotes, vd_merges, backend):
+    fixing, fixed = asyncio.Event(), asyncio.Event()
+
+    async def worker(request, call):
+        if "These checks fail" in request.prompt:
+            vd_merges.checks.clear()  # as if it passed after all, while the worker still changes things
+            fixing.set()
+            await fixed.wait()
+        return await a_worker(request, call)
+
+    vd_merges.add_check("test", None)
+    rt = department_of(department, a_manager([], "a"), worker, backend)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        await until(lambda: vd_merges.pulls)
+        await asyncio.sleep(0.7)
+        assert not vd_merges.merge_tries, "a check is still running"
+        vd_merges.checks.clear()
+        vd_merges.add_check("test", "FAILURE")
+        await until(fixing.is_set)
+        await asyncio.sleep(0.7)
+        assert not vd_merges.merge_tries, "its author is at work on it"
+        fixed.set()
+        await reports(rt, request_id, 1)
+    assert on_main(remotes, "a.txt") == "a\nfixed\n"
+
+
+async def test_a_conflict_is_fixed_first(department, remotes, vd_merges, backend, tmp_path):
+    vd_merges.add_check("test", None)
+
+    async def worker(request, call):
+        if "It conflicts with main" in request.prompt:
+            repo = request.cwd / "repos" / "backend"
+            await run(["git", "merge", "origin/main"], repo)
+            (repo / "a.txt").write_text("both\n")
+            return await call("finish_task", status="done", summary="merged main in")
+        return await a_worker(request, call)
+
+    rt = department_of(department, a_manager([], "a"), worker, backend)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        await until(lambda: rt.records.pulls(request_id))
+        change_main(remotes, tmp_path, "a.txt", "theirs\n")
+        vd_merges.checks.clear()
+        await reports(rt, request_id, 1)
+    assert on_main(remotes, "a.txt") == "both\n"
+
+
+async def test_what_a_person_wrote_on_is_theirs_to_merge(department, remotes, vd_merges, backend):
+    turns = []
+    vd_merges.add_check("test", None)
+    rt = department_of(department, a_manager(turns, "a"), a_worker, backend)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        [pull] = await until(lambda: list(vd_merges.pulls.values()))
+        vd_merges.say(pull["number"], "ana", "Wait with this one")
+        vd_merges.checks.clear()
+        await until(lambda: any("a person wrote on it" in turn for turn in turns))
+        await asyncio.sleep(0.5)
+        assert not vd_merges.merge_tries and sum("a person wrote on it" in turn for turn in turns) == 1
+        vd_merges.merge(pull["number"])
+        await reports(rt, request_id, 1)
+
+
+async def test_a_change_that_its_manager_let_through_is_for_the_person(department, remotes, vd_merges, backend):
+    turns = []
+
+    async def manager(request, call):
+        turns.append(request.prompt)
+        if is_new(request):
+            return await call("assign_task", role="worker", task="Write a.txt", repos=["backend"], name="a", files=["backend/a.txt"])
+        if "worker reports blocked" in request.prompt:
+            worker = (await rt.records.overview()).members[1].agent.id
+            return await call("open_pull_request", repo="backend", title="Write a", summary="Good enough", agent=worker)
+        return "waiting"
+
+    rt = department_of(department, manager, a_worker, backend, answers=WRONG)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "x")
+        await until(lambda: left_to_person(rt, request_id))
+        await until(lambda: any("its manager let it through" in turn for turn in turns))
+        await asyncio.sleep(0.5)
+    assert not vd_merges.merge_tries and len(turns) == 3, "it waits for the merge, so VD does not wake it"
+
+
+async def test_work_that_was_pushed_past_the_review_is_not_merged(department, remotes, vd_merges, backend, tmp_path):
+    vd_merges.add_check("test", None)
+    rt = department_of(department, a_manager([], "a"), a_worker, backend, answers=PASS)
+    async with running(rt):
+        await send_request(rt.backend, rt.names, "manager", "Write a")
+        [pull] = await until(lambda: list(vd_merges.pulls.values()))
+        other = tmp_path / "other"
+        git(tmp_path, "clone", "-q", "-b", pull["head"]["ref"], str(remotes / "backend.git"), str(other))
+        git(other, "-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit", "-qm", "more", "--allow-empty")
+        git(other, "push", "-q", "origin", "HEAD")
+        vd_merges.checks.clear()
+        await asyncio.sleep(1)
+    assert not vd_merges.merge_tries
+
+
+async def test_when_github_refuses_twice_the_manager_asks_the_person(department, remotes, vd_merges, backend):
+    turns, vd_merges.refuses = [], "gh: GitHub is down (HTTP 502)"
+    rt = department_of(department, a_manager(turns, "a"), a_worker, backend)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        await until(lambda: len(vd_merges.merge_tries) > 3)
+        assert not await left_to_person(rt, request_id), "an outage passes"
+        vd_merges.refuses, tries = REFUSED, len(vd_merges.merge_tries)
+        await until(lambda: any(REFUSED in turn for turn in turns))
+        assert len(vd_merges.merge_tries) <= tries + 3
+
+
+async def test_a_goal_does_not_ask_the_person_to_merge_what_vd_merges(department, remotes, vd_merges):
+    turn_on(department)
+    vd_merges.add_check("test", None)
+    rt = department_of(department, a_manager([], "a"), a_worker, await make_backend(None, "memory"))
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        await until(lambda: vd_merges.pulls)
+        await asyncio.sleep(0.5)
+        assert waits_for(request_id, await rt.records.overview(), []).startswith("nothing: VD merges")
+        assert await told(rt) == []

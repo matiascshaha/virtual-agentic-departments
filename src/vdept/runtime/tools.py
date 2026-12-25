@@ -165,6 +165,7 @@ async def _ask_human(turn: Turn, text: str, expects_reply: bool, wait: float = 0
             "tells the person what they need to know. If it is a question, set expects_reply."
         )
     await _send(turn, PERSON, text, expects_reply)
+    turn.wrote_to_person = True
     if wait > 0:
         return await _wait_for_reply(turn, wait)
     if not expects_reply:
@@ -514,7 +515,7 @@ async def _let_through(turn: Turn, agent_id: str, repo: str, title: str, summary
     if not await turn.repos[repo].remote_branch_exists(member.agent.branch):
         raise ToolError(f"{agent_id} has no work in {repo}")
     description = f"{summary}\n\n{turn.me.label} decided to open this. What {agent_id} reported:\n\n{member.task.result}"
-    note, _ = await hand_in(turn.rt, turn.lock, turn.repos[repo], member.agent, repo, title, description)
+    note, _ = await hand_in(turn.rt, turn.lock, turn.repos[repo], member.agent, repo, title, description, has_passed=False)
     return note
 
 

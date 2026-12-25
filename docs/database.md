@@ -155,10 +155,11 @@ of the same agent.
 | `url` | `https://github.com/acme/backend/pull/7` | |
 | `agent_id` | `worker-1a2b3c4d5e` | The agent that hears what is found on it |
 | `repo`, `number`, `branch` | `backend`, `7` | |
-| `commit` | | The last one that passed the checks and the code review. The next review looks only at what is newer |
+| `commit` | | The last one that passed the checks and the code review, or that a manager let through. The next review looks only at what is newer |
 | `status` | `open` | `open`, `merged` or `closed`, as GitHub last said |
 | `is_held` | `false` | VD made it a draft, because what was pushed last did not pass |
-| `told` | `["failing:1f3a..."]` | The news that was told, so that each piece is told once |
+| `has_passed` | `true` | Whether that commit passed. `false` when a manager let it through |
+| `told` | `["failing:1f3a..."]` | The news that was told, so that each piece is told once. While VD merges (R40), also its own notes, such as `for-person` |
 | `failed_rounds` | `0` | How often in a row something was found wrong. After 3, the manager decides |
 | `looked_at`, `created_at` | | Every manager's machine looks, but each pull request is due only once a minute |
 

@@ -34,6 +34,7 @@ from .sending import send_unsent, tell_person_once
 from .shared import UNWATCHED, Runtime, Turn, log, system_prompt
 from .team import describe
 from .tools import manager_tools
+from .wake_ups import MOST_WAKE_UPS, count, give_up, has_something_coming, wake, words
 from .worker import backoff
 
 OUTAGE_TRIES = 8  # two hours
@@ -148,6 +149,7 @@ class ManagerAtWork:
         self.repos: dict[str, Git] = {}
         self.context: Git | None = None
         self.lock: Lock | None = None
+        self.last_wake_up: str | None = None  # only the newest counts, or mail that was handled in between would add one more each time
 
     async def run(self) -> None:
         rt, records = self.rt, self.rt.records
@@ -301,6 +303,14 @@ class ManagerAtWork:
         if env.type in ("request.new", "task.assigned") and env.task_id != task.id:
             await delivery.ack()  # an earlier task of this manager, which it has finished
             return False
+        if env.type == "scope.open" and (
+            env.id != (self.last_wake_up or env.id)
+            or env.payload["task_id"] != task.id
+            or task.status != "working"
+            or await has_something_coming(rt, me)
+        ):
+            await delivery.ack()  # it went on in the meantime
+            return False
         if env.task_id == task.id and delivery.num_delivered == 1 and task.status != "waiting":
             await delivery.ack()  # the manager's own task, sent twice
             return False
@@ -356,6 +366,12 @@ class ManagerAtWork:
             await rt.agent_event("failed", me, env.task_id, result.error or "", result.cost_usd or 0.0)
             return False
 
+        # A manager that wrote to the person has told them what it needs, or that it answered: it is their turn.
+        has_stopped = turn.outcome is None and not turn.wrote_to_person and not await has_something_coming(rt, me)
+        still_asks = task.status == "blocked" and "failure" not in task.details and not _answers(message, me)
+        if has_stopped and count(env) == MOST_WAKE_UPS:
+            async with heartbeat(rt, delivery, None):
+                turn.outcome = await give_up(turn)
         outcome = turn.outcome
         if turn.closed:
             turn.closed = await self.report(me, task, "done", outcome.summary, read=env.message_id)
@@ -363,6 +379,10 @@ class ManagerAtWork:
             await self.report(me, task, "blocked", outcome.summary, read=env.message_id)
         elif message:
             await records.mark_read(lock, [message.id])
+        if outcome is None and still_asks:  # it finished as blocked before, and this message was not the answer
+            await records.report(lock, task.id, "blocked", task.result, finished=False, agent_status="blocked")
+        elif outcome is None and has_stopped:
+            self.last_wake_up = await wake(rt, me, task, count(env))
         await delivery.ack()
         summary = outcome.summary if outcome else f"handled {env.type} from {env.from_}"
         await rt.agent_event(outcome.status if outcome else "turn", me, env.task_id, summary, result.cost_usd or 0.0)
@@ -438,6 +458,8 @@ class ManagerAtWork:
                 head += f"\n\nThe work this is about:\n\n{task.instructions}"
         elif message:
             head = f"Message from {env.from_} (agent {env.reply_to}):\n\n{message.text}\n\nReply with send_message to {env.reply_to} if it needs an answer."
+        elif env.type == "scope.open":
+            head = words(env, me)
         elif env.type == "task.assigned":
             head = f"{env.from_} (agent {env.reply_to}) gave you the scope `{me.name}` of request {me.request_id}:\n\n{task.instructions}"
             if task.details.get("criteria"):
@@ -496,3 +518,8 @@ class ManagerAtWork:
         if is_unwatched:
             where.append(UNWATCHED.format(more="once when pull requests wait for them to be merged, "))
         return head + "\n\n" + "\n".join(where)
+
+
+def _answers(message: Message | None, me: Agent) -> bool:
+    """Whether this is from whoever hears that the manager is blocked."""
+    return message is not None and message.sender == (me.manager_id or PERSON)

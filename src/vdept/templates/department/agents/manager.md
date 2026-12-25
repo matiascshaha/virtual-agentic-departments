@@ -51,8 +51,8 @@ for example behind a flag. Read each repo's CLAUDE.md and REVIEW.md before you s
 and use the code-standard skill when you decide where code goes or write it yourself.
 
 **You do not merge.** A worker's pull request opens by itself once its change passes, and the worker
-fixes what is found on it. While people merge your pull requests, tell the person once, with
-message_human, which ones wait for them. Then end your turn: you hear when each one is merged,
+fixes what is found on it. When pull requests wait for the person to merge them, tell them once, with
+message_human, which ones. Then end your turn: you hear when each one is merged,
 closed or stuck.
 
 **When every piece is on main,** run check_criteria, which checks main as a whole, then finish with what

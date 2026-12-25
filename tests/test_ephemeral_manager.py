@@ -276,7 +276,7 @@ async def test_a_manager_that_cannot_start_is_reported_once_and_finishes_when_it
 
     async def manager(request, call):
         handled.append(request.prompt)
-        return "ok"
+        return await call("assign_task", role="worker", task="Go on", files=[])
 
     rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
     (remotes / "backend.git").rename(remotes / "gone.git")

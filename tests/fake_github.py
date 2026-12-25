@@ -33,6 +33,8 @@ class FakeGitHub:
         self.repos: dict[str, dict] = {}  # of an organization, as its list has them
         self.renamed: set[str] = set()  # old names, which GitHub still follows
         self.is_private = self.is_down = False
+        self.merge_tries: list[int] = []  # by VD
+        self.refuses = ""  # what GitHub says when VD merges
         self.ids = count(1)
 
     async def __call__(self, *args: str, body: dict | None = None) -> str:
@@ -71,6 +73,8 @@ class FakeGitHub:
                 return {"workflow_runs": [run for run in reversed(self.runs) if run["repo"] == repo]}
             case "GET", ["actions", "runs", run_id, "jobs"]:
                 return {"jobs": next(run["jobs"] for run in self.runs if run["id"] == int(run_id))}
+            case "PUT", ["pulls", number, "merge"]:
+                return self.asked_to_merge(int(number), body)
             case "POST", ["issues", number, "comments"]:
                 return self.say(int(number), BOT, body["body"])
         raise AssertionError(f"unexpected call: {method} {path}")
@@ -179,6 +183,15 @@ class FakeGitHub:
         commit = git(bare, *who_merges, "commit-tree", tree, *parents, "-m", f"Merge #{number}").strip()
         git(bare, "update-ref", f"refs/heads/{base}", commit)
         pull |= {"state": "closed", "merged_at": "now"}
+
+    def asked_to_merge(self, number: int, body: dict) -> dict:
+        self.merge_tries.append(number)
+        if self.refuses:
+            raise GitHubError(self.refuses)
+        if self.fresh(self.pulls[number])["head"]["sha"] != body["sha"]:
+            raise GitHubError("gh: Head branch was modified. Review and try the merge again. (HTTP 409)")
+        self.merge(number)
+        return {"merged": True}
 
     def close(self, number: int) -> None:
         self.pulls[number]["state"] = "closed"

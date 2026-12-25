@@ -135,6 +135,7 @@ class Project(_Strict):
     repos: list[Repo] = Field(default_factory=list)  # with github_org, only what is not there or needs another branch
     shared_library: str | None = None
     context_repo: str | None = None
+    merged_by: Literal["person", "vd"] = "person"  # who merges on GitHub, until the PR bot does (R40, runtime/merging.py)
     agents: list[str]
     routes: list[Route] = Field(default_factory=list)
     relationships: list[Relationship] | None = None

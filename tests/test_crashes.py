@@ -90,7 +90,7 @@ async def test_a_copy_that_comes_back_after_losing_its_lock_reports_nothing(depa
             return "assigned"
         reports.append(request.prompt)
         heard.set()
-        return "noted"
+        return await call("message_human", text="noted")
 
     a, _ = make_runtime(department, {"worker": slow}, backend=backend, renew_every=60.0, copy_id="copy-aaaaaa")
     b, _ = make_runtime(department, {"manager": manager, "worker": quick}, backend=backend, copy_id="copy-bbbbbb")

@@ -613,13 +613,28 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    the task and the plan (R50). What fails goes back to the same agent to fix; after 3 tries without a pass,
    the manager decides. A change whose review cannot run also goes to the manager, and not to a pull request. A repo without that
    script is reported as not checked.
-4. A change that passes gets its own pull request, which the runner opens (R51). **VD never merges on GitHub:** you do, until
-   the PR bot, a separate project, does it. `vd status` lists the pull requests that wait. About once a minute, VD looks at each
+4. A change that passes gets its own pull request, which the runner opens (R51). **You merge it on GitHub,** until
+   the PR bot, a separate project, does it, or VD does if you [turn that on](#let-vd-merge). `vd status` lists the pull requests that wait. About once a minute, VD looks at each
    one. The worker that built it is told about failing checks, conflicts with main and comments, and fixes them with its memory,
    also when it had finished. After 3 fixes in a row that did not help, its manager decides.
    A repo that is not on GitHub has no pull requests: there, the runner merges a change into main as soon as it passes.
 5. The manager hears when each piece is merged. When all of them are, `check_criteria` runs on main, and the manager reports done:
    to its parent manager, or to you.
+
+A manager sleeps between messages. When it ends a turn with work left and nothing on its way that would wake it, VD wakes it, up to
+three times in a row, and then tells you which success criteria are not met (R65).
+
+### Let VD merge
+
+Until the PR bot is there, VD can merge its own pull requests, so work goes on while you are away. Add this to `project.yaml` and restart `vd run`:
+
+```yaml
+merged_by: vd   # the default is person
+```
+
+A pull request is then merged a minute or two after it passed the checks, the code review and its checks on GitHub. No person sees the change first.
+These still wait for you, and the manager tells you: one that a person wrote on (closing a comment thread takes that back), one that a manager let through without a pass, and one
+that GitHub does not let VD merge, for example because main asks for an approval. To hold one back, write a comment on it.
 
 VD looks at pull requests only while a manager is running, which is always, unless you set `always_on: false`.
 

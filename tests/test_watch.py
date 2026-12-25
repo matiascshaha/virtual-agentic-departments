@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 import pytest
 
 from vdept.channels.watch import LINES, action, describe, serve, work
-from vdept.records.base import MAIN, PERSON, Agent, Member, Message, Overview, Pull, Request, Run, Task
+from vdept.records.base import FOR_PERSON, MAIN, PERSON, VD_MERGES, Agent, Member, Message, Overview, Pull, Request, Run, Task
 from vdept.records.memory import MemoryRecords
 
 START = datetime(2026, 12, 18, 12, tzinfo=UTC)
@@ -169,3 +169,11 @@ async def test_the_page_is_for_this_machine_only_and_survives_a_database_that_is
 
         records.overview = away
         assert (await get(port, "/data"))[0] == 503
+
+
+def test_a_pull_request_that_vd_merges_does_not_ask_for_the_person():
+    pull = Pull("https://github.com/acme/backend/pull/7", "worker-1", "backend", 7, "b", "c", told=[VD_MERGES])
+    done = a_worker("done", [a_run("done")], machine=None, is_open=False)
+    assert shown(done, pulls=[pull])["worker-1"] == ("wait", "VD merges backend #7 once its checks pass")
+    pull.told.append(FOR_PERSON)
+    assert shown(done, pulls=[pull])["worker-1"] == ("merge", "Merge backend #7")

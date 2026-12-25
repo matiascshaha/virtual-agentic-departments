@@ -12,8 +12,9 @@ from dataclasses import dataclass, replace
 
 from ..git import GitError
 from ..github import FROM_US, GitHubError, PullActivity, github_name, read_activity
-from ..records.base import GITHUB, GONE, Message, Pull, Task
+from ..records.base import FOR_PERSON, GITHUB, GONE, Message, Pull, Task
 from .gate import ROUNDS
+from .merging import keys_for, merge_when_ready
 from .repos import refresh
 from .shared import Runtime, log
 
@@ -88,8 +89,20 @@ async def tell_news(rt: Runtime, pull: Pull) -> list[Task | Message]:
             return []
         text = f"{e}. So nobody works on {pull.url} now, and you can finish without it. If the work is still needed, ask the person."
         return await note_gone(rt, pull, Message(agent.request_id, GITHUB, manager_id, text))
-    told, main = [key for key in pull.told if key != GONE], activity.base
+    told, main = keys_for(rt, [key for key in pull.told if key != GONE]), activity.base
     whose = "Your own pull request" if agent.id == manager_id else f"The pull request of {agent.label}"
+    news = [item for item in find_news(activity, main) if item.key not in pull.told] if activity.status == "open" else []
+    tell = []
+    if activity.status == "open" and not news:
+        step = await merge_when_ready(rt, repo_on_github(rt, pull), pull, agent, activity)
+        if step.is_merged:
+            activity = replace(activity, status="merged")
+        elif step.for_person:
+            told.append(FOR_PERSON)
+            text = f"VD does not merge {pull.url} (repos/{pull.repo}) by itself: {step.for_person}. Ask the person once to look at it and merge it."
+            tell.append(Message(agent.request_id, GITHUB, manager_id, text))
+        elif step.note:
+            told.append(step.note)
     if activity.status != "open":
         text = (
             f"{whose} was merged: {pull.url}. Its change is on {main} of repos/{pull.repo} now."
@@ -100,11 +113,10 @@ async def tell_news(rt: Runtime, pull: Pull) -> list[Task | Message]:
         return await rt.records.update_pull(
             replace(pull, status=activity.status), pull.told, [Message(agent.request_id, GITHUB, manager_id, text)]
         )
-    news = [item for item in find_news(activity, main) if item.key not in pull.told]
     rounds = _rounds(pull, activity, news)
     if not news and rounds == pull.failed_rounds and told == pull.told:
         return []
-    updated, tell = replace(pull, told=[*told, *(item.key for item in news)], failed_rounds=rounds), []
+    updated = replace(pull, told=[*told, *(item.key for item in news)], failed_rounds=rounds)
     if news:
         found = "\n".join(item.text for item in news)
         is_stuck = rounds > ROUNDS and agent.id != manager_id

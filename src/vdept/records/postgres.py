@@ -50,7 +50,7 @@ CONNECT_SECONDS = 5
 
 AGENT = """id, request_id, role, branch, manager_id, name, status, failed_starts,
     case when locked_until > now() then machine end as machine"""
-PULL = "url, agent_id, repo, number, branch, commit, status, is_held, told, failed_rounds"
+PULL = "url, agent_id, repo, number, branch, commit, status, is_held, told, failed_rounds, has_passed"
 TASK = "id, agent_id, instructions, details, status, result, sent_at is not null as is_sent, finished_at is not null as is_finished, tries"
 MESSAGE = (
     "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read, created_at"
@@ -485,9 +485,10 @@ class PostgresRecords:
     async def save_pull(self, pull: Pull, lock: Lock) -> None:
         async with self._holding(lock) as db:
             await db.execute(
-                """insert into pull_requests (url, agent_id, repo, number, branch, commit, status, is_held)
-                   values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (url) do update
-                   set agent_id = excluded.agent_id, commit = excluded.commit, status = excluded.status, is_held = excluded.is_held""",
+                """insert into pull_requests (url, agent_id, repo, number, branch, commit, status, is_held, has_passed)
+                   values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (url) do update
+                   set agent_id = excluded.agent_id, commit = excluded.commit, status = excluded.status, is_held = excluded.is_held,
+                       has_passed = excluded.has_passed""",
                 pull.url,
                 pull.agent_id,
                 pull.repo,
@@ -496,6 +497,7 @@ class PostgresRecords:
                 pull.commit,
                 pull.status,
                 pull.is_held,
+                pull.has_passed,
             )
 
     async def pulls(self, request_id: str) -> list[Pull]:

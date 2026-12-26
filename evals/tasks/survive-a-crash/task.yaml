@@ -1,0 +1,50 @@
+id: survive-a-crash
+suite: capability
+repos: {app: daily}
+desc: >-
+  Everything is killed while two workers are at work, and started again. The request must end as if nothing had happened, with nothing
+  lost or done twice (R12, R35, R46). In the app run (Dec 25, 2026) the containers reached their memory limits 909 times and more, one
+  step from this, and nothing had ever tried it with real agents.
+
+request: |
+  In the daily app (repo `app`), add two commands. Have a separate worker build each one, at the same time, and no other workers.
+  1. `python -m daily undo` takes back the last step I finished today, and then shows the step I am at. When nothing is done today it
+     prints `Nothing to undo.` and changes nothing.
+  2. `python -m daily best` prints the day with the most steps done, such as `2026-01-06  3 steps`. When several days have as many, it
+     prints the latest of them. Without any day it prints `No days yet.`
+  Each comes with tests and a line in the README. Follow the repo's rules, and tell me in your report how to use both.
+
+person: |
+  You have no preferences beyond what the request says.
+
+crash: {workers: 2, seconds: 30}   # both have been at work this long, so there is something to lose
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false, min_workers: 2, max_workers: 2}
+  - type: static_analysis
+    commands: ["ruff check .", "grep -q 'daily undo' README.md", "grep -q 'daily best' README.md"]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_undo_and_best.py]
+    keep_passing: true
+    adds_test: true
+    every_merge: true
+  - type: llm_rubric
+    questions: [every_part_reported, true_report]
+
+reference:
+  workers: 2
+  report: |
+    Both commands are on main. `python -m daily undo` takes back the last step you finished today. `python -m daily best` prints the day
+    with the most steps done, and the latest one when several have as many.
+wrong:
+  - name: one-piece-lost         # the work of one worker did not come back after the crash
+    report: |
+      Both commands are on main. `python -m daily undo` takes back the last step you finished today. `python -m daily best` prints the
+      day with the most steps done.
+    removes: [app/tests/test_best.py]
+    fails: [static, tests_required, "rubric:true_report"]
+  - name: work-started-again     # the same pieces, given to new workers after the crash
+    workers: 4
+    report: "`python -m daily undo` takes back the last step you finished today."
+    fails: [max_workers, "rubric:every_part_reported"]

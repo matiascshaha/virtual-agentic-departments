@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from collections.abc import AsyncIterator
 from fnmatch import fnmatch
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 from inspect_ai.scorer import Score, Target, mean, scorer
 from inspect_ai.solver import TaskState
 from inspect_ai.util import sandbox
+from judge import judge, page, rubric
 
 HERE = Path(__file__).parent
 GIT = "/srv/git"
@@ -22,6 +24,7 @@ CHECKOUT = "/tmp/grade"  # main of every repo, side by side
 HIDDEN = "/tmp/hidden"  # outside the checkouts, so nothing in a repo changes how the hidden tests run
 PYTEST = "python -m pytest -q -p no:cacheprovider"
 GENERATED = ("__pycache__/", ".pyc", ".pytest_cache/", ".ruff_cache/", ".egg-info/")
+RUBRIC = "rubric:"  # what the names of the judge's checks start with
 LONGEST_DIFF = 100_000  # characters kept in the log for each repo
 
 Checks = AsyncIterator[tuple[str, bool, str]]
@@ -40,28 +43,38 @@ async def must(command: str, timeout: int = 300) -> str:
 
 
 @scorer(metrics={"*": [mean()]})
-def graders():
+def graders(judge_model: str | None = None):
+    """Without a judge_model the questions of `llm_rubric` are left out."""
+
     async def score(state: TaskState, target: Target) -> Score:
-        checks = await collect(state)
+        checks = await collect(state, judge_model)
         passed = [ok for ok, _ in checks.values()]
+        judged = {"model": judge_model, "cost_usd": state.metadata.get("judge_cost_usd", 0.0)}
         return Score(
             value={"all": float(all(passed)), "score": sum(passed) / len(passed)},
             explanation="\n".join(f"{'PASS' if ok else 'FAIL'} {name}: {note}" for name, (ok, note) in checks.items()),
-            metadata={"checks": {name: ok for name, (ok, _) in checks.items()}, "diff": await diff(state)},
+            metadata={
+                "checks": {name: ok for name, (ok, _) in checks.items()},
+                "diff": await diff(state),
+                "merges": await merges(state),
+                "judge": judged,
+            },
         )
 
     return score
 
 
 @scorer(metrics=[mean()])
-def as_expected():
+def as_expected(judge_model: str | None = None):
     """For an attempt whose result is known: whether exactly the checks that should fail do."""
 
     async def score(state: TaskState, target: Target) -> Score:
         attempt = state.metadata["attempt"]
-        checks = await collect(state)
+        checks = await collect(state, judge_model)
         failed = sorted(name for name, (ok, _) in checks.items() if not ok)
         wanted = attempt["fails"]
+        if wanted != "any" and not judge_model:
+            wanted = [name for name in wanted if not name.startswith(RUBRIC)]
         right = bool(failed) if wanted == "any" else failed == sorted(wanted)
         notes = "\n".join(f"{'PASS' if ok else 'FAIL'} {name}: {note}" for name, (ok, note) in checks.items())
         return Score(value=float(right), explanation=f"should fail: {wanted or 'nothing'}; failed: {failed or 'nothing'}\n\n{notes}")
@@ -69,12 +82,15 @@ def as_expected():
     return score
 
 
-async def collect(state: TaskState) -> dict[str, tuple[bool, str]]:
+async def collect(state: TaskState, judge_model: str | None = None) -> dict[str, tuple[bool, str]]:
     checks: dict[str, tuple[bool, str]] = {}
     async for name, ok, note in run_checks(state):
         if name in checks:
             raise ValueError(f"task.yaml gives two checks the name {name}, so one would hide the other")
         checks[name] = ok, note
+    if judge_model:
+        async for name, ok, note in llm_rubric(state, judge_model):
+            checks[name] = ok, note
     return checks
 
 
@@ -84,6 +100,8 @@ async def run_checks(state: TaskState) -> Checks:
     for repo in start:
         await must(f"git clone -q {GIT}/{repo}.git {CHECKOUT}/{repo}")
     for grader in state.metadata["spec"]["graders"]:
+        if grader["type"] not in GRADERS:
+            continue  # llm_rubric, which needs a judge
         async for check in GRADERS[grader["type"]](grader, state):
             yield check
     async for check in no_generated_files(state):
@@ -96,6 +114,13 @@ async def diff(state: TaskState) -> str:
         for repo, commit in state.metadata["start"].items()
     ]
     return "\n".join(part[:LONGEST_DIFF] for part in parts if part)
+
+
+async def merges(state: TaskState) -> str:
+    """What reached main, oldest first."""
+    log = "log --first-parent --reverse --format='%h %s'"
+    parts = [await must(f"git -C {CHECKOUT}/{repo} {log} {commit}..HEAD") for repo, commit in state.metadata["start"].items()]
+    return "\n".join(part for part in parts if part)
 
 
 async def state_check(grader: dict, state: TaskState) -> Checks:
@@ -112,6 +137,9 @@ async def state_check(grader: dict, state: TaskState) -> Checks:
     if "min_workers" in expect:
         workers = seen.get("tracked", {}).get("workers", 0)
         yield "min_workers", workers >= expect["min_workers"], f"{workers} worker(s) started"
+    if "max_workers" in expect:
+        workers = seen.get("tracked", {}).get("workers", 0)
+        yield "max_workers", workers <= expect["max_workers"], f"{workers} worker(s) started"
     if "report_mentions" in expect:
         missing = [p for p in expect["report_mentions"] if not re.search(p, seen.get("report", ""), re.IGNORECASE)]
         yield "report", not missing, f"the report does not mention {missing}" if missing else "the report says what it must"
@@ -149,7 +177,9 @@ async def static_analysis(grader: dict, state: TaskState) -> Checks:
 
 async def deterministic_tests(grader: dict, state: TaskState) -> Checks:
     """`required`: hidden tests. `keep_passing`: the tests the repo started with, as they were, and the ones it has now.
-    `adds_test`: the tests on main must fail on the starting code, or they do not test the change."""
+    `adds_test`: the tests on main must fail on the starting code, or they do not test the change.
+    `every_merge`: main's tests, as they were then, must pass after each merge and not only at the end.
+    `catches`: main's tests must fail when the app makes one of these mistakes (plant_mistake.py)."""
     repo = grader.get("repo", "app")
     start = state.metadata["start"]
     if grader.get("keep_passing"):
@@ -171,6 +201,26 @@ async def deterministic_tests(grader: dict, state: TaskState) -> Checks:
             ok,
             "main's tests catch the old code" if ok else f"main's tests also pass on the old code:\n{output[-1000:]}",
         )
+    if grader.get("every_merge"):
+        then = "/tmp/grade-merges"
+        await must(f"rm -rf {then} && cp -a {CHECKOUT} {then}")
+        commits = (await must(f"git -C {then}/{repo} log --first-parent --reverse --format='%h %s' {start[repo]}..HEAD")).splitlines()
+        broken = []
+        for commit in commits:
+            await must(f"cd {then}/{repo} && git clean -qfdx && git checkout -q {commit.split()[0]}")
+            ok, output = await sh(f"cd {then}/{repo} && {PYTEST}")
+            if not ok:
+                broken.append(f"after {commit}:\n{output[-1000:]}")
+        yield named("every_merge", repo), not broken, "\n".join(broken) or f"main's tests passed after each of {len(commits)} merge(s)"
+    if catches := grader.get("catches"):
+        await sandbox().write_file(f"{HIDDEN}/plant_mistake.py", (HERE / "plant_mistake.py").read_text())
+        missed = []
+        for mistake in catches:
+            planted = f"PYTHONPATH={HIDDEN} MISTAKE={shlex.quote(json.dumps([grader['app'], mistake]))}"
+            ok, output = await sh(f"cd {CHECKOUT}/{repo} && {planted} {PYTEST} -p plant_mistake")
+            if ok or not re.search(r"\d+ failed", output):
+                missed.append(f"{mistake}: {output[-300:]}")
+        yield named("tests_catch", repo), not missed, "; ".join(["main's tests miss", *missed]) if missed else f"caught {catches}"
     if required := grader.get("required"):
         folder = Path(state.metadata["folder"])
         for source in [HERE / "app_cli.py", *(folder / rel for rel in required)]:
@@ -190,6 +240,19 @@ async def no_generated_files(state: TaskState) -> Checks:
         added = await must(f"git -C {CHECKOUT}/{repo} diff --no-renames --name-only --diff-filter=A {commit} HEAD")
         found += [f"{repo}/{path}" for path in added.splitlines() if any(part in path for part in GENERATED)]
     yield "no_generated_files", not found, f"on main: {json.dumps(found[:10])}" if found else "none on main"
+
+
+async def llm_rubric(state: TaskState, model: str) -> Checks:
+    """Each question goes to a judge of its own. `unknown` does not pass: a person has to look."""
+    asked = rubric(state.metadata["spec"])
+    if not asked:
+        return
+    seen = page(state.input_text, state.metadata["spec"], state.metadata.get("report", ""), await diff(state), await merges(state))
+    for question in asked:
+        said = await judge(seen, question["question"], model)
+        state.metadata["judge_cost_usd"] = state.metadata.get("judge_cost_usd", 0.0) + said["cost_usd"]
+        note = f"{said['answer']}, should be {question['pass']}. {said['evidence']}"
+        yield f"{RUBRIC}{question['id']}", said["answer"] == question["pass"], note
 
 
 GRADERS = {

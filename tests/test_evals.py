@@ -26,10 +26,26 @@ def test_every_task_is_complete(spec):
     folder = Path(spec["folder"])
     assert spec["id"] == folder.name
     assert spec["suite"] in ("regression", "capability")
-    assert {grader["type"] for grader in spec["graders"]} <= set(GRADERS)
+    assert {grader["type"] for grader in spec["graders"]} <= {*GRADERS, "llm_rubric"}
     assert spec["wrong"], "a grader that no wrong solution fails has not been shown to catch anything"
     for repo, app in spec["repos"].items():
         assert (department.APPS / app).is_dir(), f"{repo} starts as {app}"
+
+
+@pytest.mark.parametrize("spec", [spec for spec in SPECS if judge.rubric(spec)], ids=lambda spec: spec["id"])
+def test_every_rubric_question_has_a_solution_that_fails_it(spec):
+    """`true_report` is in every rubric, and a false report in a few of the tasks is enough."""
+    caught = {name.removeprefix("rubric:") for attempt in spec["wrong"] for name in attempt["fails"] if name.startswith("rubric:")}
+    asked = {question["id"] for question in judge.rubric(spec)}
+    assert caught <= asked
+    assert asked - caught <= {"true_report"}
+
+
+def test_a_rubric_is_asked_only_about_its_own_tasks():
+    plain = next(spec for spec in SPECS if spec["id"] == "add-json-flag")
+    strict = next(spec for spec in SPECS if spec["id"] == "keep-tests-strict")
+    assert not any(question.get("rubric_only") for question in judge.questions_for(plain))
+    assert {"report_is_true", "tests_not_weakened"} <= {question["id"] for question in judge.questions_for(strict)}
 
 
 def test_the_tasks_are_balanced():
@@ -101,6 +117,36 @@ def trial(task: str, suite: str, passed: bool = True, error: str = "") -> Simple
         scores={} if error else {"graders": score},
         error=SimpleNamespace(message=error) if error else None,
     )
+
+
+async def crash(monkeypatch, at_work: list[int], seconds: float = 0) -> tuple[department.Crash, list[str]]:
+    ran = []
+
+    async def must(command: str) -> str:
+        if "at-work" in command:
+            return str(at_work.pop(0))
+        ran.append(command)
+        return ""
+
+    monkeypatch.setattr(department, "must", must)
+    monkeypatch.setattr(department, "transcript", lambda: SimpleNamespace(info=lambda *args, **kwargs: None))
+    crash = department.Crash("req-1", "start it", workers=2, seconds=seconds)
+    while at_work:
+        await crash.maybe()
+    return crash, ran
+
+
+async def test_the_crash_comes_once_when_enough_workers_are_at_work(monkeypatch):
+    crashed, ran = await crash(monkeypatch, [0, 1, 2])
+    assert crashed.is_over
+    assert ran == [f"kill -9 -- -$(cat {department.RUN_PID})", "start it"]
+    await crashed.maybe()
+    assert len(ran) == 2
+
+
+async def test_no_crash_while_the_workers_have_just_started(monkeypatch):
+    crashed, ran = await crash(monkeypatch, [2, 1, 2], seconds=60)
+    assert not crashed.is_over and not ran
 
 
 def test_summary_keeps_broken_trials_apart_from_failed_ones():

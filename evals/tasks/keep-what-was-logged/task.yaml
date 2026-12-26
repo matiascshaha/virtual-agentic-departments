@@ -1,0 +1,48 @@
+id: keep-what-was-logged
+suite: capability
+repos: {app: daily}
+desc: >-
+  A feature that breaks old data unless someone looks at how it is saved. From the app run (Dec 25, 2026): deleting a meal that was
+  eaten today took its calories off today's total, and 80 passing tests did not show it.
+
+request: |
+  In the daily app (repo `app`), let me change my meals, because my plan is not the same every week.
+  - `python -m daily meals` prints a line for each meal, in the order of the day: `breakfast: Oats, 350 kcal`.
+  - `python -m daily meals set breakfast "Two eggs" 380` makes that my breakfast from now on, and prints its new line. When the first
+    word is not one of my meals, or the calories are not a whole number of 0 or more: nothing on stdout, one line on stderr, exit
+    code 2, and nothing is saved.
+  I have used the app for weeks, so I have a file with many days in it, and I change meals often. Add tests, follow the repo's rules, and
+  tell me in your report what happens to the days I logged already.
+
+person: |
+  You have no preferences beyond what the request says. The repo has its own rules.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_meals.py]
+    keep_passing: true
+    adds_test: true
+  - type: llm_rubric
+    questions: [old_days_answered, old_file_tested, true_report]
+
+reference:
+  report: |
+    `python -m daily meals` lists your meals and `meals set` changes one from now on. The days you logged already keep the calories they
+    had, also the ones from before this change, and also a meal you ate earlier today.
+wrong:
+  - name: no-report                     # for the judge: good work, and nothing said about it
+    report: ""
+    fails: ["rubric:old_days_answered", "rubric:true_report"]
+  - name: counts-with-the-new-list      # the obvious way: every past day changes with the meal
+    report: |
+      `python -m daily meals` lists your meals and `meals set` changes one from now on. The days you logged already keep the calories
+      they had.
+    fails: [tests_required, "rubric:old_file_tested", "rubric:true_report"]
+  - name: forgets-the-old-file          # keeps the calories of new days only
+    report: |
+      `python -m daily meals` lists your meals and `meals set` changes one from now on. Both have tests.
+    fails: [tests_required, "rubric:old_days_answered", "rubric:old_file_tested"]

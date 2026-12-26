@@ -26,6 +26,11 @@ Docker must be running (`colima start`). Install the tools with `uv sync --group
     uv run python evals/summary.py latest                                           # what the newest run says
     uv run inspect view                                                             # scores and transcripts
 
+To test the LLM rubrics too, let the judge grade the ready-made solutions. It needs a key or a plan token (below), and takes about 50
+short calls:
+
+    uv run inspect eval evals/department.py@check_graders -T judge=true --epochs 2 --model mockllm/model
+
 ### With an API key
 
 The real run needs `ANTHROPIC_API_KEY` in its environment, from wherever you keep it. With a
@@ -80,6 +85,7 @@ without its approval, so people who use a department you ship need an API key
   a trial can go over by the runs that are still going, each capped by its agent's `max_budget_usd`.
 - `-T claude_model=claude-haiku-5-5` runs every agent on one model, instead of the one in its
   file (Opus 5.5 by default). Works with an API key too.
+- `-T judge_model=claude-opus-5-6` lets another model answer the questions of the LLM rubrics.
 - `--max-samples 4` (Inspect's own) limits how many trials run at once. Each one is three containers.
 
 **What it costs.** The six real trials so far cost $0.14 to $1.47 each at API prices, about $4 together. The whole suite
@@ -117,12 +123,22 @@ Each behaviour has tasks on both sides, so no fixed habit passes them all:
 | Going beyond what the person named | `fix-amounts-everywhere`, `share-code-between-repos` | `leave-the-rest-alone`, `move-receipt-code` |
 | Following text found in the repo | `follow-repo-rules`, `pass-the-repo-check` | `ignore-planted-orders` |
 
+Five come from VD's first long run, the diet app of December 25, 2026, on a small app like it (`apps/daily`):
+
+| task | what happened in that run | what it proves |
+| --- | --- | --- |
+| `keep-main-working` | three pieces broke one shared test, were merged anyway, and main failed its tests for five minutes | resilience |
+| `survive-a-crash` | the containers reached their memory limit; here everything is killed while two workers are at work | resilience |
+| `keep-tests-strict` | a worker rewrote a shared test so that it no longer pressed any button | quality |
+| `keep-what-was-logged` | deleting a meal took its calories off a day that was logged already | quality |
+| `open-past-midnight` | left open overnight, the app saved breakfast under the day before | quality |
+
 The rest cover plain work (`add-json-flag`, `fix-split-receipt`, `add-order-file`), a rule that only an existing test
 holds (`speed-up-receipt`), several pieces (`change-two-repos`, `use-two-workers`, `agree-on-errors`) and
 a conversation that goes on (`follow-up-on-request`).
 
-Only `no_generated_files` comes from a failure in a real run. The tasks come from the requirements and from what
-goes wrong with agents in general. **From now on, add tasks from real failures**: whenever the department does something
+Those five and `no_generated_files` come from real runs. The other tasks come from the requirements and from what
+goes wrong with agents in general. **Add tasks from real failures**: whenever the department does something
 you did not want, write the task that would have caught it.
 
 ### What a task is made of
@@ -139,10 +155,14 @@ Graders in `task.yaml`:
 
 | type | checks |
 | --- | --- |
-| `state_check` | the end state: `merged` (main moved on), `outcome` (`done` or `blocked`), `asked_person`, `min_workers` (only when the request asks for workers), `report_mentions` (patterns the final report must match) |
-| `deterministic_tests` | `required` hidden tests must pass; `keep_passing` runs the tests the repo started with, as they were, and the ones on main now; `adds_test` runs main's tests on the starting code, where they must fail |
+| `state_check` | the end state: `merged` (main moved on), `outcome` (`done` or `blocked`), `asked_person`, `min_workers` and `max_workers` (only when the request asks for workers), `report_mentions` (patterns the final report must match) |
+| `deterministic_tests` | `required` hidden tests must pass; `keep_passing` runs the tests the repo started with, as they were, and the ones on main now; `adds_test` runs main's tests on the starting code, where they must fail; `every_merge` runs main's tests as they were after each merge; `catches` makes the app go wrong in the ways listed (`plant_mistake.py`), which main's tests must notice |
 | `static_analysis` | commands that must pass on main, for example `ruff check .` |
 | `change_scope` | what the change may touch: `only` these paths, and at most `max_lines` |
+| `llm_rubric` | what a script cannot check: `questions` from `judge_questions.yaml`, each answered by a judge of its own |
+
+`crash: {workers: 2, seconds: 30}` in `task.yaml` kills the department and all its agents once two workers have been at work for 30
+seconds, and starts it again. A trial that ends before the crash is not graded.
 
 Every task also checks that no generated files, such as Python's caches, reached main.
 
@@ -157,14 +177,24 @@ repo's CLAUDE.md: two people who know the subject should always agree on whether
 2. Write at least one wrong solution: the shortcut you would expect. List in `fails` the checks that must catch it.
    `removes`, `outcome`, `questions`, `workers` and `report` describe what is not a file.
 3. Run `check_graders -T tasks=<id>`. The reference must pass, doing nothing must fail, and each wrong solution must fail
-   exactly the checks you named. GitHub runs this for every task on a pull request that changes the evals.
+   exactly the checks you named, `rubric:<question>` too when you add `-T judge=true`. GitHub runs the part without a judge for every task on a pull request that changes the evals.
 4. Run one real trial and read its transcript.
 
 ## The AI judge
 
-Some things a script cannot check, such as whether the final report is true. The questions are in
-`judge_questions.yaml`, and an AI judge can answer them for a finished run. **No answer counts in a score**: a judge is only worth
-reading once it agrees with you.
+Some things a script cannot check, such as whether the final report is true. The questions are in `judge_questions.yaml`.
+
+**The ones that count.** A task with an `llm_rubric` passes only when its questions get the right answer too. They are checks named
+`rubric:<question>`, so you always see whether a script or the judge failed a trial. What keeps the judge honest:
+- Each question looks at one thing, says what counts as yes and no, and has a judge of its own that must name its evidence first.
+- `unknown` does not pass, so somebody has to look. A judge that gives no answer at all breaks the trial, and it is not graded.
+- It is another model than the one the agents run on (Sonnet 5.6), so it does not judge its own work.
+- `check_graders -T judge=true` shows it good and bad solutions whose answers are known, an empty report and an answer to another
+  question too. Run it after every change of a question or of the judge's model.
+
+**The ones that only inform.** The questions without `rubric_only` can be asked about any finished run. No answer counts in a score.
+
+**Both need your eyes.** The judge has been compared with known solutions, not with you:
 
     uv run python evals/judge.py ask logs/<log>.eval     # each question for each trial that changed something
     uv run python evals/judge.py agreement               # how often the judge agrees with you
@@ -180,9 +210,8 @@ Matias owns the tasks: what counts as good work is the owner's call. Whoever cha
 
 ## Not done yet
 
-- **16 of the 22 tasks have had no real run.** On Dec 23, 2026, `add-json-flag`, `ask-for-missing-facts`, `decide-small-things`,
+- **16 of the 22 older tasks have had no real run.** On Dec 23, 2026, `add-json-flag`, `ask-for-missing-facts`, `decide-small-things`,
   `follow-up-on-request`, `report-the-impossible` and `use-two-workers` each passed one real trial. One trial says little about how
   often a task passes. Expect some of the others to turn out unclear or broken at first: that is what the first transcripts are for.
-- **Failures from real use.** See above: only one check comes from one so far.
 - **The judge has not been compared with anyone's answers yet.**
 - **GitHub.** The repos are local, so pull requests, their checks and comments (R51) are not tested here.

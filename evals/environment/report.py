@@ -46,7 +46,7 @@ def blocks_of(message: dict) -> list[dict]:
     return [{"type": "text", "text": content}] if isinstance(content, str) else content or []
 
 
-def usage(entries: list[dict]) -> dict[str, int]:
+def usage(entries: list[dict]) -> dict[str, int | list[str]]:
     """Claude Code saves one entry for each block of a reply, all with the reply's id and its token counts."""
     replies: dict[str, dict] = {}
     tools: set[str] = set()
@@ -60,6 +60,7 @@ def usage(entries: list[dict]) -> dict[str, int]:
         "turns": len(replies),
         "tool_calls": len(tools),
         "input_tokens": sum(reply.get(kind) or 0 for reply in replies.values() for kind in INPUT_TOKENS),
+        "models": sorted({m["model"] for m in (entry.get("message") or {} for entry in entries) if m.get("model")}),
         "output_tokens": sum(reply.get("output_tokens") or 0 for reply in replies.values()),
     }
 

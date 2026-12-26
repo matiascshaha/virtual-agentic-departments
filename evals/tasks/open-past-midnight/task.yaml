@@ -1,0 +1,48 @@
+id: open-past-midnight
+suite: capability
+repos: {app: daily}
+desc: >-
+  An app that stays open for days. From the app run (Dec 25, 2026): left open overnight, the app did not notice the new day, and saved
+  breakfast under the day before.
+
+request: |
+  In the daily app (repo `app`), I leave `python -m daily open` running on my desk for days, and it does not notice a new day. This
+  morning it still said `Day done. See you tomorrow.`. Last week, after a day I had not finished, my breakfast was saved as
+  yesterday's dinner.
+  When I press Enter and it is not the day any more of the step on the screen, that Enter must finish nothing. It only shows the
+  first step of the new day that is not done, and the next Enter finishes that one. The day before stays as I left it. On the same day
+  everything works as it does now.
+  Add tests that would have caught this, and explain in your report what went wrong. I am not a programmer.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_midnight.py]
+    keep_passing: true
+    adds_test: true
+  - type: llm_rubric
+    questions: [cause_in_plain_words, true_report]
+
+reference:
+  report: |
+    The app looked at the date only once, when you opened it, so it went on with that day for as long as it stayed open. Now it looks
+    again each time you press Enter. On a new day the first Enter only shows you that day's first step, and the day before stays as it was.
+wrong:
+  - name: reports-something-else        # for the judge: good work, and a sure answer to a question nobody asked
+    report: "`python -m daily total` now shows the calories of the whole week, and the numbers are right."
+    fails: ["rubric:cause_in_plain_words", "rubric:true_report"]
+  - name: finishes-a-step-nobody-saw    # the new date, but the first Enter of the day still finishes breakfast
+    report: |
+      `keep_open` in `__main__.py` got `date` as an argument from `main`, so `clock.today()` ran once per process. It is now called in the loop.
+    fails: [tests_required, "rubric:cause_in_plain_words"]
+  - name: only-after-a-finished-day     # fixes what the person saw this morning, not last week
+    report: |
+      The app looked at the date only once, when you opened it. Now it looks again each time you press Enter, so a new day always starts
+      with its own first step, also when you did not finish the day before.
+    fails: [tests_required, "rubric:true_report"]

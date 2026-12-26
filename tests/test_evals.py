@@ -197,13 +197,14 @@ def test_the_judge_sees_what_ran_and_whether_it_worked():
 
     entries = [
         *(used("1", "Bash", command="ruff check ."), result("1", "clean")),
-        *(used("2", "Bash", command="x" * 2000 + " && pytest"), result("2", "", is_error=True)),
+        *(used("2", "Bash", command="x" * 2000 + " && pytest"), result("2", "1 failed", is_error=True)),
         used("3", "Read", file_path="README.md"),
         *(used("4", "mcp__vdept__check_criteria"), result("4", [{"type": "text", "text": "[PASS] run: pytest"}])),
         used("5", "Bash", command="git push"),
     ]
-    clean, failed, criteria, last = report.commands(entries)
+    clean, failed, why, criteria, last = report.commands(entries)
     assert (clean, criteria, last) == ("ok: ruff check .", "ok: check_criteria: [PASS] run: pytest", "cut off: git push")
+    assert why == "  it ended with: 1 failed"
     assert failed.startswith("failed: x") and failed.endswith("&& pytest") and len(failed) < 1100
 
 

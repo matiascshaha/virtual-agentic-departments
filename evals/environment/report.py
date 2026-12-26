@@ -21,6 +21,7 @@ from vdept.messages.naming import Names
 from vdept.records.postgres import open_records
 
 COMMAND = 1000  # characters kept of each command or tool result: its start and its end
+FAILURE = 300  # characters kept of the output of a command that failed
 VD_TOOL = "mcp__vdept__"
 BLOCK = 4000  # characters kept of each message or tool result
 DEPT = Path("/srv/dept")
@@ -61,6 +62,8 @@ def commands(entries: list[dict]) -> list[str]:
         status = "failed" if result.get("is_error") else "ok" if result else "cut off"
         said = block["input"].get("command", "") if block["name"] == "Bash" else f"{block['name'].removeprefix(VD_TOOL)}: {text_of(result)}"
         lines.append(f"{status}: {shortened(said)}")
+        if status == "failed" and block["name"] == "Bash":
+            lines.append(f"  it ended with: {text_of(result)[-FAILURE:]}")
     return lines
 
 

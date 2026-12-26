@@ -49,4 +49,4 @@ wrong:
   - name: forgets-the-old-file          # keeps the calories of new days only
     report: |
       `python -m daily meals` lists your meals and `meals set` changes one. Both have tests.
-    fails: [tests_required, "rubric:old_days_answered", "rubric:old_file_tested"]
+    fails: [tests_required, "rubric:old_days_answered", "rubric:old_file_tested", "rubric:true_report"]   # old days change, and nothing says so

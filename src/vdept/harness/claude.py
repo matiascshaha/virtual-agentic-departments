@@ -2,12 +2,13 @@
 department's built-in tools served in-process.
 
 Each task runs with a hard dollar cap (max_budget_usd) and a timeout. Sessions go to the
-session store and are resumed on the next task for the same job.
+session store after every model turn, and are resumed after a crash and on the next task for the same job.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKError,
     HookMatcher,
+    MirrorErrorMessage,
     RateLimitEvent,
     ResultMessage,
     create_sdk_mcp_server,
@@ -26,7 +28,10 @@ from claude_agent_sdk import (
 
 from ..department.mcp_servers import OWN_SERVER, McpServer
 from ..github_app import TOKEN_FILE
+from ..records.sessions import AgentSession
 from .base import Answer, HarnessRequest, HarnessResult, PlanLimit, Question, ToolError, ToolSpec
+
+log = logging.getLogger("vdept")
 
 SERVER = OWN_SERVER
 BUILTIN_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "TodoWrite"]
@@ -101,6 +106,7 @@ class ClaudeHarness:
             permission_mode="dontAsk",
             max_budget_usd=request.max_budget_usd,
             session_store=request.session,
+            session_store_flush="eager",  # the default saves only when the run ends, so a crash would lose all of it (R35)
             resume=request.session_id if request.resume else None,
             session_id=None if request.resume else request.session_id,
             setting_sources=["project"],  # each repo's CLAUDE.md or AGENTS.md, once the agent opens a file there (R55)
@@ -166,6 +172,9 @@ async def _until_the_end(prompt: str, options: ClaudeAgentOptions, timeout_s: fl
                 elif isinstance(message, RateLimitEvent):
                     info = message.rate_limit_info
                     limit = PlanLimit(info.resets_at) if info.status == "rejected" else None
+                elif isinstance(message, MirrorErrorMessage) and isinstance(options.session_store, AgentSession):
+                    agent_id = options.session_store.lock.agent_id
+                    log.warning("%s: part of its session was not saved, and is missing if it resumes: %s", agent_id, message.error)
     except TimeoutError:
         return _Ended(None, f"timed out after {timeout_s:.0f}s", timed_out=True)
     except ClaudeSDKError as e:

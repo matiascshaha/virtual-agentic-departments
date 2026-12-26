@@ -20,7 +20,7 @@ from .mcp_servers import McpServer
 
 NAME_RE = re.compile(r"^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$")
 NAME_RULE = "must be lowercase letters, digits and dashes, and not end in a dash"
-DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "claude-opus-5-6"
 CONTEXT_REPO = "vd-context"  # the default with github_org: without a context repo no manager can finish
 
 
@@ -167,7 +167,7 @@ class AgentHeader(_Strict):
     kind: Literal["manager", "worker"] = "worker"
     always_on: bool | None = None  # false: scales to zero when idle. Unset: true except for workers (R1)
     model: str = DEFAULT_MODEL
-    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     environment: str | None = None  # the container it runs in (R42); None is the base image
     repos: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)  # folders, or links to folders on GitHub (R10)

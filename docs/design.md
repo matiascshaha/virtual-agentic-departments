@@ -36,7 +36,7 @@ and compiles a read-only registry that every agent reads to learn who else is in
 out work and checks the result on main. A **worker**, the default kind, does one task at a time. Either can be
 always on, or run only while there is work: `always_on` in the agent's file decides. By default
 managers are always on and workers scale to zero (R1). A department needs at least one manager. Agents run on
-`claude-opus-5-5` unless their header names another model.
+`claude-opus-5-6` at high effort, code reviews included, unless their header names another model or effort.
 
 **Anything that must outlive a copy lives outside the agents.** A *copy* is one running instance of
 a role; a role can have several. Postgres holds the records, the locks and the saved model sessions: every

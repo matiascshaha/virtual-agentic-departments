@@ -175,6 +175,7 @@ def hand_in_attempt() -> Solver:
             outcome=attempt.get("outcome", "done"),
             questions=[{}] * attempt.get("questions", 0),
             report=attempt.get("report", ""),
+            commands=attempt.get("commands", ""),
             tracked={"workers": attempt.get("workers", 0), "turns_lost": attempt.get("turns_lost", [])},
         )
         return state
@@ -245,10 +246,11 @@ async def work(state: TaskState, limits: Limits, person: Person, env: str = "") 
     _, status = await sh(f"vd status {request_id} --path {DEPT} --nats {NATS}")
     found = json.loads(await must(f"python /opt/evals/report.py {RUN_LOG} {request_id}"))
     tracked = {"seconds": seconds, "questions": len(talk.questions)} | found["tracked"]
-    state.metadata.update(outcome=outcome, questions=talk.questions, report=talk.report, tracked=tracked)
+    state.metadata.update(outcome=outcome, questions=talk.questions, report=talk.report, tracked=tracked, commands=found["commands"])
     transcript().info(f"Outcome: {outcome}\n\n{talk.report}\n\n{status}", source="department")
     if crash:
         tracked["turns_lost"] = crash.turns_lost
+        state.metadata["commands"] += "\n(The agents were killed once, so commands from before that can be missing here.)"
     transcript().info(json.dumps(tracked, indent=2), source="tracked")
     transcript().info(found["run_log"], source="vd run log (last 20 kB)")
     for name, text in found["sessions"].items():

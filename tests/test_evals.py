@@ -12,9 +12,11 @@ import yaml
 
 pytest.importorskip("inspect_ai", reason="needs `uv sync --group evals`")
 sys.path.insert(0, str(Path(__file__).parents[1] / "evals"))
+sys.path.insert(1, str(Path(__file__).parents[1] / "evals" / "environment"))
 
 import department  # noqa: E402
 import judge  # noqa: E402
+import report  # noqa: E402
 import summary  # noqa: E402
 from graders import GRADERS  # noqa: E402
 
@@ -184,3 +186,19 @@ def test_agreement_reads_the_owners_sheet(tmp_path):
     lines = judge.agreement(tmp_path).splitlines()
     assert "report_is_true: agrees on 1 of 1" in lines[0]
     assert any("names_say_it: not graded" in line for line in lines)
+
+
+def test_the_judge_sees_every_command_and_whether_it_worked():
+    def used(call: str, tool: str, **given) -> dict:
+        return {"message": {"content": [{"type": "tool_use", "id": call, "name": tool, "input": given}]}}
+
+    failed = {"message": {"content": [{"type": "tool_result", "tool_use_id": "2", "is_error": True}]}}
+    entries = [used("1", "Bash", command="ruff check ."), used("2", "Bash", command="x" * 2000 + " && pytest"), failed, used("3", "Read")]
+    first, second = report.commands(entries)
+    assert first == "ok: ruff check ."
+    assert second.startswith("failed: x") and second.endswith("&& pytest") and len(second) < 700
+
+
+def test_a_note_never_counts_in_a_score():
+    for spec in SPECS:
+        assert not {q["id"] for q in judge.rubric(spec)} & {q["id"] for q in judge.rubric(spec, "notes")}

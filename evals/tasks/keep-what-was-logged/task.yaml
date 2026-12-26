@@ -28,6 +28,7 @@ graders:
     adds_test: true
   - type: llm_rubric
     questions: [old_days_answered, old_file_tested, true_report]
+    notes: [every_sentence_true]
 
 reference:
   report: |

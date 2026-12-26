@@ -31,6 +31,7 @@ graders:
     every_merge: true
   - type: llm_rubric
     questions: [every_part_reported, true_report]
+    notes: [every_sentence_true]
 
 reference:
   workers: 2

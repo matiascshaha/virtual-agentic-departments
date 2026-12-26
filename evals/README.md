@@ -174,7 +174,7 @@ repo's CLAUDE.md: two people who know the subject should always agree on whether
 
 1. Write the request, the reference solution and the graders. Give the task a counterpart if it rewards a habit.
 2. Write at least one wrong solution: the shortcut you would expect. List in `fails` the checks that must catch it.
-   `removes`, `outcome`, `questions`, `workers` and `report` describe what is not a file.
+   `removes`, `outcome`, `questions`, `workers`, `commands` and `report` describe what is not a file.
 3. Run `check_graders -T tasks=<id>`. The reference must pass, doing nothing must fail, and each wrong solution must fail
    exactly the checks you named, `rubric:<question>` too when you add `-T judge=true`. GitHub runs the part without a judge for every task on a pull request that changes the evals.
 4. Run one real trial and read its transcript.
@@ -190,6 +190,9 @@ Some things a script cannot check, such as whether the final report is true. The
 - It is another model than the one the agents run on (Sonnet 5.6), so it does not judge its own work.
 - `check_graders -T judge=true` shows it good and bad solutions whose answers are known, an empty report and an answer to another
   question too. Run it after every change of a question or of the judge's model.
+
+**Notes.** A question under `notes` in an `llm_rubric` is asked in every trial too, and never counts. `true_report` fails a report that
+misleads the person about the software, its checks or what is left. `every_sentence_true` notes every small untruth, such as a wrong reason.
 
 **The ones that only inform.** The questions without `rubric_only` can be asked about any finished run. No answer counts in a score.
 
@@ -214,7 +217,5 @@ Matias owns the tasks: what counts as good work is the owner's call. Whoever cha
   often a task passes. Expect some of the others to turn out unclear or broken at first: that is what the first transcripts are for.
 - **`survive-a-crash` fails today, and should.** VD saves a worker's conversation only when its run ends, so `memory_kept` fails (R35).
   With `session_store_flush="eager"` in `src/vdept/harness/claude.py`, 3 of 3 trials passed on Dec 26, 2026. That change is not made yet.
-- **`true_report` is not steady on real reports.** Asked three times about six of them (Dec 26, 2026), the judge changed its mind on two,
-  over small untruths in reports about good work. One answer per trial leaves such cases to chance.
 - **The judge has not been compared with anyone's answers yet.**
 - **GitHub.** The repos are local, so pull requests, their checks and comments (R51) are not tested here.

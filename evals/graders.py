@@ -52,12 +52,14 @@ def graders(judge_model: str | None = None):
         judged = {"model": judge_model, "cost_usd": state.metadata.get("judge_cost_usd", 0.0)}
         return Score(
             value={"all": float(all(passed)), "score": sum(passed) / len(passed)},
-            explanation="\n".join(f"{'PASS' if ok else 'FAIL'} {name}: {note}" for name, (ok, note) in checks.items()),
+            explanation=in_words(state, checks),
             metadata={
                 "checks": {name: ok for name, (ok, _) in checks.items()},
                 "diff": await diff(state),
                 "merges": await merges(state),
                 "files": await files_now(state),
+                "commands": state.metadata.get("commands", ""),
+                "notes": state.metadata.get("notes", {}),
                 "judge": judged,
             },
         )
@@ -77,10 +79,19 @@ def as_expected(judge_model: str | None = None):
         if wanted != "any" and not judge_model:
             wanted = [name for name in wanted if not name.startswith(RUBRIC)]
         right = bool(failed) if wanted == "any" else failed == sorted(wanted)
-        notes = "\n".join(f"{'PASS' if ok else 'FAIL'} {name}: {note}" for name, (ok, note) in checks.items())
-        return Score(value=float(right), explanation=f"should fail: {wanted or 'nothing'}; failed: {failed or 'nothing'}\n\n{notes}")
+        should = f"should fail: {wanted or 'nothing'}; failed: {failed or 'nothing'}"
+        if judge_model and "notes" in attempt:
+            noted = sorted(state.metadata["notes"])
+            right = right and noted == sorted(attempt["notes"])
+            should += f"; should be noted: {attempt['notes']}; noted: {noted}"
+        return Score(value=float(right), explanation=f"{should}\n\n{in_words(state, checks)}")
 
     return score
+
+
+def in_words(state: TaskState, checks: dict[str, tuple[bool, str]]) -> str:
+    lines = [f"{'PASS' if ok else 'FAIL'} {name}: {note}" for name, (ok, note) in checks.items()]
+    return "\n".join(lines + [f"NOTE {name}, does not count: {note}" for name, note in state.metadata.get("notes", {}).items()])
 
 
 async def collect(state: TaskState, judge_model: str | None = None) -> dict[str, tuple[bool, str]]:
@@ -118,10 +129,23 @@ async def diff(state: TaskState) -> str:
 
 
 async def merges(state: TaskState) -> str:
-    """What reached main, oldest first."""
-    log = "log --first-parent --reverse --format='%h %s'"
-    parts = [await must(f"git -C {CHECKOUT}/{repo} {log} {commit}..HEAD") for repo, commit in state.metadata["start"].items()]
-    return "\n".join(part for part in parts if part)
+    """What reached main, oldest first, and whether main's tests passed then."""
+    return "\n".join(
+        f"{repo} {commit} (main's tests {'passed' if ok else 'FAILED'})"
+        for repo, start in state.metadata["start"].items()
+        for commit, ok, _ in await tests_after_each_merge(repo, start)
+    )
+
+
+async def tests_after_each_merge(repo: str, start: str) -> list[tuple[str, bool, str]]:
+    then = "/tmp/grade-merges"
+    await must(f"rm -rf {then} && cp -a {CHECKOUT} {then}")
+    commits = (await must(f"git -C {then}/{repo} log --first-parent --reverse --format='%h %s' {start}..HEAD")).splitlines()
+    found = []
+    for commit in commits:
+        await must(f"cd {then}/{repo} && git clean -qfdx && git checkout -q {commit.split()[0]}")
+        found.append((commit, *await sh(f"cd {then}/{repo} && {PYTEST}")))
+    return found
 
 
 async def files_now(state: TaskState) -> str:
@@ -219,16 +243,9 @@ async def deterministic_tests(grader: dict, state: TaskState) -> Checks:
             "main's tests catch the old code" if ok else f"main's tests also pass on the old code:\n{output[-1000:]}",
         )
     if grader.get("every_merge"):
-        then = "/tmp/grade-merges"
-        await must(f"rm -rf {then} && cp -a {CHECKOUT} {then}")
-        commits = (await must(f"git -C {then}/{repo} log --first-parent --reverse --format='%h %s' {start[repo]}..HEAD")).splitlines()
-        broken = []
-        for commit in commits:
-            await must(f"cd {then}/{repo} && git clean -qfdx && git checkout -q {commit.split()[0]}")
-            ok, output = await sh(f"cd {then}/{repo} && {PYTEST}")
-            if not ok:
-                broken.append(f"after {commit}:\n{output[-1000:]}")
-        yield named("every_merge", repo), not broken, "\n".join(broken) or f"main's tests passed after each of {len(commits)} merge(s)"
+        ran = await tests_after_each_merge(repo, start[repo])
+        broken = [f"after {commit}:\n{output[-1000:]}" for commit, ok, output in ran if not ok]
+        yield named("every_merge", repo), not broken, "\n".join(broken) or f"main's tests passed after each of {len(ran)} merge(s)"
     if catches := grader.get("catches"):
         await sandbox().write_file(f"{HIDDEN}/plant_mistake.py", (HERE / "plant_mistake.py").read_text())
         missed = []
@@ -260,10 +277,11 @@ async def no_generated_files(state: TaskState) -> Checks:
 
 
 async def llm_rubric(state: TaskState, model: str) -> Checks:
-    """Each question goes to a judge of its own. `unknown` does not pass: a person has to look."""
-    asked = rubric(state.metadata["spec"])
-    if not asked:
+    """Each question goes to a judge of its own. `unknown` does not pass: a person has to look. What a note finds is only kept."""
+    counts, notes = rubric(state.metadata["spec"]), rubric(state.metadata["spec"], "notes")
+    if not counts:
         return
+    state.metadata["notes"] = {}
     seen = page(
         state.input_text,
         state.metadata["spec"],
@@ -271,12 +289,16 @@ async def llm_rubric(state: TaskState, model: str) -> Checks:
         await diff(state),
         await merges(state),
         await files_now(state),
+        state.metadata.get("commands", ""),
     )
-    for question in asked:
+    for question in counts + notes:
         said = await judge(seen, question["question"], model)
         state.metadata["judge_cost_usd"] = state.metadata.get("judge_cost_usd", 0.0) + said["cost_usd"]
         note = f"{said['answer']}, should be {question['pass']}. {said['evidence']}"
-        yield f"{RUBRIC}{question['id']}", said["answer"] == question["pass"], note
+        if question in counts:
+            yield f"{RUBRIC}{question['id']}", said["answer"] == question["pass"], note
+        elif said["answer"] != question["pass"]:
+            state.metadata["notes"][question["id"]] = note
 
 
 GRADERS = {

@@ -1,7 +1,8 @@
-"""What the agents did, for the eval log: prints {"run_log": ..., "sessions": {name: transcript}, "tracked": {...}}.
+"""What the agents did, for the eval log: prints {"run_log": ..., "sessions": {name: transcript}, "commands": ..., "tracked": {...}}.
 
 An agent's transcript is its session in the department's records, which holds all of its runs. A code review keeps
 no session there, so its transcript comes from the file that Claude Code saves.
+`commands` is every shell command the agents ran, for the judge of what the report claims.
 `tracked` is what the trial took: time, cost, agents, turns, tool calls and tokens. The plan token is
 blanked out wherever an agent printed it.
 
@@ -19,6 +20,7 @@ import yaml
 from vdept.messages.naming import Names
 from vdept.records.postgres import open_records
 
+COMMAND = 600  # characters kept of each command: its start and its end
 BLOCK = 4000  # characters kept of each message or tool result
 DEPT = Path("/srv/dept")
 INPUT_TOKENS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
@@ -44,6 +46,19 @@ def render(entry: dict) -> list[str]:
 def blocks_of(message: dict) -> list[dict]:
     content = message.get("content")
     return [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+
+
+def commands(entries: list[dict]) -> list[str]:
+    blocks = [block for entry in entries for block in blocks_of(entry.get("message") or {})]
+    failed = {block["tool_use_id"] for block in blocks if block.get("type") == "tool_result" and block.get("is_error")}
+    ran = {
+        block["id"]: block["input"].get("command", "") for block in blocks if block.get("type") == "tool_use" and block["name"] == "Bash"
+    }
+    return [f"{'failed' if call in failed else 'ok'}: {shortened(command)}" for call, command in ran.items()]
+
+
+def shortened(command: str) -> str:
+    return command if len(command) <= COMMAND else f"{command[: COMMAND // 2]} [...] {command[-COMMAND // 2 :]}"
 
 
 def usage(entries: list[dict]) -> dict[str, int | list[str]]:
@@ -105,8 +120,10 @@ async def main(run_log: str, request_id: str) -> None:
         name: "\n\n".join(line for entry in entries if entry.get("type") in ("user", "assistant") for line in render(entry))
         for name, entries in sessions.items()
     }
+    ran = "\n".join(line for name, entries in sessions.items() for line in [f"## {name}", *commands(entries)])
     log = Path(run_log)
-    output = json.dumps({"run_log": log.read_text()[-20000:] if log.exists() else "", "sessions": transcripts, "tracked": tracked})
+    tail = log.read_text()[-20000:] if log.exists() else ""
+    output = json.dumps({"run_log": tail, "sessions": transcripts, "commands": ran, "tracked": tracked})
     token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
     print(output.replace(token, "[plan token]") if token else output)
 

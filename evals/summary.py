@@ -29,6 +29,7 @@ class TaskResult:
     passed: list[bool] = field(default_factory=list)  # one for each trial that could be graded
     scores: list[float] = field(default_factory=list)
     failed_checks: Counter[str] = field(default_factory=Counter)
+    notes: list[str] = field(default_factory=list)  # what the judge saw that does not count
     outcomes: Counter[str] = field(default_factory=Counter)
     tracked: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
     broken: list[str] = field(default_factory=list)  # trials that the eval itself could not finish
@@ -54,6 +55,7 @@ def results_of(log: EvalLog) -> dict[str, TaskResult]:
         task.passed.append(score.value["all"] == 1)
         task.scores.append(score.value["score"])
         task.failed_checks.update(name for name, ok in score.metadata["checks"].items() if not ok)
+        task.notes += [f"{name}: {note}" for name, note in score.metadata.get("notes", {}).items()]
         task.outcomes[str(sample.metadata.get("outcome"))] += 1
         tracked = sample.metadata.get("tracked", {})
         for name in TRACKED:
@@ -119,6 +121,7 @@ def what_to_look_at(results: dict[str, TaskResult]) -> list[str]:
             lines.append(f"{name} never passed: read a transcript, because the task itself may be broken or unclear")
         if task.suite == "capability" and task.always_passed and len(task.passed) >= ENOUGH_TRIALS:
             lines.append(f"{name} always passed in {len(task.passed)} trials: move it to the regression suite")
+        lines += [f"{name}, does not count, {note[:300]}" for note in task.notes]
         lines += [f"{name}, not graded: {problem}" for problem in task.broken]
         lines += [f"{name}, a run failed {count}x: {error[:200]}" for error, count in task.run_errors.most_common(3)]
     hill = [task for task in results.values() if task.suite == "capability"]

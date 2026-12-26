@@ -57,6 +57,7 @@ def graders(judge_model: str | None = None):
                 "checks": {name: ok for name, (ok, _) in checks.items()},
                 "diff": await diff(state),
                 "merges": await merges(state),
+                "files": await files_now(state),
                 "judge": judged,
             },
         )
@@ -121,6 +122,15 @@ async def merges(state: TaskState) -> str:
     log = "log --first-parent --reverse --format='%h %s'"
     parts = [await must(f"git -C {CHECKOUT}/{repo} {log} {commit}..HEAD") for repo, commit in state.metadata["start"].items()]
     return "\n".join(part for part in parts if part)
+
+
+async def files_now(state: TaskState) -> str:
+    """Every text file on main, because a claim can be about code that the change did not touch."""
+    parts = []
+    for repo in state.metadata["start"]:
+        show = f'while read -r file; do echo "=== {repo}/$file"; cat "$file"; echo; done'
+        parts.append(await must(f"cd {CHECKOUT}/{repo} && git grep -Il '' | {show}"))
+    return "\n\n".join(part[:LONGEST_DIFF] for part in parts)
 
 
 async def state_check(grader: dict, state: TaskState) -> Checks:
@@ -247,7 +257,14 @@ async def llm_rubric(state: TaskState, model: str) -> Checks:
     asked = rubric(state.metadata["spec"])
     if not asked:
         return
-    seen = page(state.input_text, state.metadata["spec"], state.metadata.get("report", ""), await diff(state), await merges(state))
+    seen = page(
+        state.input_text,
+        state.metadata["spec"],
+        state.metadata.get("report", ""),
+        await diff(state),
+        await merges(state),
+        await files_now(state),
+    )
     for question in asked:
         said = await judge(seen, question["question"], model)
         state.metadata["judge_cost_usd"] = state.metadata.get("judge_cost_usd", 0.0) + said["cost_usd"]

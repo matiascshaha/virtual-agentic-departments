@@ -2,7 +2,7 @@
 
 An agent's transcript is its session in the department's records, which holds all of its runs. A code review keeps
 no session there, so its transcript comes from the file that Claude Code saves.
-`commands` is every shell command the agents ran, for the judge of what the report claims.
+`commands` is what the agents ran, for the judge of what the report claims.
 `tracked` is what the trial took: time, cost, agents, turns, tool calls and tokens. The plan token is
 blanked out wherever an agent printed it.
 
@@ -20,7 +20,8 @@ import yaml
 from vdept.messages.naming import Names
 from vdept.records.postgres import open_records
 
-COMMAND = 600  # characters kept of each command: its start and its end
+COMMAND = 1000  # characters kept of each command or tool result: its start and its end
+VD_TOOL = "mcp__vdept__"
 BLOCK = 4000  # characters kept of each message or tool result
 DEPT = Path("/srv/dept")
 INPUT_TOKENS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
@@ -49,12 +50,22 @@ def blocks_of(message: dict) -> list[dict]:
 
 
 def commands(entries: list[dict]) -> list[str]:
+    """Each shell command and whether it worked, and what each of the department's own tools said: check_criteria runs checks too."""
     blocks = [block for entry in entries for block in blocks_of(entry.get("message") or {})]
-    failed = {block["tool_use_id"] for block in blocks if block.get("type") == "tool_result" and block.get("is_error")}
-    ran = {
-        block["id"]: block["input"].get("command", "") for block in blocks if block.get("type") == "tool_use" and block["name"] == "Bash"
-    }
-    return [f"{'failed' if call in failed else 'ok'}: {shortened(command)}" for call, command in ran.items()]
+    results = {block["tool_use_id"]: block for block in blocks if block.get("type") == "tool_result"}
+    lines = []
+    for block in blocks:
+        if block.get("type") != "tool_use" or block["name"] != "Bash" and not block["name"].startswith(VD_TOOL):
+            continue
+        result = results.get(block["id"], {})
+        status = "failed" if result.get("is_error") else "ok" if result else "cut off"
+        said = block["input"].get("command", "") if block["name"] == "Bash" else f"{block['name'].removeprefix(VD_TOOL)}: {text_of(result)}"
+        lines.append(f"{status}: {shortened(said)}")
+    return lines
+
+
+def text_of(result: dict) -> str:
+    return "\n".join(block.get("text", "") for block in blocks_of(result))
 
 
 def shortened(command: str) -> str:

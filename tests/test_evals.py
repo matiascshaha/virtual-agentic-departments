@@ -188,15 +188,23 @@ def test_agreement_reads_the_owners_sheet(tmp_path):
     assert any("names_say_it: not graded" in line for line in lines)
 
 
-def test_the_judge_sees_every_command_and_whether_it_worked():
+def test_the_judge_sees_what_ran_and_whether_it_worked():
     def used(call: str, tool: str, **given) -> dict:
         return {"message": {"content": [{"type": "tool_use", "id": call, "name": tool, "input": given}]}}
 
-    failed = {"message": {"content": [{"type": "tool_result", "tool_use_id": "2", "is_error": True}]}}
-    entries = [used("1", "Bash", command="ruff check ."), used("2", "Bash", command="x" * 2000 + " && pytest"), failed, used("3", "Read")]
-    first, second = report.commands(entries)
-    assert first == "ok: ruff check ."
-    assert second.startswith("failed: x") and second.endswith("&& pytest") and len(second) < 700
+    def result(call: str, content: str | list, **more) -> dict:
+        return {"message": {"content": [{"type": "tool_result", "tool_use_id": call, "content": content, **more}]}}
+
+    entries = [
+        *(used("1", "Bash", command="ruff check ."), result("1", "clean")),
+        *(used("2", "Bash", command="x" * 2000 + " && pytest"), result("2", "", is_error=True)),
+        used("3", "Read", file_path="README.md"),
+        *(used("4", "mcp__vdept__check_criteria"), result("4", [{"type": "text", "text": "[PASS] run: pytest"}])),
+        used("5", "Bash", command="git push"),
+    ]
+    clean, failed, criteria, last = report.commands(entries)
+    assert (clean, criteria, last) == ("ok: ruff check .", "ok: check_criteria: [PASS] run: pytest", "cut off: git push")
+    assert failed.startswith("failed: x") and failed.endswith("&& pytest") and len(failed) < 1100
 
 
 def test_a_note_never_counts_in_a_score():

@@ -100,9 +100,8 @@ async def collect(state: TaskState, judge_model: str | None = None) -> dict[str,
         if name in checks:
             raise ValueError(f"task.yaml gives two checks the name {name}, so one would hide the other")
         checks[name] = ok, note
-    if judge_model:
-        async for name, ok, note in llm_rubric(state, judge_model):
-            checks[name] = ok, note
+    async for name, ok, note in llm_rubric(state, judge_model):
+        checks[name] = ok, note
     return checks
 
 
@@ -130,11 +129,11 @@ async def diff(state: TaskState) -> str:
 
 async def merges(state: TaskState) -> str:
     """What reached main, oldest first, and whether main's tests passed then."""
-    return "\n".join(
-        f"{repo} {commit} (main's tests {'passed' if ok else 'FAILED'})"
-        for repo, start in state.metadata["start"].items()
-        for commit, ok, _ in await tests_after_each_merge(repo, start)
-    )
+    lines = []
+    for repo, start in state.metadata["start"].items():
+        for commit, ok, _ in await tests_after_each_merge(repo, start):
+            lines.append(f"{repo} {commit} (main's tests {'passed' if ok else 'FAILED'})")
+    return "\n".join(lines)
 
 
 async def tests_after_each_merge(repo: str, start: str) -> list[tuple[str, bool, str]]:
@@ -276,8 +275,9 @@ async def no_generated_files(state: TaskState) -> Checks:
     yield "no_generated_files", not found, f"on main: {json.dumps(found[:10])}" if found else "none on main"
 
 
-async def llm_rubric(state: TaskState, model: str) -> Checks:
-    """Each question goes to a judge of its own. `unknown` does not pass: a person has to look. What a note finds is only kept."""
+async def llm_rubric(state: TaskState, model: str | None) -> Checks:
+    """Each question goes to a judge of its own. `unknown` does not pass: a person has to look. What a note finds is only kept.
+    Without a model it only gathers what the judge would see, so a check without a judge tests that part too."""
     counts, notes = rubric(state.metadata["spec"]), rubric(state.metadata["spec"], "notes")
     if not counts:
         return
@@ -291,6 +291,8 @@ async def llm_rubric(state: TaskState, model: str) -> Checks:
         await files_now(state),
         state.metadata.get("commands", ""),
     )
+    if not model:
+        return
     for question in counts + notes:
         said = await judge(seen, question["question"], model)
         state.metadata["judge_cost_usd"] = state.metadata.get("judge_cost_usd", 0.0) + said["cost_usd"]

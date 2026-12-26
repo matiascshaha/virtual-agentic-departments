@@ -612,7 +612,7 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    Then a fresh Claude, which cannot edit anything, reviews the change against
    the task and the plan (R50). What fails goes back to the same agent to fix; after 3 tries without a pass,
    the manager decides. A change whose review cannot run also goes to the manager, and not to a pull request. A repo without that
-   script is reported as not checked.
+   script is reported as not checked, and with [`merged_by: vd`](#let-vd-merge) the change has to add it first.
 4. A change that passes gets its own pull request, which the runner opens (R51). **You merge it on GitHub,** until
    the PR bot, a separate project, does it, or VD does if you [turn that on](#let-vd-merge). `vd status` lists the pull requests that wait. About once a minute, VD looks at each
    one. The worker that built it is told about failing checks, conflicts with main and comments, and fixes them with its memory,
@@ -635,6 +635,7 @@ merged_by: vd   # the default is person
 A pull request is then merged a minute or two after it passed the checks, the code review and its checks on GitHub. No person sees the change first.
 These still wait for you, and the manager tells you: one that a person wrote on, one that a manager let through without a pass, and one
 that GitHub does not let VD merge, for example because main asks for an approval. To hold one back, write a comment on it.
+Every repo needs a `scripts/check.sh` for this, which runs its lint, type checks, tests and build. In a repo without one, the first change adds it.
 
 VD looks at pull requests only while a manager is running, which is always, unless you set `always_on: false`.
 

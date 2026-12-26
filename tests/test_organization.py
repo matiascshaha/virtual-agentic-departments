@@ -288,19 +288,19 @@ async def test_a_finished_worker_goes_on_without_a_repo_that_is_gone(department,
 @pytest.mark.parametrize("how", ["deleted", "archived", "renamed"])
 async def test_a_pull_request_in_a_repo_that_is_gone_does_not_hold_the_request_up(department, organization, backend, how):
     add_repo(organization, "billing")
-    turns = []
+    turns, answers = [], []
 
     async def manager(request, call):
         turns.append(request.prompt)
         if is_new(request):
             await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
             return await call("assign_task", role="worker", task="x", repos=["billing"], files=[])
-        return await call("finish", status="done", summary="done without it")
+        answers.append(await call("finish", status="done", summary="done without it"))
 
     rt = runtime(department, manager, write_a_file, backend)
     async with running(rt):
         request_id = await send_request(rt.backend, rt.names, "manager", "x")
-        await until(lambda: len(turns) == 2)
+        await until(lambda: answers)  # refused, because the pull request is open
         if how == "archived":
             organization.repos["billing"]["archived"] = True
         else:

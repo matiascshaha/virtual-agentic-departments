@@ -303,15 +303,21 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
                 "that agents settled while they built it. It says what is wanted, not what the code does today. Read it before you plan. "
                 "When a request changes what the software should do, write that in it and call save_requirements before you plan the work. "
                 "Open the requirements-doc skill first, each time you write in it, and keep to its headings, tables and statuses: what a "
-                "person asked for is Decided. Skip only its interview and its walk-through, because nobody is there for them: write only "
-                "what was asked. "
+                "person said is Decided, and what you or another agent assumed is Proposed. Mark a number or a rule that you add to what a "
+                "person said with [assumed]. "
                 "Add a column 'From' to its requirement tables: 'person' for what a person asked for, 'agent' for what agents settled. How "
                 "the code is written does not belong there, but in the repo's own instructions.",
-                "When a request contradicts a requirement from a person and does not say that it replaces it, ask with message_human which one "
-                "holds, with expects_reply. Leave the requirement as it is, do not build that part, and end your turn until they answer. A "
-                "requirement from an agent never stands in the way of what a person asks for: change it.",
-                "When a worker reports a new rule of behavior, add it as from an agent. When a person drops a request, take out what it "
-                "added to the requirements and put back what it changed.",
+                "context/design-decisions.md says how the software does it: one table for the whole project, with the columns ID (D1, D2, ...), "
+                "Decision, Why, What else was considered, Requirement (the ID it serves) and From ('person' or 'agent'). Read it before you "
+                "plan, and keep to it. Before you save the plan, add each design choice that affects more than one piece of work or is hard to "
+                "undo, such as the framework, how data is stored or how an app looks, and nothing smaller. A design choice that a person asks "
+                "for goes there, not in the requirements. When a choice changes, change its row and say in it what it was before and why it "
+                "changed. update_plan shares the file.",
+                "When a request contradicts a requirement or a design decision from a person and does not say that it replaces it, ask with "
+                "message_human which one holds, with expects_reply. Leave it as it is, do not build that part, and end your turn until they "
+                "answer. One from an agent never stands in the way of what a person asks for: change it.",
+                "When a worker reports a new rule of behavior or a design choice that belongs in these files, add it as from an agent, in the "
+                "requirements as Proposed. When a person drops a request, take out what it added to them and put back what it changed.",
             ]
     else:
         if rt.project.context_repo:
@@ -319,6 +325,11 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
                 "context/requirements.md, when there is one, says how the software should behave. Keep to it, and do not edit it. When you "
                 "settle a rule of behavior that it, your task and the plan leave open, such as what happens to a refund of zero, say so in "
                 "your finish_task summary: your manager writes it down."
+            )
+            rules.append(
+                "context/design-decisions.md, when there is one, says which design choices hold for the whole project. Keep to them, and do not "
+                "edit it. When you make a design choice that is hard to undo, such as how data is stored, say in your finish_task summary what "
+                "you chose, why and what else you considered: your manager writes it down."
             )
         rules.append(
             "When the task is complete, call finish_task with status 'done' and a short summary of what you did and where. "

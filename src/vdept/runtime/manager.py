@@ -26,7 +26,7 @@ from .daily_limit import is_held
 from .heartbeat import heartbeat, while_locked
 from .pauses import run_through_limits
 from .places import place_for_turn
-from .plan import REQUIREMENTS, plan_path, push_context, skeleton
+from .plan import DECISIONS, REQUIREMENTS, plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
 from .repos import checkout_repos, merged_commits, refresh
@@ -256,7 +256,7 @@ class ManagerAtWork:
         if pushed.problem:
             log.warning("%s: could not push the plan: %s", self.id, pushed.problem)
         elif pushed.overtaken:
-            log.warning("%s: another request changed %s at the same time, and its version was kept", self.id, REQUIREMENTS)
+            log.warning("%s: another request changed %s or %s at the same time, and its version was kept", self.id, REQUIREMENTS, DECISIONS)
 
     async def sync_repos(self, me: Agent) -> None:
         """Before a turn: each repo on the manager's branch or, when that has nothing of its own, on the latest main."""
@@ -506,6 +506,11 @@ class ManagerAtWork:
                 f"The project's requirements: context/{REQUIREMENTS}. Read them before you plan."
                 if (self.context.path / REQUIREMENTS).is_file()
                 else f"The project has no requirements document yet. The first one goes in context/{REQUIREMENTS}: open the requirements-doc skill before you write it."
+            )
+            where.append(
+                f"The project's design decisions: context/{DECISIONS}. Read them before you plan."
+                if (self.context.path / DECISIONS).is_file()
+                else f"The project has no design decisions written down yet. The first one goes in context/{DECISIONS}."
             )
         if self.repos:
             where.append(

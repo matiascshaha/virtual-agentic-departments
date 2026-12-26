@@ -24,7 +24,7 @@ from .gate import ROUNDS, feedback, in_words, try_change
 from .mail import next_message
 from .pauses import was_paused_since
 from .places import place_free_while_waiting
-from .plan import REQUIREMENTS, plan_file, push_context
+from .plan import DECISIONS, REQUIREMENTS, plan_file, push_context
 from .pull_news import RepoGone, look, note_gone, repo_on_github
 from .pull_requests import hand_in, open_pulls
 from .repos import create_repo, find, open_repo, refresh
@@ -369,15 +369,17 @@ def _update_plan(turn: Turn) -> ToolSpec:
     return ToolSpec(
         "update_plan",
         "Replace your plan file with this markdown. Keep the '## Conventions' and the '## Success criteria' checklist in it. "
-        "A worker reads the plan when it starts, so save it before you assign the work.",
+        "A worker reads the plan when it starts, so save it before you assign the work. "
+        f"It also shares your changes to context/{DECISIONS}, so edit that first.",
         schema({"markdown": {"type": "string"}}),
         handler,
     )
 
 
 OVERTAKEN = (
-    f"Another request changed context/{REQUIREMENTS} at the same time. Where you both changed the same lines, theirs were kept. Read it "
-    "again now: put back what is missing of yours, give a new requirement a free ID, and see whether theirs contradicts your request."
+    f"Another request changed context/{REQUIREMENTS} or context/{DECISIONS} at the same time. Where you both changed the same lines, "
+    "theirs were kept. Read both again now: put back what is missing of yours, give a new row a free ID, and see whether theirs "
+    "contradicts your request."
 )
 
 

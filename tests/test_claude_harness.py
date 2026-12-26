@@ -19,7 +19,7 @@ from conftest import make_runtime, read_remote_file
 from vdept.channels.terminal import is_final, outbox, send_request
 from vdept.department.config import load_agent
 from vdept.harness import claude
-from vdept.harness.base import HarnessRequest, PlanLimit, ToolError, ToolSpec, schema
+from vdept.harness.base import HarnessRequest, PlanLimit, Question, ToolError, ToolSpec, schema
 from vdept.harness.claude import ClaudeHarness, _sdk_tool
 from vdept.records.base import Agent, Task
 from vdept.records.memory import MemoryRecords
@@ -98,7 +98,7 @@ async def a_fake_claude(monkeypatch, opens: list[Path] = (), refuses: int = 0) -
             "id": f"msg_{len(requests)}",
             "type": "message",
             "role": "assistant",
-            "model": "claude-opus-5-5",
+            "model": "claude-opus-5-6",
             "content": [],
             "usage": usage,
         }
@@ -170,6 +170,19 @@ async def test_an_agent_gets_the_instructions_of_each_repo_it_works_in(departmen
     assert "rule: " not in json.dumps(requests[0])
     assert set(re.findall(r"rule: [\w ,.]+", json.dumps(requests))) == {"rule: backend", "rule: api folder", "rule: frontend"}
     assert not ran.exists()
+
+
+async def test_agents_and_their_reviews_run_on_opus_5_6_at_high_effort(department, monkeypatch):
+    """With the real Claude Code, because an old one does not know the model and the model's own default effort is lower."""
+    request = a_request(department, await a_session(), resume=False)
+    header = request.agent.header
+    question = Question("Is it good?", "Be brief.", department, schema({}), header.model, header.effort, 5.0, 60.0)
+    async with a_fake_claude(monkeypatch) as requests:
+        await ClaudeHarness().run(request)
+        of_the_agent = len(requests)
+        await ClaudeHarness().ask(question)
+    for asked in (requests[:of_the_agent], requests[of_the_agent:]):
+        assert {(r["model"], r["output_config"]["effort"]) for r in asked if r.get("tools")} == {("claude-opus-5-6", "high")}
 
 
 @pytest.mark.parametrize("kind", ["memory", "postgres"])

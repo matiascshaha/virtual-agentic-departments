@@ -79,7 +79,7 @@ without its approval, so people who use a department you ship need an API key
 - `-T minutes=30` and `-T max_usd=10` limit one trial. The cost is known when an agent's run ends, so
   a trial can go over by the runs that are still going, each capped by its agent's `max_budget_usd`.
 - `-T claude_model=claude-haiku-5-5` runs every agent on one model, instead of the one in its
-  file (Opus 5.5 by default). Works with an API key too.
+  file (Opus 5.6 by default). Works with an API key too.
 - `--max-samples 4` (Inspect's own) limits how many trials run at once. Each one is three containers.
 
 **What it costs.** The six real trials so far cost $0.14 to $1.47 each at API prices, about $4 together. The whole suite

@@ -523,13 +523,21 @@ pushed as soon as it is saved (R12, R14). A new owner uses it to pick up where t
 **The project's requirements are one file, `requirements.md`, at the top of the context repo
 (R60).** It says how the software should behave, for every repo of the project, and is written with
 the `requirements-doc` skill, which a new department's manager has. A `From` column says whether a
-person or an agent settled each one. A manager reads it before it plans, writes what the request
+person or an agent settled each one, and only what a person said is Decided. A manager reads it before it plans, writes what the request
 adds, and shares it with `save_requirements`, so other requests see it before this one is built.
 When a request contradicts what a person asked for earlier, the manager asks which one holds.
 Workers read the document but do not edit it: a new rule of behavior goes in their report, and the
 manager adds it. Every manager writes this file, unlike a plan, so two can change the same lines at
 once: the first to push wins, and the other is told to read it again and put back what is missing.
 This is in the agents' prompt; nothing checks that they do it.
+
+**The project's design decisions are next to it, in `design-decisions.md` (R66).** One table says how
+the software does it: each choice, why, what else was considered, the requirement it serves, and
+whether a person or an agent made it. Only choices that affect more than one piece of work or are
+hard to undo go in, such as the framework or how an app looks. A manager reads it before it plans
+and adds its choices before it saves the plan; `update_plan` shares both files. Workers report the
+choices they make, and the manager adds them. Two managers that write at once are handled as above,
+and nothing checks this either.
 
 **"Done" is decided by evidence, not by a report.** The success criteria are a checklist:
 
@@ -696,8 +704,8 @@ Related decisions include [D22](#d22), [D29](#d29), [D40](#d40), [D42](#d42), [D
 automatic checks follow the project's written rules (section 4). The rest is not built. The manager
 decides the conventions that pieces of work share (section 4). Every change is to fit the project's
 architecture, from infrastructure down to functions. Managers do the design work themselves, and
-each change is checked against the architecture before it merges. A document that describes a
-project's design is parked: the requirements come first (R60). Still open: how those checks cover
+each change is checked against the architecture before it merges. A project's
+design decisions are kept in a table (R66), not in a full design document. Still open: how those checks cover
 code that is not Python, how the system refuses changes to the conventions from other agents when
 all share one GitHub token, and how the checks in the code repos are protected.
 
@@ -820,7 +828,7 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d20"></a>D20 | [R9](requirements.md#r9), [R38](requirements.md#r38), [R41](requirements.md#r41) | Use the system-design skill when needed. Managers own shared design choices. The Dec 14 project architect was folded into management on Dec 22. | A separate architect needed the same access, tools, model and environment as a manager. Routing every change through one agent would delay all teams. | One system architect per scope (replaced)<br>An architect shapes every change (rejected)<br>A separate architect agent (replaced) |
 | <a name="d21"></a>D21 | [R38](requirements.md#r38), [R50](requirements.md#r50), [R53](requirements.md#r53), [R55](requirements.md#r55) | Apply one `code-standard` skill plus repo instructions. Block new violations and list existing ones (Dec 22). | A shared standard keeps expectations stable across sessions. Existing violations can be fixed without blocking unrelated work. Automated checks cover Python today. | The architect defines best practice for each project (rejected) |
 | <a name="d22"></a>D22 | [R38](requirements.md#r38), [R55](requirements.md#r55) | Record conventions and human corrections in repo instructions. Plan to enforce who may change them (Dec 22). | A writer could otherwise relax a rule to pass its own change. Agents still share a token, so enforcement remains open. | Only a convention stops other agents editing the architecture record (rejected) |
-| <a name="d23"></a>D23 | [R38](requirements.md#r38), [R60](requirements.md#r60) | Defer a separate architecture document for each managed project. Use its requirements and repo instructions first (Dec 22). | Managers already have a behavior specification. Revisit if those records prove insufficient for design work. | A central document of the system's design (left out) |
+| <a name="d23"></a>D23 | [R38](requirements.md#r38), [R60](requirements.md#r60) | Defer a separate architecture document for each managed project. Use its requirements and repo instructions first (Dec 22). Since Dec 26 a table of design decisions is kept too ([D74](#d74)). | Managers already have a behavior specification. The first long run showed that this was not enough: its design choices ended up in the requirements, and nobody decided how the app should look. | A central document of the system's design (left out) |
 | <a name="d24"></a>D24 | [R34](requirements.md#r34) | Make first-principles reasoning an optional skill and leave it off in the sample. | Forcing every session through a fixed recipe added cost without a demonstrated improvement in the original decision. See [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/). | A first-principles recipe in every manager's prompt (replaced) |
 | <a name="d25"></a>D25 | [R10](requirements.md#r10) | Accept local skill folders and links to any GitHub repo. Pin linked commits in a versioned lock file (Dec 17). | A team can start without creating a shared repo. Explicit upgrades keep builds repeatable. See [ant apply](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/apply). | One commons repo that every skill and MCP server comes from (replaced) |
 | <a name="d26"></a>D26 | [R5](requirements.md#r5), [R10](requirements.md#r10) | Copy skill folders and install pinned MCP packages during the image build. Read secrets from environment variables and run packaged servers inside the agent container. | Skills work across providers without contacting GitHub or needing a download token at task start. An agent's local servers share only its access. | Fetch skills at every task start in the cluster (replaced)<br>Claude Code plugin seed (CLAUDE_CODE_PLUGIN_SEED_DIR) for skills in images (not needed) |
@@ -871,3 +879,4 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d71"></a>D71 | [R40](requirements.md#r40), [R51](requirements.md#r51) | Let VD merge on GitHub until the PR bot does, off by default (Dec 24). Keep it in one file. | Each merge waited for the person, and so did every piece that builds on it. The person builds the bot separately and then removes this. | Only a person merges until the bot is ready (still the default) |
 | <a name="d72"></a>D72 | [R65](requirements.md#r65) | Wake a manager with a message in its own mailbox, at most three times in a row (Dec 24). The manager checks the criteria, not the runner. | It uses the same queue, limits and saved session as any other message. The criteria can take half an hour to run, and `finish` runs them anyway. | A timer that looks at every open scope (rejected: the end of a turn is the only moment it can happen) |
 | <a name="d73"></a>D73 | [R53](requirements.md#r53), [R40](requirements.md#r40) | With `merged_by: vd`, a repo without `scripts/check.sh` fails the checks (Dec 25). | In the first long run, two workers reported a failing test, and VD merged both changes, because nothing had run the tests. A new repo has no checks on GitHub either. | Let VD guess the command from package.json or the like (rejected in D36); only tell the managers to add the script (done too, but nothing enforces it) |
+| <a name="d74"></a>D74 | [R66](requirements.md#r66), [R60](requirements.md#r60), [R38](requirements.md#r38) | Keep one `design-decisions.md` next to `requirements.md` in each project's context repo, written by managers (Dec 26). Share it with `update_plan`. | Design needs a place of its own to stay out of the requirements. A table is short enough to read before every plan. Saving the plan already pushes the context repo, so no new tool is needed. | A section in `requirements.md` (rejected: it mixes design into it again)<br>A full design document per project (still deferred, [D23](#d23))<br>Only in each request's plan (rejected: later requests do not read it) |

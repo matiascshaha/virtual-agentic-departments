@@ -18,8 +18,8 @@ In short:
   shared disk: every task starts from a fresh clone.
 - **Verification happens in stages.** R50 and R53 require review and repo checks before a PR. A review that cannot run opens no pull request (section 4). Manager-authored changes still lack the worker's mandatory repo checks. The manager verifies the scope on main. VD never merges on GitHub.
 - **Every run has limits, but the whole has not been measured yet.** Each model run is capped at
-  $5 and 30 minutes, with 3 retries after 5, 10 and 20 seconds. The department eval has 22 tasks, and only
-  six of them have had a real run, a single trial each.
+  $5 and 30 minutes, with 3 retries after 5, 10 and 20 seconds. The department eval has 25 tasks, and only
+  nine of them have had a real run.
 
 ## 1. A department is a folder of agents on a shared bus
 
@@ -678,7 +678,7 @@ for example, takeover after a hang, 4 attempts for a failing task, and a budget 
 **The department eval checks what ends up on main.** Built on Inspect AI, each trial runs in a fresh
 Docker sandbox, sends a request, and lets a model play the person. Graders then check what was delivered, not the steps:
 did main move, how did the request end, do linters and hidden tests pass, did anything change that should not have. Each
-task runs 3 trials of up to 30 minutes and $10; what counts is whether all of them pass. The 22 tasks come in pairs, so
+task runs 3 trials of up to 30 minutes and $10; what counts is whether all of them pass. The first 22 tasks come in pairs, so
 that asking, changing nothing and doing as told are each right in some and wrong in others.
 
 **The graders are tested too.** Every task has a reference solution that must pass and wrong ones that must each fail
@@ -686,7 +686,12 @@ exactly the checks they should. That needs no model, and runs on every pull requ
 
 **The eval has not proven much yet.** Six tasks have each passed one trial with real models (Dec 23), in 37 to 226
 seconds and for $0.14 to $1.47 at API prices. Only `use-two-workers` used workers; in the others the manager did all of
-the work itself. The other 16 have never had a real run.
+the work itself. The other 16 of the first 22 have never had a real run. Three more came from the first long run (Dec 26), with
+rubrics for an AI judge that count in the score. Each passed three trials on Opus 5.6, for about $1 to $2 each.
+
+**A crash still costs a worker its memory.** `survive-a-crash` kills everything while two workers are at work. The work was
+finished right each time, but the workers started over: a conversation is saved when a run ends, not after every turn (R35). The
+eval now checks for that, and fails until it is fixed. Commits that were not pushed are lost too.
 
 ## 10. Not built yet
 

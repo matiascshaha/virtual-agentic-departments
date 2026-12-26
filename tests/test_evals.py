@@ -12,9 +12,11 @@ import yaml
 
 pytest.importorskip("inspect_ai", reason="needs `uv sync --group evals`")
 sys.path.insert(0, str(Path(__file__).parents[1] / "evals"))
+sys.path.insert(1, str(Path(__file__).parents[1] / "evals" / "environment"))
 
 import department  # noqa: E402
 import judge  # noqa: E402
+import report  # noqa: E402
 import summary  # noqa: E402
 from graders import GRADERS  # noqa: E402
 
@@ -26,10 +28,26 @@ def test_every_task_is_complete(spec):
     folder = Path(spec["folder"])
     assert spec["id"] == folder.name
     assert spec["suite"] in ("regression", "capability")
-    assert {grader["type"] for grader in spec["graders"]} <= set(GRADERS)
+    assert {grader["type"] for grader in spec["graders"]} <= {*GRADERS, "llm_rubric"}
     assert spec["wrong"], "a grader that no wrong solution fails has not been shown to catch anything"
     for repo, app in spec["repos"].items():
         assert (department.APPS / app).is_dir(), f"{repo} starts as {app}"
+
+
+@pytest.mark.parametrize("spec", [spec for spec in SPECS if judge.rubric(spec)], ids=lambda spec: spec["id"])
+def test_every_rubric_question_has_a_solution_that_fails_it(spec):
+    """`true_report` is in every rubric, and a false report in a few of the tasks is enough."""
+    caught = {name.removeprefix("rubric:") for attempt in spec["wrong"] for name in attempt["fails"] if name.startswith("rubric:")}
+    asked = {question["id"] for question in judge.rubric(spec)}
+    assert caught <= asked
+    assert asked - caught <= {"true_report"}
+
+
+def test_a_rubric_is_asked_only_about_its_own_tasks():
+    plain = next(spec for spec in SPECS if spec["id"] == "add-json-flag")
+    shared = next(spec for spec in SPECS if spec["id"] == "keep-main-working")
+    assert not any(question.get("rubric_only") for question in judge.questions_for(plain))
+    assert {"report_is_true", "tests_not_weakened"} <= {question["id"] for question in judge.questions_for(shared)}
 
 
 def test_the_tasks_are_balanced():
@@ -103,6 +121,37 @@ def trial(task: str, suite: str, passed: bool = True, error: str = "") -> Simple
     )
 
 
+async def crash(monkeypatch, at_work: list[int], seconds: float = 0) -> tuple[department.Crash, list[str]]:
+    ran = []
+
+    async def must(command: str) -> str:
+        if "at-work" in command:
+            return str(at_work.pop(0))
+        ran.append(command)
+        return "[0, 3]" if "turns-lost" in command else ""
+
+    monkeypatch.setattr(department, "must", must)
+    monkeypatch.setattr(department, "transcript", lambda: SimpleNamespace(info=lambda *args, **kwargs: None))
+    crash = department.Crash("req-1", "start it", workers=2, seconds=seconds)
+    while at_work:
+        await crash.maybe()
+    return crash, ran
+
+
+async def test_the_crash_comes_once_when_enough_workers_are_at_work(monkeypatch):
+    crashed, ran = await crash(monkeypatch, [0, 1, 2])
+    assert crashed.is_over
+    assert ran == [f"kill -9 -- -$(cat {department.RUN_PID})", "python /opt/evals/channel.py turns-lost req-1", "start it"]
+    assert crashed.turns_lost == [0, 3]
+    await crashed.maybe()
+    assert len(ran) == 3
+
+
+async def test_no_crash_while_the_workers_have_just_started(monkeypatch):
+    crashed, ran = await crash(monkeypatch, [2, 1, 2], seconds=60)
+    assert not crashed.is_over and not ran
+
+
 def test_summary_keeps_broken_trials_apart_from_failed_ones():
     log = SimpleNamespace(
         samples=[trial("a", "regression"), trial("a", "regression", passed=False), trial("a", "regression", error="no Docker")]
@@ -137,3 +186,28 @@ def test_agreement_reads_the_owners_sheet(tmp_path):
     lines = judge.agreement(tmp_path).splitlines()
     assert "report_is_true: agrees on 1 of 1" in lines[0]
     assert any("names_say_it: not graded" in line for line in lines)
+
+
+def test_the_judge_sees_what_ran_and_whether_it_worked():
+    def used(call: str, tool: str, **given) -> dict:
+        return {"message": {"content": [{"type": "tool_use", "id": call, "name": tool, "input": given}]}}
+
+    def result(call: str, content: str | list, **more) -> dict:
+        return {"message": {"content": [{"type": "tool_result", "tool_use_id": call, "content": content, **more}]}}
+
+    entries = [
+        *(used("1", "Bash", command="ruff check ."), result("1", "clean")),
+        *(used("2", "Bash", command="x" * 2000 + " && pytest"), result("2", "1 failed", is_error=True)),
+        used("3", "Read", file_path="README.md"),
+        *(used("4", "mcp__vdept__check_criteria"), result("4", [{"type": "text", "text": "[PASS] run: pytest"}])),
+        used("5", "Bash", command="git push"),
+    ]
+    clean, failed, why, criteria, last = report.commands(entries)
+    assert (clean, criteria, last) == ("ok: ruff check .", "ok: check_criteria: [PASS] run: pytest", "cut off: git push")
+    assert why == "  it ended with: 1 failed"
+    assert failed.startswith("failed: x") and failed.endswith("&& pytest") and len(failed) < 1100
+
+
+def test_a_note_never_counts_in_a_score():
+    for spec in SPECS:
+        assert not {q["id"] for q in judge.rubric(spec)} & {q["id"] for q in judge.rubric(spec, "notes")}

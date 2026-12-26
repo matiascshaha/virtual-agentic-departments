@@ -1,7 +1,8 @@
-"""What the agents did, for the eval log: prints {"run_log": ..., "sessions": {name: transcript}, "tracked": {...}}.
+"""What the agents did, for the eval log: prints {"run_log": ..., "sessions": {name: transcript}, "commands": ..., "tracked": {...}}.
 
 An agent's transcript is its session in the department's records, which holds all of its runs. A code review keeps
 no session there, so its transcript comes from the file that Claude Code saves.
+`commands` is what the agents ran, for the judge of what the report claims.
 `tracked` is what the trial took: time, cost, agents, turns, tool calls and tokens. The plan token is
 blanked out wherever an agent printed it.
 
@@ -19,6 +20,9 @@ import yaml
 from vdept.messages.naming import Names
 from vdept.records.postgres import open_records
 
+COMMAND = 1000  # characters kept of each command or tool result: its start and its end
+FAILURE = 300  # characters kept of the output of a command that failed
+VD_TOOL = "mcp__vdept__"
 BLOCK = 4000  # characters kept of each message or tool result
 DEPT = Path("/srv/dept")
 INPUT_TOKENS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
@@ -46,7 +50,32 @@ def blocks_of(message: dict) -> list[dict]:
     return [{"type": "text", "text": content}] if isinstance(content, str) else content or []
 
 
-def usage(entries: list[dict]) -> dict[str, int]:
+def commands(entries: list[dict]) -> list[str]:
+    """Each shell command and whether it worked, and what each of the department's own tools said: check_criteria runs checks too."""
+    blocks = [block for entry in entries for block in blocks_of(entry.get("message") or {})]
+    results = {block["tool_use_id"]: block for block in blocks if block.get("type") == "tool_result"}
+    lines = []
+    for block in blocks:
+        if block.get("type") != "tool_use" or block["name"] != "Bash" and not block["name"].startswith(VD_TOOL):
+            continue
+        result = results.get(block["id"], {})
+        status = "failed" if result.get("is_error") else "ok" if result else "cut off"
+        said = block["input"].get("command", "") if block["name"] == "Bash" else f"{block['name'].removeprefix(VD_TOOL)}: {text_of(result)}"
+        lines.append(f"{status}: {shortened(said)}")
+        if status == "failed" and block["name"] == "Bash":
+            lines.append(f"  it ended with: {text_of(result)[-FAILURE:]}")
+    return lines
+
+
+def text_of(result: dict) -> str:
+    return "\n".join(block.get("text", "") for block in blocks_of(result))
+
+
+def shortened(command: str) -> str:
+    return command if len(command) <= COMMAND else f"{command[: COMMAND // 2]} [...] {command[-COMMAND // 2 :]}"
+
+
+def usage(entries: list[dict]) -> dict[str, int | list[str]]:
     """Claude Code saves one entry for each block of a reply, all with the reply's id and its token counts."""
     replies: dict[str, dict] = {}
     tools: set[str] = set()
@@ -60,6 +89,7 @@ def usage(entries: list[dict]) -> dict[str, int]:
         "turns": len(replies),
         "tool_calls": len(tools),
         "input_tokens": sum(reply.get(kind) or 0 for reply in replies.values() for kind in INPUT_TOKENS),
+        "models": sorted({m["model"] for m in (entry.get("message") or {} for entry in entries) if m.get("model")}),
         "output_tokens": sum(reply.get("output_tokens") or 0 for reply in replies.values()),
     }
 
@@ -104,8 +134,10 @@ async def main(run_log: str, request_id: str) -> None:
         name: "\n\n".join(line for entry in entries if entry.get("type") in ("user", "assistant") for line in render(entry))
         for name, entries in sessions.items()
     }
+    ran = "\n".join(line for name, entries in sessions.items() for line in [f"## {name}", *commands(entries)])
     log = Path(run_log)
-    output = json.dumps({"run_log": log.read_text()[-20000:] if log.exists() else "", "sessions": transcripts, "tracked": tracked})
+    tail = log.read_text()[-20000:] if log.exists() else ""
+    output = json.dumps({"run_log": tail, "sessions": transcripts, "commands": ran, "tracked": tracked})
     token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
     print(output.replace(token, "[plan token]") if token else output)
 

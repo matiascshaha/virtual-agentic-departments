@@ -8,6 +8,7 @@ import pytest
 from conftest import git, make_backend, read_remote_file
 from test_agent_ids import edit_project, is_new
 from test_backlog import told, turn_on
+from test_code_review import push_to_main
 from test_flow import running
 from test_follow_up import reports
 from test_pull_requests import PASS, WRONG, a_manager, a_worker, change_main, department_of, until
@@ -28,8 +29,9 @@ async def backend(request):
 
 
 @pytest.fixture
-def vd_merges(department, on_github):
+def vd_merges(department, remotes, on_github):
     edit_project(department, merged_by="vd")
+    push_to_main(remotes / "backend.git", {"scripts/check.sh": "exit 0\n"})
     return on_github
 
 
@@ -48,6 +50,41 @@ async def test_a_request_ends_without_a_person_who_merges(department, remotes, v
         assert await reports(rt, request_id, 1) == ["all of it is on main"]
     assert (on_main(remotes, "a.txt"), on_main(remotes, "b.txt")) == ("a\n", "b\n")
     assert sorted(vd_merges.merge_tries) == sorted(vd_merges.pulls), "each is merged once"
+
+
+async def test_a_repo_without_checks_gets_them_before_anything_is_merged(department, remotes, on_github, backend):
+    edit_project(department, merged_by="vd")
+    runs = []
+
+    async def worker(request, call):
+        runs.append(request.prompt)
+        script = request.cwd / "repos" / "backend" / "scripts" / "check.sh"
+        if "Add it: it has to run all of the repo's" in request.prompt:
+            script.parent.mkdir()
+            script.write_text("test -f a.txt\n")
+            return await call("finish_task", status="done", summary="added the checks")
+        return await a_worker(request, call)
+
+    rt = department_of(department, a_manager([], "a"), worker, backend)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        await reports(rt, request_id, 1)
+    [pull] = on_github.pulls.values()
+    assert len(runs) == 2 and "scripts/check.sh (from this change, main has none) passed" in pull["body"]
+    assert on_main(remotes, "scripts/check.sh") == "test -f a.txt\n"
+
+
+async def test_a_change_that_never_gets_checks_is_left_to_the_person(department, remotes, on_github, backend):
+    edit_project(department, merged_by="vd")
+    rt = department_of(department, a_manager([], "a"), a_worker, backend)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        await until(lambda: blocked(rt, request_id))
+    assert not on_github.pulls and not on_github.merge_tries
+
+
+async def blocked(rt, request_id: str) -> bool:
+    return any(m.agent.role == "worker" and m.agent.status == "blocked" for m in (await rt.records.overview(request_id)).members)
 
 
 async def test_the_person_merges_unless_the_department_says_otherwise(department, remotes, on_github, backend):

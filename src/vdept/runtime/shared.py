@@ -219,6 +219,8 @@ def describe_repos(rt: Runtime, agent: AgentSpec) -> str:
     return "\n".join(lines) or "(none)"
 
 
+CHECK_SCRIPT = "scripts/check.sh"  # in a repo: what gate.py runs before a change is reported done
+WHAT_IT_RUNS = "run all of the repo's lint, type checks, tests and build, and fail when one of them fails"
 UNWATCHED = (
     "This work started by itself, and nobody is watching it. Write to the person only to answer them, for a decision that only they can "
     "make, {more}and in the summary you finish with. Send no progress updates."
@@ -279,6 +281,8 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "Every piece has its own pull request and reaches main by itself, so split the work into pieces that can each be merged "
             "without breaking main. You do not merge. You hear when each one is merged, closed or stuck: end your turn until then."
             + (VD_MERGES_THEM if rt.project.merged_by == "vd" else ""),
+            f"The runner runs a repo's {CHECK_SCRIPT} before it opens a pull request. When a repo has none, the first piece there adds it, before "
+            f"any other: it has to {WHAT_IT_RUNS}.",
             "check_criteria runs on the latest main. finish(status='done') works only once it passes and no pull request of your scope "
             "is still open, so the evidence, not a report, decides done.",
             "The system makes each agent's id; you only name the work. Copy ids exactly as the tools, reports and your list of agents "

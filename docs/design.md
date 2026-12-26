@@ -378,7 +378,9 @@ off.
 files changed since it started, the runner itself commits the work, merges the latest main into it, and runs `scripts/check.sh` in each changed repo
 (`runtime/gate.py`), whatever the model provider and whether or not the agent ran anything. The script
 is the one on the repo's main branch, so editing it in a change does not change the result; when main
-has none, the one in the change runs, and a repo with neither is reported as not checked. It gets 30
+has none, the one in the change runs, and a repo with neither is reported as not checked. With
+`merged_by: vd` that counts as a failure, because no person sees it before it is on main: the worker
+is told to add the script. It gets 30
 minutes. A failure sends the end of its output back to the same worker, whose session is resumed. The
 manager's report lists each repo's result.
 
@@ -868,3 +870,4 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d70"></a>D70 | [R2](requirements.md#r2), [R64](requirements.md#r64) | Let workers write to the person only to ask or to answer (Dec 23). Everything else goes in their report. | With more agents, progress messages would bury the questions that need the person. | — |
 | <a name="d71"></a>D71 | [R40](requirements.md#r40), [R51](requirements.md#r51) | Let VD merge on GitHub until the PR bot does, off by default (Dec 24). Keep it in one file. | Each merge waited for the person, and so did every piece that builds on it. The person builds the bot separately and then removes this. | Only a person merges until the bot is ready (still the default) |
 | <a name="d72"></a>D72 | [R65](requirements.md#r65) | Wake a manager with a message in its own mailbox, at most three times in a row (Dec 24). The manager checks the criteria, not the runner. | It uses the same queue, limits and saved session as any other message. The criteria can take half an hour to run, and `finish` runs them anyway. | A timer that looks at every open scope (rejected: the end of a turn is the only moment it can happen) |
+| <a name="d73"></a>D73 | [R53](requirements.md#r53), [R40](requirements.md#r40) | With `merged_by: vd`, a repo without `scripts/check.sh` fails the checks (Dec 25). | In the first long run, two workers reported a failing test, and VD merged both changes, because nothing had run the tests. A new repo has no checks on GitHub either. | Let VD guess the command from package.json or the like (rejected in D36); only tell the managers to add the script (done too, but nothing enforces it) |

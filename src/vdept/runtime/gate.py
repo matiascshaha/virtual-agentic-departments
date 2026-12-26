@@ -17,10 +17,9 @@ from ..harness.base import HarnessRequest, HarnessResult
 from ..records.base import Task
 from .code_review import Problem, Review, describe_change, instructions_for, review_change, reviewed_until, standard_file, suggestions
 from .pauses import run_through_limits
-from .shared import Outcome, Turn
+from .shared import CHECK_SCRIPT, WHAT_IT_RUNS, Outcome, Turn
 
 ROUNDS = 3  # tries without passing before the manager decides
-CHECK_SCRIPT = "scripts/check.sh"
 COPY_THAT_RUNS = "scripts/.check-run-by-vd"  # next to the original, so a script that finds its repo from its own path works
 CHECK_MINUTES = 30
 STANDARD_CHECK = "checks/check.py"  # in the code-standard skill. It exits 1 when the change adds a problem
@@ -33,14 +32,16 @@ class Check:
     main: str  # the name of the repo's main branch
     from_main: bool = True  # False when main has no script, so the one in the change ran
     result: CommandResult | None = None  # None when there is no script in either
+    is_required: bool = False  # whether a change without a script fails. It does when no person looks at it before it is on main
 
     @property
     def failed(self) -> bool:
-        return self.result is not None and not self.result.ok
+        return self.is_required if self.result is None else not self.result.ok
 
     def line(self) -> str:
         if self.result is None:
-            return f"- repos/{self.repo}: not checked, there is no {CHECK_SCRIPT} on {self.main} or in the change"
+            to_do = f". Add it: it has to {WHAT_IT_RUNS}" if self.is_required else ""
+            return f"- repos/{self.repo}: not checked, there is no {CHECK_SCRIPT} on {self.main} or in the change{to_do}"
         source = f"as on {self.main}" if self.from_main else f"from this change, {self.main} has none"
         return (
             f"- repos/{self.repo}: {CHECK_SCRIPT} ({source}) {'passed' if self.result.ok else f'failed with exit code {self.result.code}'}"
@@ -143,7 +144,8 @@ async def run_checks(turn: Turn, repos: list[str]) -> list[Check | StandardCheck
         from_main = bool(script)
         if not script and own.is_file():
             script = own.read_text()
-        checks.append(Check(name, main, from_main, await run_script(git, script) if script else None))
+        result = await run_script(git, script) if script else None
+        checks.append(Check(name, main, from_main, result, is_required=turn.rt.project.merged_by == "vd"))
         await discard_leftovers(git)  # what the checks made is not part of the change
         if standard:
             command = [sys.executable, str(standard), "--since", f"origin/{main}", str(git.path)]
@@ -200,7 +202,7 @@ def feedback(this: Try, tries: int, again: str = "call finish_task again", then:
         lines = [f"Your change does not pass its checks yet (try {tries} of {ROUNDS}). The runner ran them itself:"]
         for check in this.checks:
             lines.append(check.line())
-            if check.failed:
+            if check.failed and check.result:
                 lines.append(f"  Output:\n{check.result.tail}")
         lines.append(
             f"Fix your change so they pass. Where {CHECK_SCRIPT} is run as on the main branch, editing it changes nothing. "
@@ -219,7 +221,7 @@ def in_words(last: Try, tries: int) -> str:
     review, lines = last.review, []
     if last.checks:
         lines = ["Checks the runner ran on this change:", *(c.line() for c in last.checks)]
-        lines += [f"  Output:\n{c.result.tail}" for c in last.checks if c.failed]
+        lines += [f"  Output:\n{c.result.tail}" for c in last.checks if c.failed and c.result]
     if last.to_do:
         lines += ["The change is not ready:", *last.to_do]
     elif last.is_unreviewed:

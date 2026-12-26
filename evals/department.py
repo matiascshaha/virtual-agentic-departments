@@ -175,7 +175,7 @@ def hand_in_attempt() -> Solver:
             outcome=attempt.get("outcome", "done"),
             questions=[{}] * attempt.get("questions", 0),
             report=attempt.get("report", ""),
-            tracked={"workers": attempt.get("workers", 0)},
+            tracked={"workers": attempt.get("workers", 0), "turns_lost": attempt.get("turns_lost", [])},
         )
         return state
 
@@ -247,6 +247,8 @@ async def work(state: TaskState, limits: Limits, person: Person, env: str = "") 
     tracked = {"seconds": seconds, "questions": len(talk.questions)} | found["tracked"]
     state.metadata.update(outcome=outcome, questions=talk.questions, report=talk.report, tracked=tracked)
     transcript().info(f"Outcome: {outcome}\n\n{talk.report}\n\n{status}", source="department")
+    if crash:
+        tracked["turns_lost"] = crash.turns_lost
     transcript().info(json.dumps(tracked, indent=2), source="tracked")
     transcript().info(found["run_log"], source="vd run log (last 20 kB)")
     for name, text in found["sessions"].items():
@@ -281,6 +283,7 @@ class Crash:
         self.request_id, self.start, self.workers, self.seconds = request_id, start, workers, seconds
         self.since: float | None = None
         self.is_over = False
+        self.turns_lost: list[int] = []  # for each worker that was at work
 
     async def maybe(self) -> None:
         if self.is_over:
@@ -292,9 +295,11 @@ class Crash:
         self.since = self.since or time.monotonic()
         if time.monotonic() - self.since >= self.seconds:
             await must(f"kill -9 -- -$(cat {RUN_PID})")
+            self.turns_lost = json.loads((await must(f"python /opt/evals/channel.py turns-lost {self.request_id}")).splitlines()[-1])
             await must(self.start)
             self.is_over = True
-            transcript().info(f"Killed the department while {at_work} workers were at work, and started it again", source="crash")
+            note = f"Killed the department while {at_work} workers were at work, and started it again. Turns lost: {self.turns_lost}"
+            transcript().info(note, source="crash")
 
 
 class Conversation:

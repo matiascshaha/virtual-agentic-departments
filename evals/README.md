@@ -153,7 +153,7 @@ Graders in `task.yaml`:
 
 | type | checks |
 | --- | --- |
-| `state_check` | the end state: `merged` (main moved on), `outcome` (`done` or `blocked`), `asked_person`, `min_workers` and `max_workers` (only when the request asks for workers), `report_mentions` (patterns the final report must match) |
+| `state_check` | the end state: `merged` (main moved on), `outcome` (`done` or `blocked`), `asked_person`, `min_workers` and `max_workers` (only when the request asks for workers), `max_turns_lost` (what each worker may forget in a `crash`), `report_mentions` (patterns the final report must match) |
 | `deterministic_tests` | `required` hidden tests must pass; `keep_passing` runs the tests the repo started with, as they were, and the ones on main now; `adds_test` runs main's tests on the starting code, where they must fail; `every_merge` runs main's tests as they were after each merge; `catches` makes the app go wrong in the ways listed (`plant_mistake.py`), which main's tests must notice |
 | `static_analysis` | commands that must pass on main, for example `ruff check .` |
 | `change_scope` | what the change may touch: `only` these paths, and at most `max_lines` |

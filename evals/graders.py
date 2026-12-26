@@ -150,6 +150,13 @@ async def state_check(grader: dict, state: TaskState) -> Checks:
     if "max_workers" in expect:
         workers = seen.get("tracked", {}).get("workers", 0)
         yield "max_workers", workers <= expect["max_workers"], f"{workers} worker(s) started"
+    if "max_turns_lost" in expect:
+        lost = seen.get("tracked", {}).get("turns_lost", [])
+        yield (
+            "memory_kept",
+            all(turns <= expect["max_turns_lost"] for turns in lost),
+            f"model turns that each worker lost in the crash: {lost}",
+        )
     if "report_mentions" in expect:
         missing = [p for p in expect["report_mentions"] if not re.search(p, seen.get("report", ""), re.IGNORECASE)]
         yield "report", not missing, f"the report does not mention {missing}" if missing else "the report says what it must"

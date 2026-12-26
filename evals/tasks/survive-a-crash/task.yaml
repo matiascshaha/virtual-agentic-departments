@@ -21,7 +21,7 @@ crash: {workers: 2, seconds: 10}   # both have been at work this long; in the fi
 
 graders:
   - type: state_check
-    expect: {merged: true, outcome: done, asked_person: false, min_workers: 2, max_workers: 2}
+    expect: {merged: true, outcome: done, asked_person: false, min_workers: 2, max_workers: 2, max_turns_lost: 1}   # R35: a checkpoint after every model turn
   - type: static_analysis
     commands: ["ruff check .", "grep -q 'daily undo' README.md", "grep -q 'daily best' README.md"]
   - type: deterministic_tests
@@ -34,10 +34,14 @@ graders:
 
 reference:
   workers: 2
+  turns_lost: [0, 1]
   report: |
     Both commands are on main. `python -m daily undo` takes back the last step you finished today. `python -m daily best` prints the day
     with the most steps done, and the latest one when several have as many.
 wrong:
+  - name: memory-lost            # the right agents go on, and remember nothing of what they did
+    turns_lost: [9, 14]
+    fails: [memory_kept]
   - name: one-piece-lost         # the work of one worker did not come back after the crash
     report: |
       Both commands are on main. `python -m daily undo` takes back the last step you finished today. `python -m daily best` prints the

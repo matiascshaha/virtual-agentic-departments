@@ -126,7 +126,7 @@ async def crash(monkeypatch, at_work: list[int], seconds: float = 0) -> tuple[de
         if "at-work" in command:
             return str(at_work.pop(0))
         ran.append(command)
-        return ""
+        return "[0, 3]" if "turns-lost" in command else ""
 
     monkeypatch.setattr(department, "must", must)
     monkeypatch.setattr(department, "transcript", lambda: SimpleNamespace(info=lambda *args, **kwargs: None))
@@ -139,9 +139,10 @@ async def crash(monkeypatch, at_work: list[int], seconds: float = 0) -> tuple[de
 async def test_the_crash_comes_once_when_enough_workers_are_at_work(monkeypatch):
     crashed, ran = await crash(monkeypatch, [0, 1, 2])
     assert crashed.is_over
-    assert ran == [f"kill -9 -- -$(cat {department.RUN_PID})", "start it"]
+    assert ran == [f"kill -9 -- -$(cat {department.RUN_PID})", "python /opt/evals/channel.py turns-lost req-1", "start it"]
+    assert crashed.turns_lost == [0, 3]
     await crashed.maybe()
-    assert len(ran) == 2
+    assert len(ran) == 3
 
 
 async def test_no_crash_while_the_workers_have_just_started(monkeypatch):

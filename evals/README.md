@@ -89,7 +89,7 @@ without its approval, so people who use a department you ship need an API key
 - `--max-samples 4` (Inspect's own) limits how many trials run at once. Each one is three containers.
 
 **What it costs.** The first six real trials cost $0.14 to $1.47 each at API prices, about $4 together. The three
-tasks from the app run cost about $1 to $2 a trial (Dec 26), plus some $0.10 for the judge. The whole suite
+tasks from the app run cost about $1 to $2 a trial (Dec 26), plus some $0.30 for the judge. The whole suite
 at 3 trials is 75 trials, so expect roughly $60. Start with one trial of a few tasks.
 
 ## Reading the results

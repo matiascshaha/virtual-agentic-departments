@@ -427,6 +427,13 @@ seconds. A timeout is retried; a budget error is not, because a retry would hit 
 the last attempt the worker sends "blocked" with what was tried, what failed and a next step, and
 nothing is pushed (R35).
 
+**A new try goes on with the work of the last one (`runtime/unpushed.py`).** The workspace of a failed try or of a machine that
+crashed is gone. So while a worker runs, every minute and when the run ends, the runner keeps a copy in Postgres of the commits and changed
+files that are not on the remote. Files that git ignores are not in it. The next try starts from the copy, unless the branch has newer
+work. The copy goes away when the task is finished, also when it failed for good. It never goes to GitHub: there it could start checks, show
+up in a pull request, or carry a secret that nothing has looked for yet. In the middle of a merge or rebase the last copy stays.
+A manager's own small changes and what a worker changed in the context repo have no copy.
+
 ## 5. Many agents work at once without getting in each other's way (R64)
 
 Related decisions include [D68](#d68), [D69](#d69), [D70](#d70).
@@ -624,7 +631,7 @@ the worker's rules but leaves the manager open.
 | The usage limit of the Claude plan is reached | Every agent pauses until it resets; nothing fails (section 5) |
 | Claude cannot be reached, for a manager of work that started by itself (R61) | After those tries, once every 15 minutes for two hours, and the person is told once. Only then reported as blocked, so an outage does not end one goal after the other |
 | A run hits its budget | Not retried; blocked, suggesting a bigger budget or a smaller task |
-| A worker copy crashes | The task returns after 60 s; the agent's lock runs out after 30 s. The agent resumes its session, which is saved after every model turn; changes it had not pushed are lost, and it is told so |
+| A worker copy crashes | The task returns after 60 s; the agent's lock runs out after 30 s. The agent resumes its session, which is saved after every model turn, and gets its unpushed work back, at most a minute old |
 | A copy freezes or loses its network, and comes back after another took over | It stops the agent's run, pushes nothing more and drops the result |
 | Part of a session cannot be saved | Tried three times, then logged with the agent's id. The run goes on; if the agent resumes, that part is missing |
 | A manager copy dies | Another copy becomes that manager on its next sweep and resumes the session |

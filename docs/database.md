@@ -7,7 +7,7 @@ In short:
 
 - **Five tables hold the work:** what was asked, who is on it, what each agent was told to do, what
   happened each time, and who said what to whom. A sixth holds the sessions: each agent's memory.
-  Two more hold the pull requests that wait and the goals that have not started yet.
+  Three more hold the pull requests that wait, the goals that have not started yet and the work that is not pushed yet.
 - **NATS is the doorbell, Postgres is the notebook.** A NATS message says that something happened.
   The database says how things stand now. If a message is out of date, the database is right.
 - **An agent is not a machine.** `worker-1a2b3c4d5e` is an identity that a machine takes on while it works. If
@@ -21,7 +21,7 @@ Related decisions include [D03](design.md#d03), [D04](design.md#d04), [D58](desi
 
 | Place | What it holds |
 | --- | --- |
-| Postgres | Goals, requests, agents, tasks, runs, messages, locks, sessions |
+| Postgres | Goals, requests, agents, tasks, runs, messages, locks, sessions, copies of work that is not pushed yet |
 | NATS | Messages on their way: the queue of each role, and the inbox of each agent |
 | Git | Code, each manager's plan, and the roles (`agents/*.md`) |
 
@@ -46,6 +46,7 @@ erDiagram
     requests ||--o{ messages : "has"
     requests ||--o{ main_failures : "is started by"
     agents ||--o{ session_entries : "remembers in"
+    tasks ||--o{ unpushed_work : "has a copy in"
 ```
 
 **Figure 1:** A request has agents. Agents have tasks, and each try at a task is a run. An agent's
@@ -220,6 +221,18 @@ table, and it will be by far the largest.
   hold, such as a zero byte from a binary file, and that entry would be lost. Nothing searches inside entries.
 - **Sessions that NATS kept before step 4 were not copied over.** An agent that was in the middle of a
   request when VD was upgraded starts again without its memory.
+
+### `unpushed_work`: what would a crash lose?
+
+The last copy of what a worker has not pushed yet, one row for each repo of its task (R35). The next try starts from it.
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `task_id`, `repo` | `task-1`, `backend` | |
+| `bundle` | | A git bundle: the commits that the remote does not have, and one on top with the files that were not committed. At most 50 MB |
+| `saved_at` | | |
+
+Only the machine that holds the agent's lock can write it. It is deleted in the step that finishes the task.
 
 ## 3. From a request to a result
 

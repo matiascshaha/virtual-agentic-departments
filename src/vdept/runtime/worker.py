@@ -34,6 +34,7 @@ from .pull_requests import hand_in, open_pulls, push_unfinished
 from .repos import checkout_repos, refresh
 from .shared import UNWATCHED, Outcome, Runtime, Turn, log, system_prompt
 from .tools import worker_tools
+from .unpushed import put_back
 
 FINAL_ERRORS = ("budget",)  # errors a retry would only repeat
 
@@ -166,11 +167,12 @@ class WorkerRunner:
             task=task,
         )
         turn.start = await starting_points(turn)
+        is_back = await put_back(turn)
         session = AgentSession(rt.records, work.lock)
         request = HarnessRequest(
             agent=self.agent,
             system_prompt=system_prompt(rt, self.agent),
-            prompt=await self.prompt(work, repos),
+            prompt=await self.prompt(work, repos, is_back),
             cwd=workspace,
             session_id=session.id,
             resume=await session.exists(),
@@ -215,7 +217,7 @@ class WorkerRunner:
             outcome.status = "blocked"
             outcome.summary += f"\n\nThe work on {me.branch} could not be delivered:\n" + "\n".join(failed)
 
-    async def prompt(self, work: Work, repos: dict[str, Git]) -> str:
+    async def prompt(self, work: Work, repos: dict[str, Git], is_back: list[str]) -> str:
         me, task, manager = work.me, work.task, work.manager
         lines = []
         if task.details.get("from") == GITHUB:
@@ -236,9 +238,15 @@ class WorkerRunner:
         if task.details.get("criteria"):
             lines.append("Success criteria:\n" + "\n".join(f"- {c}" for c in task.details["criteria"]))
         if task.tries > 1 or "started_from" in task.details:
+            places = ", ".join(f"repos/{name}" for name in is_back)
+            gone = (
+                f"Your work in {places} was put back as it was at most a minute before that, with what you had not committed. What else you "
+                if is_back
+                else "What you "
+            )
             lines.append(
-                "You started on this task before, and were cut off. This workspace is new: what you had not pushed is gone, in repos/ and "
-                "in context/, also where you remember making the change. See what is on your branch before you go on."
+                f"You started on this task before, and were cut off. This workspace is new. {gone}had not pushed is gone, in repos/ and in "
+                "context/, also where you remember making the change. See what is on your branch, and `git status`, before you go on."
             )
         if files := task.details.get("files"):
             lines.append(

@@ -63,6 +63,7 @@ class MemoryRecords:
         self._sources: set[str] = set()  # the messages that added a goal or to one
         self._asked: dict[str, datetime] = {}  # request id to when the person last wrote to it
         self._resend: dict[str, datetime] = {}  # the tasks on hold, and when each is due
+        self._unpushed: dict[str, dict[str, bytes]] = {}  # task id and repo to bundle
         self._sessions: dict[tuple[str, str], list[dict[str, Any]]] = {}  # agent id and part to entries
 
     def _is_locked(self, agent_id: str) -> bool:
@@ -422,6 +423,8 @@ class MemoryRecords:
         agent, task = self._check(lock), self._tasks[task_id]
         task.status, task.result, task.is_finished = status, result, finished
         self._resend.pop(task_id, None)
+        if finished:
+            self._unpushed.pop(task_id, None)
         task.details = {key: value for key, value in task.details.items() if key != "failure"} | (details or {})
         agent.status = agent_status
         self._set_request(agent, agent_status)
@@ -507,6 +510,13 @@ class MemoryRecords:
 
     async def load_session(self, agent_id: str, part: str) -> list[dict[str, Any]] | None:
         return deepcopy(self._sessions.get((agent_id, part)))
+
+    async def keep_unpushed(self, lock: Lock, task_id: str, repo: str, bundle: bytes) -> None:
+        self._check(lock)
+        self._unpushed.setdefault(task_id, {})[repo] = bundle
+
+    async def unpushed(self, task_id: str) -> dict[str, bytes]:
+        return dict(self._unpushed.get(task_id, {}))
 
     async def session_parts(self, agent_id: str) -> list[str]:
         return sorted(part for owner, part in self._sessions if owner == agent_id)

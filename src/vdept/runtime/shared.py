@@ -51,6 +51,7 @@ class Runtime:
     poll_timeout: float = 1.0
     pulls_every: float = 60.0  # seconds between looks at an open pull request on GitHub (R51)
     retry_base: float = 5.0  # first retry delay in seconds; doubles each attempt, capped at 60
+    keep_every: float = 60.0  # seconds between copies of a worker's work that is not pushed (unpushed.py)
     place_every: float = 3.0  # seconds between tries to get a place (R64)
     shortest_pause: float = 60.0  # seconds, at the usage limit of the Claude plan
     longest_pause: float = 30 * 60.0
@@ -173,6 +174,7 @@ class Turn:
     context: Git | None
     task: Task | None = None  # a worker's
     start: dict[str, str] = field(default_factory=dict)  # a worker's: the commit each repo was at before the task
+    kept: dict[str, tuple[str, str]] = field(default_factory=dict)  # a worker's: what the last copy of each repo has (unpushed.py)
     outcome: Outcome | None = None
     closed: bool = False
     wrote_to_person: bool = False

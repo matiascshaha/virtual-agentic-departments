@@ -527,6 +527,21 @@ async def test_a_machine_that_lost_its_lock_cannot_add_to_the_session(records):
     assert await records.load_session(BOSS.id, MAIN) == [{"uuid": "1"}, {"uuid": "2"}]
 
 
+async def test_a_copy_of_work_is_replaced_by_the_next_and_goes_away_with_its_task(records):
+    old = await records.take(BOSS.id, "a")
+    await records.keep_unpushed(old, "task-boss", "api", b"1")
+    await records.keep_unpushed(old, "task-boss", "api", b"2\x00")
+    assert await records.unpushed("task-boss") == {"api": b"2\x00"} and await records.unpushed("task-2") == {}
+    await asyncio.sleep(1.2)  # the lock runs out, and another machine becomes the agent
+    lock = await records.take(BOSS.id, "b")
+    with pytest.raises(LockLost):
+        await records.keep_unpushed(old, "task-boss", "api", b"late")
+    await records.report(lock, "task-boss", "working", "", finished=False, agent_status="working")
+    assert await records.unpushed("task-boss") == {"api": b"2\x00"}
+    await records.report(lock, "task-boss", "done", "ok", finished=True, agent_status="done")
+    assert await records.unpushed("task-boss") == {}
+
+
 async def test_a_run_reads_and_writes_only_its_own_agents_session(records):
     session = AgentSession(records, await records.take(BOSS.id, "a"))
     assert session.id == session_id(BOSS.id) and not await session.exists() and await session.cost_usd() == 0.0

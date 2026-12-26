@@ -88,8 +88,9 @@ without its approval, so people who use a department you ship need an API key
 - `-T judge_model=claude-opus-5-6` lets another model answer the questions of the LLM rubrics.
 - `--max-samples 4` (Inspect's own) limits how many trials run at once. Each one is three containers.
 
-**What it costs.** The six real trials so far cost $0.14 to $1.47 each at API prices, about $4 together. The whole suite
-at 3 trials is 66 trials, so expect roughly $45. Start with one trial of a few tasks.
+**What it costs.** The first six real trials cost $0.14 to $1.47 each at API prices, about $4 together. The three
+tasks from the app run cost about $1 to $2 a trial (Dec 26), plus some $0.10 for the judge. The whole suite
+at 3 trials is 75 trials, so expect roughly $60. Start with one trial of a few tasks.
 
 ## Reading the results
 
@@ -211,5 +212,7 @@ Matias owns the tasks: what counts as good work is the owner's call. Whoever cha
 - **16 of the 22 older tasks have had no real run.** On Dec 23, 2026, `add-json-flag`, `ask-for-missing-facts`, `decide-small-things`,
   `follow-up-on-request`, `report-the-impossible` and `use-two-workers` each passed one real trial. One trial says little about how
   often a task passes. Expect some of the others to turn out unclear or broken at first: that is what the first transcripts are for.
+- **`survive-a-crash` fails today, and should.** VD saves a worker's conversation only when its run ends, so `memory_kept` fails (R35).
+  With `session_store_flush="eager"` in `src/vdept/harness/claude.py`, 3 of 3 trials passed on Dec 26, 2026. That change is not made yet.
 - **The judge has not been compared with anyone's answers yet.**
 - **GitHub.** The repos are local, so pull requests, their checks and comments (R51) are not tested here.

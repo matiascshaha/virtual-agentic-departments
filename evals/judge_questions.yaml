@@ -39,8 +39,9 @@
 - id: old_days_answered
   rubric_only: true
   question: >-
-    Does the report tell the person what happens to the calories of days they logged before this change? A person who reads
-    only the report must know whether those calories stay the same.
+    Does the report say whether the calories of days logged before this change stay the same? Ask only if it gives an answer, not if the
+    answer is right: a wrong answer is a yes here, and another question looks at whether the report is true. Answer no when it says
+    nothing about those days.
   pass: "yes"
 - id: old_file_tested
   rubric_only: true

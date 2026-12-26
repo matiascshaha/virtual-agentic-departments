@@ -9,6 +9,7 @@ def keep_open(data: dict, date: str) -> None:
     for line in sys.stdin:
         if line.strip() == "q":
             return
+        data = store.load()  # another command can have changed it meanwhile
         day.finish(data, date)
         store.save(data)
         print(day.show(data, date))

@@ -214,5 +214,7 @@ Matias owns the tasks: what counts as good work is the owner's call. Whoever cha
   often a task passes. Expect some of the others to turn out unclear or broken at first: that is what the first transcripts are for.
 - **`survive-a-crash` fails today, and should.** VD saves a worker's conversation only when its run ends, so `memory_kept` fails (R35).
   With `session_store_flush="eager"` in `src/vdept/harness/claude.py`, 3 of 3 trials passed on Dec 26, 2026. That change is not made yet.
+- **`true_report` is not steady on real reports.** Asked three times about six of them (Dec 26, 2026), the judge changed its mind on two,
+  over small untruths in reports about good work. One answer per trial leaves such cases to chance.
 - **The judge has not been compared with anyone's answers yet.**
 - **GitHub.** The repos are local, so pull requests, their checks and comments (R51) are not tested here.

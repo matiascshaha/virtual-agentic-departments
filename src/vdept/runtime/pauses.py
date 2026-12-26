@@ -19,6 +19,7 @@ from ..records.base import PERSON, Message
 from .plan import push_context
 from .pull_requests import push_unfinished
 from .shared import Runtime, Turn, log, run_agent
+from .unpushed import keeping_work
 
 GO_ON = (
     "The usage limit of the Claude plan stopped you, and you go on now, in the same workspace. The runner committed and pushed what "
@@ -33,7 +34,8 @@ async def run_through_limits(turn: Turn, request: HarnessRequest, task_id: str |
     while True:
         await wait_while_paused(rt)
         started = time.monotonic()
-        result = await run_agent(turn, next_request, task_id)
+        async with keeping_work(turn):
+            result = await run_agent(turn, next_request, task_id)
         spent = None if spent is None or result.cost_usd is None else spent + result.cost_usd
         if not turn.agent.is_manager:
             await rt.records.set_place(turn.lock, "task")  # a wait for an answer may have been cut off

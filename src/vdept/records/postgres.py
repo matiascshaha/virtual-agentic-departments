@@ -459,6 +459,8 @@ class PostgresRecords:
                 json.dumps(details or {}),
                 finished,
             )
+            if finished:
+                await db.execute("delete from unpushed_work where task_id = $1", task_id)
             await _set_status(db, lock, agent_status)
             if following:
                 await _add(db, *following)
@@ -604,6 +606,22 @@ class PostgresRecords:
             "select entry from session_entries where agent_id = $1 and part = $2 order by position", agent_id, part
         )
         return [json.loads(row["entry"]) for row in rows] or None
+
+    async def keep_unpushed(self, lock: Lock, task_id: str, repo: str, bundle: bytes) -> None:
+        async with self._holding(lock) as db:
+            await db.execute(
+                """insert into unpushed_work (task_id, repo, bundle) values ($1, $2, $3)
+                   on conflict (task_id, repo) do update set bundle = excluded.bundle, saved_at = now()""",
+                task_id,
+                repo,
+                bundle,
+            )
+
+    async def unpushed(self, task_id: str) -> dict[str, bytes]:
+        return {
+            row["repo"]: row["bundle"]
+            for row in await self.pool.fetch("select repo, bundle from unpushed_work where task_id = $1", task_id)
+        }
 
     async def session_parts(self, agent_id: str) -> list[str]:
         rows = await self.pool.fetch("select distinct part from session_entries where agent_id = $1 order by part", agent_id)

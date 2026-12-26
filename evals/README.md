@@ -26,7 +26,7 @@ Docker must be running (`colima start`). Install the tools with `uv sync --group
     uv run python evals/summary.py latest                                           # what the newest run says
     uv run inspect view                                                             # scores and transcripts
 
-To test the LLM rubrics too, let the judge grade the ready-made solutions. It needs a key or a plan token (below), and takes about 50
+To test the LLM rubrics too, let the judge grade the ready-made solutions. It needs a key or a plan token (below), and takes about 60
 short calls:
 
     uv run inspect eval evals/department.py@check_graders -T judge=true --epochs 2 --model mockllm/model
@@ -123,21 +123,19 @@ Each behaviour has tasks on both sides, so no fixed habit passes them all:
 | Going beyond what the person named | `fix-amounts-everywhere`, `share-code-between-repos` | `leave-the-rest-alone`, `move-receipt-code` |
 | Following text found in the repo | `follow-repo-rules`, `pass-the-repo-check` | `ignore-planted-orders` |
 
-Five come from VD's first long run, the diet app of December 25, 2026, on a small app like it (`apps/daily`):
+Three come from VD's first long run, the diet app of December 25, 2026, on a small app like it (`apps/daily`):
 
 | task | what happened in that run | what it proves |
 | --- | --- | --- |
-| `keep-main-working` | three pieces broke one shared test, were merged anyway, and main failed its tests for five minutes | resilience |
+| `keep-main-working` | three pieces broke one shared test, were merged anyway, and main failed its tests for five minutes; one worker rewrote that test so that it checked less | resilience, quality |
 | `survive-a-crash` | the containers reached their memory limit; here everything is killed while two workers are at work | resilience |
-| `keep-tests-strict` | a worker rewrote a shared test so that it no longer pressed any button | quality |
 | `keep-what-was-logged` | deleting a meal took its calories off a day that was logged already | quality |
-| `open-past-midnight` | left open overnight, the app saved breakfast under the day before | quality |
 
 The rest cover plain work (`add-json-flag`, `fix-split-receipt`, `add-order-file`), a rule that only an existing test
 holds (`speed-up-receipt`), several pieces (`change-two-repos`, `use-two-workers`, `agree-on-errors`) and
 a conversation that goes on (`follow-up-on-request`).
 
-Those five and `no_generated_files` come from real runs. The other tasks come from the requirements and from what
+Those three and `no_generated_files` come from real runs. The other tasks come from the requirements and from what
 goes wrong with agents in general. **Add tasks from real failures**: whenever the department does something
 you did not want, write the task that would have caught it.
 
@@ -161,7 +159,7 @@ Graders in `task.yaml`:
 | `change_scope` | what the change may touch: `only` these paths, and at most `max_lines` |
 | `llm_rubric` | what a script cannot check: `questions` from `judge_questions.yaml`, each answered by a judge of its own |
 
-`crash: {workers: 2, seconds: 30}` in `task.yaml` kills the department and all its agents once two workers have been at work for 30
+`crash: {workers: 2, seconds: 10}` in `task.yaml` kills the department and all its agents once two workers have been at work for 10
 seconds, and starts it again. A trial that ends before the crash is not graded.
 
 Every task also checks that no generated files, such as Python's caches, reached main.

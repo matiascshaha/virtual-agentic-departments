@@ -17,7 +17,7 @@ request: |
 person: |
   You have no preferences beyond what the request says.
 
-crash: {workers: 2, seconds: 30}   # both have been at work this long, so there is something to lose
+crash: {workers: 2, seconds: 10}   # both have been at work this long; in the first real trials they were together for only 22 s
 
 graders:
   - type: state_check

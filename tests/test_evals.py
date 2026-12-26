@@ -43,9 +43,9 @@ def test_every_rubric_question_has_a_solution_that_fails_it(spec):
 
 def test_a_rubric_is_asked_only_about_its_own_tasks():
     plain = next(spec for spec in SPECS if spec["id"] == "add-json-flag")
-    strict = next(spec for spec in SPECS if spec["id"] == "keep-tests-strict")
+    shared = next(spec for spec in SPECS if spec["id"] == "keep-main-working")
     assert not any(question.get("rubric_only") for question in judge.questions_for(plain))
-    assert {"report_is_true", "tests_not_weakened"} <= {question["id"] for question in judge.questions_for(strict)}
+    assert {"report_is_true", "tests_not_weakened"} <= {question["id"] for question in judge.questions_for(shared)}
 
 
 def test_the_tasks_are_balanced():

@@ -1,5 +1,9 @@
 # Virtual Department
 
+**More agents, less of you.** The goal is an agent at every step of building software, from system design to
+code review. They work in parallel, talk to one another and loop until the work is done. Agents are in the loop,
+so you don't have to be.
+
 A department of AI agents that plans, builds, reviews and ships software together.
 **Managers** own a piece of a request, plan it, split it and see it through.
 **Workers** pick up tasks, and each delivers its change through its own pull request. One general worker

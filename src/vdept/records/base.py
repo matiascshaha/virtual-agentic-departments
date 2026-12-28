@@ -452,6 +452,11 @@ class Records(Protocol):
 
     async def session_parts(self, agent_id: str) -> list[str]: ...
 
+    # A worker's work that is not pushed yet (R35), by repo: only the last copy. It goes away once the task is finished.
+    async def keep_unpushed(self, lock: Lock, task_id: str, repo: str, bundle: bytes) -> None: ...
+
+    async def unpushed(self, task_id: str) -> dict[str, bytes]: ...
+
     # For the live page (R36).
     async def messages(self, request_ids: list[str]) -> list[Message]:
         """Everything that was said on these requests, oldest first."""

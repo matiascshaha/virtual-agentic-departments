@@ -139,6 +139,15 @@ create table if not exists session_entries (
 );
 create unique index if not exists session_entries_once on session_entries (agent_id, part, entry_id) where entry_id is not null;
 
+-- A worker's commits and changed files that are not pushed yet, as a git bundle. Deleted once the task is finished.
+create table if not exists unpushed_work (
+    task_id text not null references tasks,
+    repo text not null,
+    bundle bytea not null,
+    saved_at timestamptz not null default now(),
+    primary key (task_id, repo)
+);
+
 -- One row at most: the last time the usage limit of the Claude plan was reached.
 create table if not exists plan_limit (
     is_only boolean primary key default true check (is_only),

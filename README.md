@@ -4,6 +4,14 @@
 code review. They work in parallel, talk to one another and loop until the work is done. Agents are in the loop,
 so you don't have to be.
 
+That only works with three more things:
+
+- **Trust:** you can step out only if something else catches bad work. Today a second agent reviews each code change.
+  The aim is that agents also judge the finished software: is it what you asked for, and is it good?
+- **Learning:** you correct something once, and it stays corrected. Today a correction to how code is written goes into
+  the repo's instructions, and later work follows it. The aim is the same for everything you correct.
+- **Where you stay in:** goals, taste, money, and anything that can't be undone. The aim is that nothing else waits for you.
+
 A department of AI agents that plans, builds, reviews and ships software together.
 **Managers** own a piece of a request, plan it, split it and see it through.
 **Workers** pick up tasks, and each delivers its change through its own pull request. One general worker

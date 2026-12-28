@@ -624,8 +624,9 @@ the worker's rules but leaves the manager open.
 | The usage limit of the Claude plan is reached | Every agent pauses until it resets; nothing fails (section 5) |
 | Claude cannot be reached, for a manager of work that started by itself (R61) | After those tries, once every 15 minutes for two hours, and the person is told once. Only then reported as blocked, so an outage does not end one goal after the other |
 | A run hits its budget | Not retried; blocked, suggesting a bigger budget or a smaller task |
-| A worker copy crashes | The task returns after 60 s; the agent's lock runs out after 30 s |
+| A worker copy crashes | The task returns after 60 s; the agent's lock runs out after 30 s. The agent resumes its session, which is saved after every model turn; changes it had not pushed are lost, and it is told so |
 | A copy freezes or loses its network, and comes back after another took over | It stops the agent's run, pushes nothing more and drops the result |
+| Part of a session cannot be saved | Tried three times, then logged with the agent's id. The run goes on; if the agent resumes, that part is missing |
 | A manager copy dies | Another copy becomes that manager on its next sweep and resumes the session |
 | A manager's workspace cannot be prepared | Reported as blocked once the retries are used up; keeps trying and keeps the mail |
 | A push is rejected | Rebase once and push again; a failure is noted in the result |

@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from claude_agent_sdk import ResultMessage
+from claude_agent_sdk import MirrorErrorMessage, ResultMessage
 from conftest import make_runtime, read_remote_file
 
 from vdept.channels.terminal import is_final, outbox, send_request
@@ -66,15 +66,17 @@ OVER_THE_LIMIT = {
 
 
 @asynccontextmanager
-async def a_fake_claude(monkeypatch, opens: list[Path] = (), refuses: int = 0) -> AsyncIterator[list[dict]]:
+async def a_fake_claude(monkeypatch, opens: list[Path] = (), refuses: int = 0, hangs: bool = False) -> AsyncIterator[list[dict]]:
     """Plays the model for a real Claude Code: opens these files one by one, then says "Hi.". Gives the requests it got.
-    The first ``refuses`` requests are over the usage limit of the Claude plan."""
+    The first ``refuses`` requests are over the usage limit of the Claude plan. With ``hangs``, the first
+    request after the last file gets no answer."""
     for name in [name for name in os.environ if name.startswith(("CLAUDE", "ANTHROPIC"))]:
         monkeypatch.delenv(name)
     requests = []
 
     async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """The same price for each call of the Messages API."""
+        nonlocal hangs
         head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
         length = next((int(line.split(":")[1]) for line in head.splitlines() if line.startswith("content-length:")), 0)
         requests.append(json.loads(await reader.readexactly(length)) if length else {})
@@ -88,6 +90,9 @@ async def a_fake_claude(monkeypatch, opens: list[Path] = (), refuses: int = 0) -
             writer.close()
             return
         opened = sum(message["role"] == "assistant" for message in requests[-1].get("messages", []))
+        if hangs and opened == len(opens):
+            hangs = False
+            await asyncio.Event().wait()
         block, delta, reason = {"type": "text", "text": ""}, {"type": "text_delta", "text": "Hi."}, "end_turn"
         if opened < len(opens) and requests[-1].get("tools"):
             block = {"type": "tool_use", "id": f"tool_{opened}", "name": "Read", "input": {}}
@@ -138,6 +143,47 @@ async def test_the_plans_limit_is_told_apart_from_other_errors(department, tmp_p
         went_on = await ClaudeHarness().run(replace(request, prompt="Go on", resume=True))
     assert (went_on.text, went_on.limit) == ("Hi.", None)
     assert json.dumps(requests[-1]["messages"]).count("Say hi") == 1 and "Go on" in json.dumps(requests[-1]["messages"])
+
+
+async def test_an_agent_that_is_killed_goes_on_from_its_last_turn(department, tmp_path, monkeypatch):
+    """With the real Claude Code. What is saved is copied while the first run is still at work: a machine that dies saves nothing more."""
+    session, after_the_crash, opens = await a_session(), await a_session(), [tmp_path / "first.txt", tmp_path / "second.txt"]
+    for path in opens:
+        path.write_text(f"what the {path.stem} file says")
+    save, saved, second_is_saved = session.append, [], asyncio.Event()
+
+    async def append(key, entries):
+        await save(key, entries)
+        saved.extend(entries)
+        if "what the second file says" in json.dumps(entries):
+            second_is_saved.set()
+
+    session.append = append
+    async with a_fake_claude(monkeypatch, opens, hangs=True) as requests:
+        monkeypatch.setenv("HOME", str(tmp_path / "a"))
+        run = asyncio.create_task(ClaudeHarness().run(a_request(department, session, resume=False)))
+        await asyncio.wait_for(second_is_saved.wait(), 30)
+        assert not run.done()
+        await after_the_crash.append({"project_key": "", "session_id": session.id}, saved)
+        run.cancel()
+        await asyncio.wait({run})
+        monkeypatch.setenv("HOME", str(tmp_path / "b"))
+        request = a_request(department, after_the_crash, resume=await after_the_crash.exists())
+        result = await ClaudeHarness().run(replace(request, prompt="Go on"))
+    remembered = json.dumps(requests[-1]["messages"])
+    assert (result.text, result.error) == ("Hi.", None)
+    assert all(text in remembered for text in ("Say hi", "what the first file says", "what the second file says", "Go on"))
+
+
+async def test_a_session_that_cannot_be_saved_is_logged_and_the_run_goes_on(department, monkeypatch, caplog):
+    async def not_saved(prompt, options):
+        yield MirrorErrorMessage("mirror_error", {}, error="the database is gone")
+        yield ResultMessage("success", 1, 1, False, 1, "s", result="Hi.")
+
+    monkeypatch.setattr(claude, "query", not_saved)
+    result = await ClaudeHarness().run(a_request(department, await a_session(), resume=False))
+    assert (result.text, result.error) == ("Hi.", None)
+    assert "worker-1: part of its session was not saved" in caplog.text and "the database is gone" in caplog.text
 
 
 async def test_an_agent_gets_the_instructions_of_each_repo_it_works_in(department, tmp_path, monkeypatch):

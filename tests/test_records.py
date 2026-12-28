@@ -530,11 +530,17 @@ async def test_a_machine_that_lost_its_lock_cannot_add_to_the_session(records):
 async def test_a_run_reads_and_writes_only_its_own_agents_session(records):
     session = AgentSession(records, await records.take(BOSS.id, "a"))
     assert session.id == session_id(BOSS.id) and not await session.exists() and await session.cost_usd() == 0.0
-    await session.append({"project_key": "p", "session_id": session.id}, [{"uuid": "1"}, {"type": "cost-state", "totalCostUSD": 0.4}])
+    await session.append({"project_key": "p", "session_id": session.id}, [{"type": "api-request-route"}])
+    assert not await session.exists()  # Claude Code writes this before the prompt, and cannot resume from it
+    await session.append(
+        {"project_key": "p", "session_id": session.id},
+        [{"uuid": "1", "type": "user"}, {"type": "cost-state", "totalCostUSD": 0.4}],
+    )
     await session.append({"project_key": "p", "session_id": session.id, "subpath": "subagents/agent-7"}, [{"uuid": "s"}])
     assert await session.exists() and await session.cost_usd() == 0.4
     assert await session.load({"project_key": "other", "session_id": session.id}) == [
-        {"uuid": "1"},
+        {"type": "api-request-route"},
+        {"uuid": "1", "type": "user"},
         {"type": "cost-state", "totalCostUSD": 0.4},
     ]
     with pytest.raises(ValueError):

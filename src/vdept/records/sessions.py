@@ -1,8 +1,8 @@
 """What an agent remembers between runs (R32), kept in the records (R48).
 
-The Claude Agent SDK mirrors each entry of a session to a session store, and loads it again to resume on any
-machine. One store serves one run of one agent, and saves only while that run still holds the agent's lock, so a
-machine that lost it cannot tangle the memory of the agent another machine now is.
+The Claude Agent SDK mirrors each entry of a session to a session store after every model turn, and loads it again to
+resume on any machine. One store serves one run of one agent, and saves only while that run still holds the agent's
+lock, so a machine that lost it cannot tangle the memory of the agent another machine now is.
 """
 
 from __future__ import annotations
@@ -30,7 +30,9 @@ class AgentSession:
         return await self.records.load_session(self.lock.agent_id, self._part(key))
 
     async def exists(self) -> bool:
-        return MAIN in await self.records.session_parts(self.lock.agent_id)
+        """Whether there is a prompt to resume from. Claude Code notes other things first, and refuses to resume from those alone."""
+        entries = await self.records.load_session(self.lock.agent_id, MAIN) or []
+        return any(entry.get("type") == "user" for entry in entries)
 
     async def has_prompt(self, prompt: str) -> bool:
         """Whether this was said to the agent before, as a prompt."""

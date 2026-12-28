@@ -34,6 +34,7 @@ from inspect_ai.log import transcript
 from inspect_ai.model import ChatMessageSystem, ChatMessageUser, get_model
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.util import sandbox
+from judge import JUDGE, rubric
 
 Person = Callable[[str, str], Awaitable[str]]  # (system prompt, question) -> answer
 
@@ -60,17 +61,19 @@ def department(
     agent_models: bool = True,
     claude_model: str | None = None,
     plan: bool = False,
+    judge_model: str = JUDGE,
 ) -> Task:
     """trials: attempts per task. tasks: comma-separated task ids. suite: regression or capability.
     minutes, max_usd: what the department may take per trial. claude_model: the model every agent uses,
-    instead of the one in its file. agent_models, plan: see run_department and run_on_plan."""
+    instead of the one in its file. agent_models, plan: see run_department and run_on_plan. judge_model: answers the
+    questions of `llm_rubric`, unless no model runs at all."""
     if plan and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         raise ValueError("plan=true needs CLAUDE_CODE_OAUTH_TOKEN; `claude setup-token` creates one (evals/README.md)")
     limits = Limits(minutes, max_usd)
     return Task(
         dataset=MemoryDataset([sample(spec) for spec in load_specs(tasks, suite)]),
         solver=[setup(claude_model), run_on_plan(limits, claude_model or PLAN_PERSON) if plan else run_department(limits, agent_models)],
-        scorer=graders(),
+        scorer=graders(judge_model if plan or agent_models else None),
         sandbox=("docker", str(HERE / "environment" / ("compose.plan.yaml" if plan else "compose.yaml"))),
         epochs=Epochs(trials, ["mean", f"pass_at_{trials}", f"pass_k_{trials}"]),
         fail_on_error=False,  # a broken sandbox costs one trial, not the whole run; summary.py lists it
@@ -78,14 +81,16 @@ def department(
 
 
 @task
-def check_graders(tasks: str | None = None) -> Task:
+def check_graders(tasks: str | None = None, judge: bool = False, judge_model: str = JUDGE) -> Task:
     """Checks the tasks, not the department, without a model: each reference solution must pass every check, doing
-    nothing must fail, and each wrong solution must fail exactly the checks that task.yaml names."""
-    attempts = [sample(spec, attempt) for spec in load_specs(tasks) for attempt in attempts_of(spec)]
+    nothing must fail, and each wrong solution must fail exactly the checks that task.yaml names. judge: ask the AI judge
+    too, about the tasks that have an `llm_rubric`, to see that it passes the good solutions and fails the bad ones."""
+    specs = [spec for spec in load_specs(tasks) if not judge or rubric(spec)]
+    attempts = [sample(spec, attempt) for spec in specs for attempt in attempts_of(spec)]
     return Task(
         dataset=MemoryDataset(attempts),
         solver=[setup(), hand_in_attempt()],
-        scorer=as_expected(),
+        scorer=as_expected(judge_model if judge else None),
         sandbox=("docker", str(HERE / "environment" / "compose.check.yaml")),
     )
 
@@ -143,7 +148,8 @@ def setup(claude_model: str | None = None) -> Solver:
 
 @solver
 def hand_in_attempt() -> Solver:
-    """Puts a ready-made solution on main. A wrong one is laid over the reference solution, unless `on_reference` is false."""
+    """Puts a ready-made solution on main. A wrong one is laid over the reference solution, unless `on_reference` is false.
+    With `fixed_later` the reference solution follows it, as a second push."""
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:
         attempt, folder = state.metadata["attempt"], Path(state.metadata["folder"])
@@ -152,22 +158,25 @@ def hand_in_attempt() -> Solver:
         layers = [folder / "solution"] if attempt.get("on_reference", True) else []
         if attempt["name"] != "reference":
             layers.append(folder / "wrong" / attempt["name"])
+        pushes = [layers, [folder / "solution"]] if attempt.get("fixed_later") else [layers]
         for repo in state.metadata["start"]:
             clone = f"/tmp/attempt/{repo}"
             await must(f"git clone -q {GIT}/{repo}.git {clone}")
-            for layer in layers:
-                for path in files_in(layer / repo):
-                    await sandbox().write_file(f"{clone}/{path}", (layer / repo / path).read_text())
             removed = [path.removeprefix(f"{repo}/") for path in attempt.get("removes", []) if path.startswith(f"{repo}/")]
-            await must(
-                f"cd {clone} && rm -rf {' '.join(shlex.quote(path) for path in removed)} && git add -A && (git diff --cached --quiet || "
-                "git -c user.name=attempt -c user.email=attempt@evals commit -q -m 'Ready-made solution') && git push -q origin main"
-            )
+            for push in pushes:
+                for layer in push:
+                    for path in files_in(layer / repo):
+                        await sandbox().write_file(f"{clone}/{path}", (layer / repo / path).read_text())
+                await must(
+                    f"cd {clone} && rm -rf {' '.join(shlex.quote(path) for path in removed)} && git add -A && (git diff --cached --quiet || "
+                    "git -c user.name=attempt -c user.email=attempt@evals commit -q -m 'Ready-made solution') && git push -q origin main"
+                )
         state.metadata.update(
             outcome=attempt.get("outcome", "done"),
             questions=[{}] * attempt.get("questions", 0),
             report=attempt.get("report", ""),
-            tracked={"workers": attempt.get("workers", 0)},
+            commands=attempt.get("commands", ""),
+            tracked={"workers": attempt.get("workers", 0), "turns_lost": attempt.get("turns_lost", [])},
         )
         return state
 
@@ -222,19 +231,26 @@ def run_on_plan(limits: Limits, person_model: str) -> Solver:
 async def work(state: TaskState, limits: Limits, person: Person, env: str = "") -> None:
     """Start the department, send it the request, and talk to it until it ends. Then add what it did to the log."""
     await must(f"vd setup --path {DEPT} --nats {NATS}")
-    await must(f"{env} nohup vd run --path {DEPT} --nats {NATS} --workdir /tmp/work > {RUN_LOG} 2>&1 & echo $! > {RUN_PID}")
+    start = f"{env} nohup setsid vd run --path {DEPT} --nats {NATS} --workdir /tmp/work >> {RUN_LOG} 2>&1 & echo $! > {RUN_PID}"
+    await must(start)
     started = time.monotonic()
     request_id = await must(f"python /opt/evals/channel.py send {shlex.quote(state.input_text)}")
     await must(f"nohup python /opt/evals/channel.py watch {request_id} > {OUTBOX} 2> /tmp/watch.log &")
     talk = Conversation(state, request_id, person)
-    outcome = await talk.until_it_ends(limits)
+    crash = Crash(request_id, start, **state.metadata["spec"]["crash"]) if "crash" in state.metadata["spec"] else None
+    outcome = await talk.until_it_ends(limits, crash)
+    if crash and not crash.is_over:
+        raise RuntimeError(f"the request ended {outcome} before the crash that this task is about")
     seconds = round(time.monotonic() - started)
 
     _, status = await sh(f"vd status {request_id} --path {DEPT} --nats {NATS}")
     found = json.loads(await must(f"python /opt/evals/report.py {RUN_LOG} {request_id}"))
     tracked = {"seconds": seconds, "questions": len(talk.questions)} | found["tracked"]
-    state.metadata.update(outcome=outcome, questions=talk.questions, report=talk.report, tracked=tracked)
+    state.metadata.update(outcome=outcome, questions=talk.questions, report=talk.report, tracked=tracked, commands=found["commands"])
     transcript().info(f"Outcome: {outcome}\n\n{talk.report}\n\n{status}", source="department")
+    if crash:
+        tracked["turns_lost"] = crash.turns_lost
+        state.metadata["commands"] += "\n(The agents were killed once, so commands from before that can be missing here.)"
     transcript().info(json.dumps(tracked, indent=2), source="tracked")
     transcript().info(found["run_log"], source="vd run log (last 20 kB)")
     for name, text in found["sessions"].items():
@@ -261,6 +277,33 @@ async def inspect_person(system_prompt: str, question: str) -> str:
     return reply.completion
 
 
+class Crash:
+    """What a full memory or a restarted computer does: once `workers` agents are at work, and `seconds` later still are, the
+    department and all of its agents are killed at once, and started again."""
+
+    def __init__(self, request_id: str, start: str, workers: int, seconds: float):
+        self.request_id, self.start, self.workers, self.seconds = request_id, start, workers, seconds
+        self.since: float | None = None
+        self.is_over = False
+        self.turns_lost: list[int] = []  # for each worker that was at work
+
+    async def maybe(self) -> None:
+        if self.is_over:
+            return
+        at_work = int((await must(f"python /opt/evals/channel.py at-work {self.request_id}")).splitlines()[-1])
+        if at_work < self.workers:
+            self.since = None
+            return
+        self.since = self.since or time.monotonic()
+        if time.monotonic() - self.since >= self.seconds:
+            await must(f"kill -9 -- -$(cat {RUN_PID})")
+            self.turns_lost = json.loads((await must(f"python /opt/evals/channel.py turns-lost {self.request_id}")).splitlines()[-1])
+            await must(self.start)
+            self.is_over = True
+            note = f"Killed the department while {at_work} workers were at work, and started it again. Turns lost: {self.turns_lost}"
+            transcript().info(note, source="crash")
+
+
 class Conversation:
     """The person's side of one request: answers questions, sends the follow-ups, and keeps the department's last report."""
 
@@ -275,7 +318,7 @@ class Conversation:
         self.questions: list[dict] = []
         self.report = ""
 
-    async def until_it_ends(self, limits: Limits) -> str:
+    async def until_it_ends(self, limits: Limits, crash: Crash | None = None) -> str:
         """Returns done or blocked, as the department reported it, or timeout or over_budget."""
         seen, cost_seen = 0, time.monotonic()
         deadline = time.monotonic() + limits.minutes * 60
@@ -287,6 +330,8 @@ class Conversation:
                 if outcome := await self.read(json.loads(line)):
                     return outcome
             seen = len(lines)
+            if crash:
+                await crash.maybe()
             if not (await sh(f"kill -0 $(cat {RUN_PID})"))[0]:
                 raise RuntimeError(f"`vd run` stopped by itself:\n{(await sh(f'tail -c 3000 {RUN_LOG}'))[1]}")
             if time.monotonic() - cost_seen > COST_EVERY:

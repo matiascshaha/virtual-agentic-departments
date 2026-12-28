@@ -593,6 +593,8 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    that gets it takes that manager's lock.
 2. The manager reads the project's `requirements.md` in the context repo, adds what the request asks for, and asks you when it
    contradicts something you asked for earlier (R60). You can read that file to see everything that was asked for.
+   How the software does it goes in `design-decisions.md` next to it: each design choice that matters beyond one piece of work, with
+   why, and what else was considered (R66).
    Then it writes its plan to `context/<request>/main/plan.md` in the same repo,
    with a `## Success criteria` checklist:
    ```

@@ -28,6 +28,7 @@ from ..records.base import Agent
 from .shared import Runtime, Turn
 
 REQUIREMENTS = "requirements.md"  # in the context repo: how the project's software should behave (R60)
+DECISIONS = "design-decisions.md"  # next to it: the design choices that affect more than one piece of work or are hard to undo (R66)
 _CRITERIA_HEADING = re.compile(r"^#{2,3}\s+success criteria\s*$", re.IGNORECASE)
 _HEADING = re.compile(r"^#{1,6}\s+")
 _ITEM = re.compile(r"^\s*[-*]\s+\[(?P<mark>[ xX])\]\s+(?P<body>.+?)\s*$")
@@ -57,13 +58,13 @@ def plan_file(turn: Turn) -> Path:
 @dataclass
 class Pushed:
     problem: str = ""  # why it could not be pushed
-    overtaken: bool = False  # another request changed the project's requirements at the same time
+    overtaken: bool = False  # another request changed the requirements or the design decisions at the same time
 
 
 async def push_context(rt: Runtime, context: Git, message: str) -> Pushed:
     """Commit the context repo and push what its main branch lacks.
 
-    Only the project's requirements have several writers. Where two change the same lines, the first to push wins, and the other is
+    Only the project's requirements and design decisions have several writers. Where two change the same lines, the first to push wins, and the other is
     told, so nothing disappears unseen and the plan still gets through.
     """
     main = rt.repo(rt.project.context_repo).branch
@@ -71,7 +72,7 @@ async def push_context(rt: Runtime, context: Git, message: str) -> Pushed:
     ahead = await context("rev-list", "--count", f"origin/{main}..HEAD", check=False)
     if ahead.ok and ahead.output.strip() == "0":
         return Pushed()
-    mine = await context.file_at("HEAD", REQUIREMENTS)
+    mine = await _shared(context)
     pushed = await context.push(main)
     if not pushed.ok:
         # In a rebase, "ours" is what is already on main.
@@ -80,7 +81,11 @@ async def push_context(rt: Runtime, context: Git, message: str) -> Pushed:
         pushed = await context.push(main)
     if not pushed.ok:
         return Pushed(pushed.output.strip()[-300:])
-    return Pushed(overtaken=await context.file_at("HEAD", REQUIREMENTS) != mine)
+    return Pushed(overtaken=await _shared(context) != mine)
+
+
+async def _shared(context: Git) -> list[str | None]:
+    return [await context.file_at("HEAD", name) for name in (REQUIREMENTS, DECISIONS)]
 
 
 async def newest_plan(turn: Turn) -> str:

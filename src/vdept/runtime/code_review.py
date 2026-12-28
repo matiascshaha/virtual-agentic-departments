@@ -193,7 +193,7 @@ async def _review(turn: Turn, task: Task, question: str) -> Review:
             cwd=turn.workspace,
             answer_schema=Verdict.model_json_schema(),
             model=header.model,
-            effort=header.effort or "high",
+            effort=header.effort,
             max_budget_usd=limits["max_usd"],
             timeout_s=limits["max_seconds"],
         )

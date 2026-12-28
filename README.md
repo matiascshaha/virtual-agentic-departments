@@ -103,7 +103,8 @@ purpose: Works on the website and checks each change in a real browser.
 accepts: A task on the website from a manager, naming the repos and the success criteria.
 kind: worker              # or manager
 always_on: false          # true: keep a copy running. Default: true for managers, false for workers
-model: claude-opus-5-5
+model: claude-opus-5-6    # the default
+effort: high              # how much it thinks: low, medium, high (the default), xhigh or max
 environment: browser      # see Environments; leave it out for the base image
 skills: [../skills/deploy]  # folders, or links to folders on GitHub
 mcp_servers: {}           # see Skills and MCP servers

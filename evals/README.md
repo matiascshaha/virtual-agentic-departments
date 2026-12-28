@@ -84,7 +84,7 @@ without its approval, so people who use a department you ship need an API key
 - `-T minutes=30` and `-T max_usd=10` limit one trial. The cost is known when an agent's run ends, so
   a trial can go over by the runs that are still going, each capped by its agent's `max_budget_usd`.
 - `-T claude_model=claude-haiku-5-5` runs every agent on one model, instead of the one in its
-  file (Opus 5.5 by default). Works with an API key too.
+  file (Opus 5.6 by default). Works with an API key too.
 - `-T judge_model=claude-opus-5-6` lets another model answer the questions of the LLM rubrics.
 - `--max-samples 4` (Inspect's own) limits how many trials run at once. Each one is three containers.
 

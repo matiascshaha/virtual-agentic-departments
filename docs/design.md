@@ -705,9 +705,9 @@ seconds and for $0.14 to $1.47 at API prices. Only `use-two-workers` used worker
 the work itself. The other 16 of the first 22 have never had a real run. Three more came from the first long run (Dec 26), with
 rubrics for an AI judge that count in the score. Each passed three trials on Opus 5.6, for about $1 to $2 each.
 
-**A crash still costs a worker its memory.** `survive-a-crash` kills everything while two workers are at work. The work was
-finished right each time, but the workers started over: a conversation is saved when a run ends, not after every turn (R35). The
-eval now checks for that, and fails until it is fixed. Commits that were not pushed are lost too.
+**A crash costs a worker at most its last minute of work.** `survive-a-crash` kills everything while two workers are at work. It first
+showed that they started over without any memory. Since each turn is saved (R35), 3 of 3 trials passed (Dec 28), with no turn lost.
+Unpushed work is copied once a minute, so a crash in a worker's first minute still loses its files.
 
 ## 10. Not built yet
 

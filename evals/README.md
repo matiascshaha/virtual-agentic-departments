@@ -215,7 +215,7 @@ Matias owns the tasks: what counts as good work is the owner's call. Whoever cha
 - **16 of the 22 older tasks have had no real run.** On Dec 23, 2026, `add-json-flag`, `ask-for-missing-facts`, `decide-small-things`,
   `follow-up-on-request`, `report-the-impossible` and `use-two-workers` each passed one real trial. One trial says little about how
   often a task passes. Expect some of the others to turn out unclear or broken at first: that is what the first transcripts are for.
-- **`survive-a-crash` fails today, and should.** VD saves a worker's conversation only when its run ends, so `memory_kept` fails (R35).
-  With `session_store_flush="eager"` in `src/vdept/harness/claude.py`, 3 of 3 trials passed on Dec 26, 2026. That change is not made yet.
+- **`survive-a-crash` does not test that unpushed work comes back.** VD copies it once a minute, and these workers are killed before that.
+  One trial with slow tests and a later crash showed it by hand (Dec 28, 2026): both workers got every file back.
 - **The judge has not been compared with anyone's answers yet.**
 - **GitHub.** The repos are local, so pull requests, their checks and comments (R51) are not tested here.

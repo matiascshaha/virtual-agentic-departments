@@ -1,10 +1,10 @@
-"""Runs in words: for `vd status` and for a manager that looks at its agents."""
+"""The records in words: for the people and the managers who look at them."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 
-from .base import Run
+from .base import PERSON, Message, Run
 
 
 def duration(seconds: float) -> str:
@@ -27,3 +27,14 @@ def without_cost(runs: Iterable[Run]) -> int:
 def first_line(text: str, length: int) -> str:
     line = " ".join(text.split())
     return line if len(line) <= length else line[: length - 3] + "..."
+
+
+def open_questions(messages: Iterable[Message]) -> dict[str, str]:
+    """Agent id to what it asked the person, until the person writes to it."""
+    questions: dict[str, str] = {}
+    for message in messages:
+        if message.recipient == PERSON and message.expects_reply:
+            questions[message.sender] = message.text
+        elif message.sender == PERSON:
+            questions.pop(message.recipient, None)
+    return questions

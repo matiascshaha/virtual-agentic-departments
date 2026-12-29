@@ -30,6 +30,24 @@ def test_run_takes_a_relative_workdir(department: Path, tmp_path: Path, monkeypa
     assert given == [(tmp_path / "work").resolve()]
 
 
+def test_dev_server_answers_only_on_this_machine(tmp_path: Path, monkeypatch):
+    """NATS has no password, so anyone who reaches it can give work to agents that have a shell."""
+
+    async def ready(*args):
+        return True
+
+    started = []
+    monkeypatch.setattr(cli.shutil, "which", lambda name: name)
+    monkeypatch.setattr(cli, "start_postgres", lambda *args: None)
+    monkeypatch.setattr(cli, "stop_postgres", lambda *args: None)
+    monkeypatch.setattr(cli, "wait_until_ready", ready)
+    monkeypatch.setattr(cli.subprocess, "run", lambda command, **kwargs: started.append(command))
+    result = CliRunner().invoke(cli.app, ["dev-server", "--store", str(tmp_path / "nats")])
+    assert result.exit_code == 0, result.output
+    [command] = started
+    assert command[command.index("-a") + 1] == "127.0.0.1"
+
+
 async def test_ask_ends_without_an_error_when_the_request_is_done(request, department: Path, nats_url: str, database: str):
     assert load_project(department).project == "demo", "the project make_backend opens"
     names = Names("demo")

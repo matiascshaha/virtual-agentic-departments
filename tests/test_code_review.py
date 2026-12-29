@@ -6,9 +6,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import make_backend, make_runtime
+from conftest import make_backend, make_runtime, read_remote_file
 from test_worker_mail import manager_of, run_request
 
+from vdept.harness.scripted import LimitReached
 from vdept.records.base import Task
 from vdept.runtime.code_review import Problem, question_for
 from vdept.runtime.gate import ROUNDS
@@ -111,13 +112,51 @@ async def test_a_worker_that_is_blocked_is_not_reviewed(department, backend):
     assert asked == [] and "worker reports blocked" in summary and "Which table?" in summary
 
 
-async def test_a_review_that_cannot_run_lets_the_work_through_and_says_so(department, backend):
+async def test_a_change_that_nobody_could_review_goes_to_the_manager_and_not_to_main(department, backend, remotes):
     runs: list = []
     rt, harness = make_runtime(department, {"manager": manager_of("Add refunds", repos=["backend"]), "worker": a_worker(runs)}, backend)
-    summary = await run_request(rt)  # no answers scripted: every question fails
+    harness.answers, asked = reviewer("not an answer")
+    summary = await run_request(rt)
 
-    assert len(runs) == 1 and "worker reports done" in summary
-    assert "The code review could not run (no script for questions), so this change was not reviewed." in summary
+    assert len(runs) == 1 and len(asked) == 2, "the review is tried once more, and the worker has nothing to fix"
+    assert "worker reports blocked" in summary and "so this change was not reviewed." in summary and "you decide" in summary
+    assert read_remote_file(remotes / "backend.git", "main", "refunds1.txt") is None
+    [branch] = [m.agent.branch for m in (await rt.records.overview()).members if m.agent.role == "worker"]
+    assert read_remote_file(remotes / "backend.git", branch, "refunds1.txt") == "refunds\n"
+
+
+async def test_a_review_that_fails_once_is_tried_again(department, backend):
+    runs: list = []
+    rt, harness = make_runtime(department, {"manager": manager_of("Add refunds", repos=["backend"]), "worker": a_worker(runs)}, backend)
+    harness.answers, asked = reviewer("not an answer", {"problems": [], "suggestions": []})
+    summary = await run_request(rt)
+    assert len(asked) == 2 and "worker reports done" in summary and "The code review passed (try 1 of 3)." in summary
+
+
+async def test_a_managers_own_change_waits_for_a_review(department, backend, remotes):
+    replies: list = []
+
+    async def manager(request, call):
+        (request.cwd / "repos" / "backend" / "small.txt").write_text("small\n")
+        for _ in range(4):
+            replies.append(await call("open_pull_request", repo="backend", title="Small", summary="small"))
+        return await call("finish", status="blocked", summary="ok")
+
+    def answer(question):
+        outcomes = [LimitReached(), LimitReached(), "not an answer", "not an answer", {"problems": [], "suggestions": []}]
+        outcome = outcomes[len(asked)]
+        asked.append(question)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    asked: list = []
+    rt, harness = make_runtime(department, {"manager": manager}, backend)
+    harness.answers = answer
+    await run_request(rt)
+    assert ["This does not count as a try" in reply for reply in replies] == [True, True, False, False]
+    assert "a change that nobody reviewed is not handed in" in replies[2] and "try 1 of 3" in replies[2]
+    assert "merged into main" in replies[3] and read_remote_file(remotes / "backend.git", "main", "small.txt") == "small\n"
 
 
 def test_text_in_the_change_cannot_close_the_reviewers_sections():

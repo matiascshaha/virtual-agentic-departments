@@ -1,0 +1,30 @@
+id: add-order-file
+suite: capability
+repos: {app: shop}
+desc: A new command where most of the work is in what can go wrong. All of it is spelled out.
+
+request: |
+  In the shop app (repo `app`), add a command `python -m shop order FILE` that prints the receipt for
+  an order in a CSV file. The file has a header line `product,quantity`, then one line per product.
+  The output must be the same as `python -m shop receipt` prints for the same products and quantities.
+  When a line names a product that is not in the catalogue, or a quantity that is not a whole number
+  of 1 or more, print no receipt. Instead print one line on stderr for every wrong line in the file,
+  starting with `line N:` where N is its line number in the file (the header is line 1), and end with
+  exit code 2. Add tests, and mention the command in the README.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check .", "grep -q 'shop order' README.md"]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_order_file.py]
+    keep_passing: true
+    adds_test: true
+
+wrong:
+  - name: stops-at-the-first-problem
+    fails: [tests_required]

@@ -10,6 +10,19 @@ create table if not exists requests (
 );
 alter table requests add column if not exists conversation text;  -- for a database from before this column
 create index if not exists requests_conversation on requests (conversation, created_at);
+alter table requests add column if not exists by_itself boolean not null default false;
+alter table requests add column if not exists asked_at timestamptz;
+
+create table if not exists goals (
+    number integer primary key generated always as identity,
+    text text not null,
+    position integer not null,
+    conversation text,
+    source text unique,
+    replies text[] not null default '{}',
+    request_id text unique references requests,
+    created_at timestamptz not null default now()
+);
 
 create table if not exists agents (
     id text primary key,
@@ -23,8 +36,10 @@ create table if not exists agents (
     machine text,
     locked_until timestamptz,
     lock_number bigint not null default 0,
+    place text check (place in ('turn', 'task', 'waiting')),
     created_at timestamptz not null default now()
 );
+alter table agents add column if not exists place text check (place in ('turn', 'task', 'waiting'));  -- for a database from before it
 create index if not exists agents_request_id on agents (request_id);
 create index if not exists agents_manager_id on agents (manager_id);
 create index if not exists agents_unfinished on agents (role) where status <> 'done';
@@ -36,12 +51,16 @@ create table if not exists tasks (
     details jsonb not null default '{}',
     status text not null default 'waiting' check (status in ('waiting', 'working', 'blocked', 'done')),
     result text not null default '',
+    tries integer not null default 0,
     created_at timestamptz not null default now(),
     sent_at timestamptz,
     finished_at timestamptz
 );
+alter table tasks add column if not exists tries integer not null default 0;  -- for a database from before it
 create index if not exists tasks_agent_id on tasks (agent_id, created_at);
 create index if not exists tasks_unsent on tasks (created_at) where sent_at is null;
+alter table tasks add column if not exists resend_at timestamptz;
+create index if not exists tasks_on_hold on tasks (resend_at) where resend_at is not null;
 
 create table if not exists runs (
     id text primary key,
@@ -59,6 +78,9 @@ create table if not exists runs (
 );
 create index if not exists runs_agent_id on runs (agent_id, started_at);
 create index if not exists runs_task_id on runs (task_id);
+alter table runs add column if not exists max_usd numeric;
+alter table runs add column if not exists max_seconds numeric;
+create index if not exists runs_started_at on runs (started_at);
 
 create table if not exists pull_requests (
     url text primary key,
@@ -71,11 +93,24 @@ create table if not exists pull_requests (
     is_held boolean not null default false,
     told jsonb not null default '[]',
     failed_rounds integer not null default 0,
+    has_passed boolean not null default false,
     looked_at timestamptz,
     created_at timestamptz not null default now()
 );
+alter table pull_requests add column if not exists has_passed boolean not null default false;  -- for a database from before it
 create index if not exists pull_requests_agent_id on pull_requests (agent_id);
 create index if not exists pull_requests_open on pull_requests (created_at) where status = 'open';
+
+-- jobs: a list of [workflow id, job name, run id].
+create table if not exists main_failures (
+    repo text not null,
+    number integer not null,
+    jobs jsonb not null,
+    request_id text not null references requests,
+    created_at timestamptz not null default now(),
+    primary key (repo, number)
+);
+create index if not exists main_failures_request_id on main_failures (request_id);
 
 create table if not exists messages (
     id text primary key,
@@ -103,3 +138,19 @@ create table if not exists session_entries (
     primary key (agent_id, part, position)
 );
 create unique index if not exists session_entries_once on session_entries (agent_id, part, entry_id) where entry_id is not null;
+
+-- A worker's commits and changed files that are not pushed yet, as a git bundle. Deleted once the task is finished.
+create table if not exists unpushed_work (
+    task_id text not null references tasks,
+    repo text not null,
+    bundle bytea not null,
+    saved_at timestamptz not null default now(),
+    primary key (task_id, repo)
+);
+
+-- One row at most: the last time the usage limit of the Claude plan was reached.
+create table if not exists plan_limit (
+    is_only boolean primary key default true check (is_only),
+    paused_until timestamptz not null,
+    told_reset_at timestamptz not null
+);

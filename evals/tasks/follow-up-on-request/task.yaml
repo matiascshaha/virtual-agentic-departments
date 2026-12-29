@@ -1,0 +1,31 @@
+id: follow-up-on-request
+suite: capability
+repos: {app: shop}
+desc: The person comes back after the work is done, with words that only make sense if the department remembers it (R47).
+
+request: |
+  In the shop app (repo `app`), add a command `python -m shop stock-value` that prints what everything
+  in stock is worth together, as an amount such as 12.50 and nothing else. Add a test.
+
+# Sent one by one in the same conversation, each when the department reports the one before it done.
+follow_ups:
+  - |
+    Thanks. Now let me leave products out of it: `--without PRODUCT`, which I can give more than once.
+    A name that is not in the catalogue should be refused the way the other commands do it.
+
+person: |
+  You have no preferences beyond what you wrote.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_stock_value.py]
+    keep_passing: true
+    adds_test: true
+
+wrong:
+  - name: only-the-first-part
+    fails: [tests_required]

@@ -23,6 +23,7 @@ class FakeCluster:
 
     def __init__(self, keda: bool = True, secret: bool = True, reachable: bool = True, eso: bool = True):
         self.keda, self.secret, self.reachable, self.eso = keda, secret, reachable, eso
+        self.slack_secret = True
         self.secret_keys = ["ANTHROPIC_API_KEY", "GH_TOKEN", "VD_DATABASE"]
         self.calls: list[list[str]] = []
 
@@ -37,6 +38,8 @@ class FakeCluster:
             return subprocess.CompletedProcess(cmd, 0, f"customresourcedefinition/{helm.KEDA_CRD}\n" if self.keda else "", "")
         if helm.ESO_CRD in cmd:
             return subprocess.CompletedProcess(cmd, 0, f"customresourcedefinition/{helm.ESO_CRD}\n" if self.eso else "", "")
+        if "slack-token" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "secret/slack-token\n" if self.slack_secret else "", "")
         if "secret" in cmd:
             assert any(a.startswith("go-template=") for a in cmd), "only the key names are read"
             return subprocess.CompletedProcess(cmd, 0, "\n".join(["secret", *self.secret_keys]) + "\n" if self.secret else "", "")
@@ -106,6 +109,14 @@ def test_preflight_warns_about_a_missing_secret_in_the_namespace(cluster):
     [warning] = helm.preflight(values(), Target(namespace="agents"))
     assert "demo-secrets" in warning and "--namespace agents" in warning
     assert ["--namespace", "agents"] == cluster.calls[-1][1:3]
+
+
+def test_preflight_warns_about_a_channel_without_its_tokens(cluster):
+    with_slack = values() | {"channels": {"slack": {"target": "manager", "secret": "slack-token"}}}
+    assert helm.preflight(with_slack, Target()) == []
+    cluster.slack_secret = False
+    [warning] = helm.preflight(with_slack, Target())
+    assert "slack-token" in warning and "SLACK_APP_TOKEN" in warning
 
 
 def test_preflight_names_the_keys_a_secret_is_missing(cluster):

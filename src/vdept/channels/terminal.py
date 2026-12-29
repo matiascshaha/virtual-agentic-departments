@@ -16,7 +16,7 @@ from ..backends.base import Backend, Bus
 from ..messages.envelope import Envelope, new_id
 from ..messages.naming import Names, token
 from ..records.base import PERSON, Agent, Message, Task
-from ..runtime.sending import send_saved, send_task
+from ..runtime.sending import send_saved
 
 
 class NoSuchAgent(Exception):
@@ -29,24 +29,40 @@ def conversation() -> str:
 
 
 async def send_request(
-    backend: Backend, names: Names, target: str, text: str, channel: str = "cli", conversation: str | None = None
+    backend: Backend,
+    names: Names,
+    target: str,
+    text: str,
+    channel: str = "cli",
+    conversation: str | None = None,
+    request_id: str | None = None,
+    by_itself: bool = False,
 ) -> str:
-    request_id = new_id("req")
+    """Start a request. With the id of one that already started, nothing happens. ``by_itself``: nobody asked for it right now, so
+    it waits when the daily limit is reached (R62)."""
+    manager, task = new_request(target, text, channel, request_id)
+    if await backend.records.create_request(text, manager, task, conversation, by_itself):
+        await send_saved(backend, names, (), task)
+    return manager.request_id
+
+
+def new_request(target: str, text: str, channel: str, request_id: str | None = None) -> tuple[Agent, Task]:
+    """A request's first manager and its task, not saved yet."""
+    request_id = request_id or new_id("req")
     manager = Agent(id=new_id(token(target)), request_id=request_id, role=target, branch=f"{request_id}/main")
-    task = Task(manager.id, text, {"channel": channel})
-    await backend.records.create_request(text, manager, task, conversation)
-    await send_task(backend, names, task)
-    return request_id
+    return manager, Task(manager.id, text, {"channel": channel})
 
 
-async def send_reply(backend: Backend, names: Names, managers: Collection[str], to: str, text: str) -> tuple[Agent, bool]:
+async def send_reply(
+    backend: Backend, names: Names, managers: Collection[str], to: str, text: str, message_id: str | None = None
+) -> tuple[Agent, bool]:
     """Send what the person writes to an agent, or to a request's manager. Returns the agent, and whether it
     had finished and now goes on."""
     records = backend.records
     agent = await records.first_manager(to) or await records.get_agent(to)
     if agent is None:
         raise NoSuchAgent(f"There is no agent or request {to!r}. Copy the id as it was shown.")
-    saved = await records.add_message(Message(agent.request_id, PERSON, agent.id, text, expects_reply=True))
+    saved = await records.add_message(Message(agent.request_id, PERSON, agent.id, text, expects_reply=True, id=message_id or new_id("msg")))
     await send_saved(backend, names, managers, saved)
     return agent, isinstance(saved, Task)
 

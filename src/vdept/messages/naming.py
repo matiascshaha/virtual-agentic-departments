@@ -56,6 +56,11 @@ class Names:
     def events(self) -> str:
         return f"{self.prefix}.events"
 
+    @property
+    def new_repos(self) -> str:
+        """Asked and answered at once, so it is in no stream."""
+        return f"{self.prefix}.github.new_repos"
+
     # Streams, buckets
     @property
     def work_stream(self) -> str:

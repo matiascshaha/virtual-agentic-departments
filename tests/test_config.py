@@ -65,6 +65,14 @@ def test_references_must_exist(department):
     assert "must be a manager" in text
 
 
+def test_a_channel_is_a_known_adapter_listed_once(department):
+    slack = {"adapter": "slack", "target": "manager"}
+    edit_project(department, channels=[slack, slack])
+    assert "listed only once" in errors(department)
+    edit_project(department, channels=[slack | {"adapter": "slak"}])
+    assert "channels" in errors(department)
+
+
 def test_agent_name_must_match_file_and_repos_exist(department):
     agent_file = department / "agents" / "worker.md"
     agent_file.write_text(agent_file.read_text().replace("name: worker", "name: tester\nrepos: [frontend]"))

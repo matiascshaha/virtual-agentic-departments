@@ -20,7 +20,8 @@ from .mcp_servers import McpServer
 
 NAME_RE = re.compile(r"^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$")
 NAME_RULE = "must be lowercase letters, digits and dashes, and not end in a dash"
-DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "claude-opus-5-6"
+CONTEXT_REPO = "vd-context"  # the default with github_org: without a context repo no manager can finish
 
 
 class ConfigError(Exception):
@@ -35,6 +36,14 @@ class Repo(_Strict):
     name: str
     url: str
     branch: str = "main"
+
+
+class FoundRepo(Repo):
+    """One of the organization's repos, as GitHub lists it (R52). Nobody writes these in project.yaml."""
+
+    description: str = ""
+    is_private: bool = False
+    pushed_at: str = ""
 
 
 class Route(_Strict):
@@ -62,33 +71,91 @@ class Relationship(_Strict):
 
 
 class Limits(_Strict):
-    """Caps on how far managers split work (R3)."""
+    """Caps on how far managers split work (R3), and on how many agents work at once, over all machines (R64)."""
 
     max_depth: int = Field(default=3, ge=1)
     max_reports: int = Field(default=10, ge=1)
+    max_agents: int = Field(default=6, ge=2)  # one place is always left for managers
 
 
 class Channel(_Strict):
     """A channel adapter and the manager it points at (R31)."""
 
-    adapter: str
+    adapter: Literal["slack"]
     target: str
-    credentials: str | None = None
+    credentials: str = "slack-token"  # the Kubernetes secret with the channel's tokens
+
+
+OFTEN = "often"  # the CronJob that runs every 5 minutes. No schedule can have this name
+
+
+class _StartsByItself(_Strict):
+    """What a request that no person sends needs: a manager and, optionally, a place in Slack."""
+
+    target: str
+    slack_channel: str | None = None  # the id of the channel where it gets a thread
+
+    @property
+    def conversation(self) -> str | None:
+        return f"slack-channel:{self.slack_channel}" if self.slack_channel else None
+
+
+class Schedule(_StartsByItself):
+    """A request that starts by itself every day (R39)."""
+
+    name: str
+    at: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")  # quote it: YAML reads 12:00 as the number 720
+    time_zone: str
+    request: str
+
+
+class WorkEvent(_StartsByItself):
+    """Something that happens outside and starts a request by itself (R63)."""
+
+    when: Literal["main-fails"]  # a check fails on the main branch of one of the GitHub repos
+
+
+class DailyLimit(_Strict):
+    """Once the department has spent this much today, work that VD started by itself waits until tomorrow (R62)."""
+
+    usd: float = Field(gt=0)
+    time_zone: str
+
+
+class Backlog(_StartsByItself):
+    """VD starts the goals on the person's list by itself (R61)."""
+
+    target: str = "manager"
+    at_once: int = Field(default=1, ge=1)  # goals that agents work on at the same time
 
 
 class Project(_Strict):
     project: str
-    repos: list[Repo] = Field(default_factory=list)
+    github_org: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")  # VD works on all of its repos (R52)
+    repos: list[Repo] = Field(default_factory=list)  # with github_org, only what is not there or needs another branch
     shared_library: str | None = None
     context_repo: str | None = None
+    merged_by: Literal["person", "vd"] = "person"  # who merges on GitHub, until the PR bot does (R40, runtime/merging.py)
     agents: list[str]
     routes: list[Route] = Field(default_factory=list)
     relationships: list[Relationship] | None = None
     limits: Limits = Field(default_factory=Limits)
     channels: list[Channel] = Field(default_factory=list)
+    schedules: list[Schedule] = Field(default_factory=list)
+    events: list[WorkEvent] = Field(default_factory=list)
+    daily_limit: DailyLimit | None = None
+    backlog: Backlog | None = None
 
-    def repo(self, name: str) -> Repo | None:
-        return next((r for r in self.repos if r.name == name), None)
+    @model_validator(mode="after")
+    def _plans_need_a_place(self) -> Project:
+        if self.github_org and self.context_repo is None:
+            self.context_repo = CONTEXT_REPO
+        return self
+
+    @property
+    def starts_often(self) -> bool:
+        """Whether `vd start-due` has to run every 5 minutes, and not only at the times of the schedules."""
+        return bool(self.events or self.backlog or self.daily_limit)
 
 
 class AgentHeader(_Strict):
@@ -100,7 +167,7 @@ class AgentHeader(_Strict):
     kind: Literal["manager", "worker"] = "worker"
     always_on: bool | None = None  # false: scales to zero when idle. Unset: true except for workers (R1)
     model: str = DEFAULT_MODEL
-    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     environment: str | None = None  # the container it runs in (R42); None is the base image
     repos: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)  # folders, or links to folders on GitHub (R10)

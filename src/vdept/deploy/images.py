@@ -42,6 +42,7 @@ from ..department.environments import ENVIRONMENTS_DIR, Environment, Packages
 from ..department.registry import REGISTRY_PATH
 from ..department.skills import LOCK_FILE, SkillError, gather
 from ..department.validate import Department
+from ..github_app import TOKEN_FILE
 
 DIST = "virtual-department"
 TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
@@ -58,7 +59,10 @@ FROM python:3.12-slim
 RUN apt-get update \\
  && apt-get install -y --no-install-recommends git gh ca-certificates openssh-client \\
  && rm -rf /var/lib/apt/lists/*
-# git authenticates to GitHub with GH_TOKEN, from the department's secret, through gh (R23).
+# A GitHub App's token lasts an hour and is replaced in a file (R54), so gh reads the file at every call.
+COPY gh /usr/local/bin/gh
+RUN chmod 755 /usr/local/bin/gh
+# git authenticates to GitHub through gh, with that token or with GH_TOKEN from the department's secret (R23).
 RUN git config --system credential.https://github.com.helper '!gh auth git-credential'
 COPY requirements.txt /opt/vdept/requirements.txt
 RUN pip install --no-cache-dir -r /opt/vdept/requirements.txt
@@ -69,6 +73,15 @@ RUN printf '#!/bin/sh\\nexec python -m vdept.cli "$@"\\n' > /usr/local/bin/vd &&
 RUN useradd --create-home --uid 1000 agent
 USER agent
 WORKDIR /home/agent
+"""
+
+GH = f"""\
+#!/bin/sh
+if [ -n "${TOKEN_FILE}" ]; then
+  GH_TOKEN=$(cat "${TOKEN_FILE}") || exit 1
+  export GH_TOKEN
+fi
+exec /usr/bin/gh "$@"
 """
 
 ENVIRONMENT_DOCKERFILE = """\
@@ -220,11 +233,12 @@ def base_context() -> Iterator[tuple[Path, str]]:
     with tempfile.TemporaryDirectory(prefix="vdept-base-") as tmp:
         ctx = Path(tmp)
         (ctx / "Dockerfile").write_text(BASE_DOCKERFILE)
+        (ctx / "gh").write_text(GH)
         (ctx / "requirements.txt").write_text("\n".join([*_pinned_requirements(), f"uv=={UV_VERSION}"]) + "\n")
         _copy_package(ctx / "vdept")
         # A Python version can hold characters a Docker tag cannot (1.0+local), so they become '-'.
         version = re.sub(r"[^A-Za-z0-9_.-]", "-", importlib.metadata.version(DIST))
-        digest = _tree_digest(ctx / "Dockerfile", ctx / "requirements.txt", ctx / "vdept")[:8]
+        digest = _tree_digest(ctx / "Dockerfile", ctx / "gh", ctx / "requirements.txt", ctx / "vdept")[:8]
         tag = f"vdept-base:{version}-{digest}"
         yield ctx, tag
 

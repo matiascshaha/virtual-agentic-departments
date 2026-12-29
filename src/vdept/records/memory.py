@@ -2,23 +2,31 @@
 
 from __future__ import annotations
 
+import re
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .base import (
     LOCK_SECONDS,
+    MAIN,
+    PERSON,
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
     Agent,
+    AtWork,
+    Goal,
     Lock,
     LockLost,
+    MainFailure,
     Member,
     Message,
     Overview,
+    Place,
     Pull,
     Request,
     Run,
@@ -26,6 +34,9 @@ from .base import (
     Status,
     Task,
     TooManyOpen,
+    has_place_for_task,
+    has_place_for_turn,
+    which_limit,
 )
 
 
@@ -35,14 +46,24 @@ class MemoryRecords:
         self._requests: dict[str, Request] = {}
         self._finished: dict[str, datetime] = {}  # request id to time
         self._conversations: dict[str, str] = {}  # conversation to its newest request id
+        self._sent_from: dict[str, str] = {}  # request id to its conversation
         self._runs: dict[str, Run] = {}
         self._messages: dict[str, Message] = {}
         self._pulls: dict[str, Pull] = {}
+        self._main_failures: list[tuple[MainFailure, float]] = []  # with the time
         self._looked: dict[str, float] = {}  # a pull request's url to when it was last looked at
         self._agents: dict[str, Agent] = {}
         self._tasks: dict[str, Task] = {}
         self._created: dict[str, float] = {}  # task or message id to time
         self._locks: dict[str, tuple[int, float]] = {}  # agent id to lock number and when it runs out
+        self._places: dict[str, Place] = {}  # agent id to its place
+        self._limit: tuple[float, float] | None = None  # until when all agents pause, and the reset the person was told about
+        self._goals: list[Goal] = []  # in their order
+        self._last_goal = 0
+        self._sources: set[str] = set()  # the messages that added a goal or to one
+        self._asked: dict[str, datetime] = {}  # request id to when the person last wrote to it
+        self._resend: dict[str, datetime] = {}  # the tasks on hold, and when each is due
+        self._unpushed: dict[str, dict[str, bytes]] = {}  # task id and repo to bundle
         self._sessions: dict[tuple[str, str], list[dict[str, Any]]] = {}  # agent id and part to entries
 
     def _is_locked(self, agent_id: str) -> bool:
@@ -69,14 +90,114 @@ class MemoryRecords:
         self._tasks[task.id] = deepcopy(task)
         self._created[task.id] = time.monotonic()
 
-    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None) -> None:
-        self._requests[manager.request_id] = Request(manager.request_id, text, "working")
+    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None, by_itself: bool = False) -> bool:
+        if manager.request_id in self._requests:
+            return False
+        self._requests[manager.request_id] = Request(manager.request_id, text, "working", by_itself)
         if conversation:
-            self._conversations[conversation] = manager.request_id
+            await self.set_conversation(manager.request_id, conversation)
         self._add(manager, task)
+        return True
 
     async def latest_request(self, conversation: str) -> str | None:
         return self._conversations.get(conversation)
+
+    async def conversation(self, request_id: str) -> str | None:
+        return self._sent_from.get(request_id)
+
+    async def set_conversation(self, request_id: str, conversation: str) -> None:
+        self._conversations[conversation] = request_id
+        self._sent_from[request_id] = conversation
+
+    async def latest_dated(self, prefix: str) -> str | None:
+        return max((id_ for id_ in self._requests if re.fullmatch(rf"{prefix}-\d{{4}}-\d\d-\d\d", id_)), default=None)
+
+    async def add_goal(self, text: str, conversation: str | None = None, source: str | None = None) -> Goal | None:
+        if source in self._sources:
+            return None
+        self._sources |= {source} - {None}
+        self._last_goal += 1
+        self._goals.append(Goal(self._last_goal, text, conversation))
+        return replace(self._goals[-1])
+
+    async def goals(self) -> list[Goal]:
+        at_work = [g for g in self._goals if g.request_id and self._requests[g.request_id].status != "done"]
+        return [replace(g) for g in sorted(at_work, key=lambda g: g.number) + self._waiting_goals()]
+
+    def _waiting_goals(self) -> list[Goal]:
+        return [goal for goal in self._goals if goal.request_id is None]
+
+    def _waiting_goal(self, number: int) -> Goal | None:
+        return next((goal for goal in self._waiting_goals() if goal.number == number), None)
+
+    async def change_goal(self, number: int, text: str) -> bool:
+        if goal := self._waiting_goal(number):
+            goal.text = text
+        return goal is not None
+
+    async def move_goal(self, number: int, place: int) -> bool:
+        goal = self._waiting_goal(number)
+        if goal is None:
+            return False
+        others = [other for other in self._waiting_goals() if other is not goal]
+        others.insert(place - 1, goal)
+        self._goals = [other for other in self._goals if other.request_id] + others
+        return True
+
+    async def add_to_goal(self, conversation: str, text: str, source: str) -> Goal | None:
+        goal = next((goal for goal in self._waiting_goals() if goal.conversation == conversation), None)
+        if goal and source not in self._sources:
+            self._sources.add(source)
+            goal.text += f"\n\n{text}"
+        return goal and replace(goal)
+
+    async def remove_goal(self, number: int) -> Goal | None:
+        goal = next((goal for goal in self._goals if goal.number == number), None)
+        self._goals = [other for other in self._goals if other is not goal]
+        return goal
+
+    async def start_goal(self, number: int, manager: Agent, task: Task, seen: Collection[str]) -> Task | None:
+        goal = self._waiting_goal(number)
+        if goal is None or {g.request_id for g in await self.goals() if g.request_id} != set(seen):
+            return None
+        task = replace(task, instructions=goal.text)
+        await self.create_request(goal.text, manager, task, goal.conversation, by_itself=True)
+        goal.request_id = manager.request_id
+        return task
+
+    async def spent_today(self, time_zone: str) -> float:
+        today = _start_of_day(time_zone)
+        return sum((_cost(run) for run in self._runs.values() if run.result and run.started_at >= today), 0.0)
+
+    async def started_by_itself(self, request_id: str) -> bool:
+        return self._requests[request_id].by_itself
+
+    async def may_wait(self, request_id: str, time_zone: str) -> bool:
+        asked = self._asked.get(request_id)
+        return self._requests[request_id].by_itself and (asked is None or asked < _start_of_day(time_zone))
+
+    async def hold_task(self, task_id: str) -> None:
+        if not self._tasks[task_id].is_finished:
+            self._resend[task_id] = datetime.now(UTC)
+
+    async def due_tasks(self, asked_today_in: str | None = None) -> list[tuple[Task, datetime]]:
+        now, due = datetime.now(UTC), []
+        for task_id in [task_id for task_id, at in self._resend.items() if at <= now]:
+            request_id = self._agents[self._tasks[task_id].agent_id].request_id
+            if asked_today_in is None or not await self.may_wait(request_id, asked_today_in):
+                self._resend[task_id] = now + timedelta(minutes=1)
+                due.append((deepcopy(self._tasks[task_id]), self._resend[task_id]))
+        return due
+
+    async def task_resent(self, task_id: str, claimed: datetime) -> None:
+        if self._resend.get(task_id) == claimed:
+            del self._resend[task_id]
+
+    async def add_notice(self, message: Message) -> bool:
+        if message.id in self._messages:
+            return False
+        self._deliver(message)
+        return True
 
     async def first_manager(self, request_id: str) -> Agent | None:
         first = [agent.id for agent in self._agents.values() if agent.request_id == request_id and agent.manager_id is None]
@@ -117,9 +238,8 @@ class MemoryRecords:
             requests = [r for r in self._requests.values() if r.id == request_id]
         ids = {r.id for r in requests}
         members = [await self._member(agent) for agent in self._agents.values() if agent.request_id in ids]
-        return Overview(
-            [replace(r) for r in reversed(requests)], members, [p for r in requests for p in await self.pulls(r.id) if p.status == "open"]
-        )
+        open_pulls = [p for r in requests for p in await self.pulls(r.id) if p.status == "open"]
+        return Overview([replace(r) for r in reversed(requests)], members, open_pulls, max(await self.pause_ends_in() or 0.0, 0.0))
 
     async def unfinished(self, role: str) -> list[str]:
         return [a.id for a in self._agents.values() if a.role == role and a.status != "done" and not self._is_locked(a.id)]
@@ -145,13 +265,15 @@ class MemoryRecords:
     async def add_message(self, message: Message, lock: Lock | None = None) -> Task | Message:
         if lock:
             self._check(lock)
+        elif message.sender == PERSON:
+            self._asked[message.request_id] = datetime.now(UTC)
         return self._deliver(message)
 
     def _has_open_task(self, agent_id: str) -> bool:
         return any(not task.is_finished for task in self._tasks_of(agent_id))
 
     def _deliver(self, message: Message) -> Task | Message:
-        self._messages[message.id] = replace(message)
+        self._messages[message.id] = replace(message, created_at=datetime.now(UTC))
         self._created[message.id] = time.monotonic()
         agent = self._agents.get(message.recipient)
         # A manager without an open task that is still "working" is about to close, and finds the message then.
@@ -183,10 +305,12 @@ class MemoryRecords:
     async def take(self, agent_id: str, machine: str) -> Lock | None:
         if agent_id not in self._agents or self._is_locked(agent_id):
             return None
-        number = self._locks.get(agent_id, (0, 0.0))[0] + 1
+        number, until = self._locks.get(agent_id, (0, 0.0))
+        number += 1
         self._locks[agent_id] = (number, time.monotonic() + self.lock_seconds)
         self._agents[agent_id].machine = machine
-        self._mark_crashed(agent_id)
+        self._places.pop(agent_id, None)
+        self._mark_crashed(agent_id, time.monotonic() - until if until else 0.0)
         return Lock(agent_id, number)
 
     async def renew(self, lock: Lock) -> bool:
@@ -200,11 +324,13 @@ class MemoryRecords:
     async def release(self, lock: Lock) -> None:
         if self._locks.get(lock.agent_id, (0, 0.0))[0] == lock.number:
             self._locks[lock.agent_id] = (lock.number, 0.0)
+            self._places.pop(lock.agent_id, None)
             self._mark_crashed(lock.agent_id)
 
-    def _mark_crashed(self, agent_id: str) -> None:
+    def _mark_crashed(self, agent_id: str, seconds_ago: float = 0.0) -> None:
         for run in self._runs.values():
             if run.agent_id == agent_id and run.result is None:
+                run.seconds = max(0.0, (datetime.now(UTC) - run.started_at).total_seconds() - seconds_ago)
                 run.result = "crashed"
 
     async def start(self, lock: Lock, agent: Agent, task: Task, limit: int | None = None) -> None:
@@ -224,7 +350,61 @@ class MemoryRecords:
     async def begin(self, lock: Lock, task_id: str) -> None:
         agent = self._check(lock)
         agent.status = self._tasks[task_id].status = "working"
+        self._resend.pop(task_id, None)
         self._set_request(agent, "working")
+
+    def _at_work(self) -> list[AtWork]:
+        found = []
+        for agent_id, place in self._places.items():
+            if self._is_locked(agent_id):
+                tasks = [task for task in self._tasks_of(agent_id) if task.status == "working" and not task.is_finished]
+                files = [] if place == "turn" else [file for task in tasks for file in task.details.get("files") or []]
+                found.append(AtWork(agent_id, place, files))
+        return found
+
+    async def start_task(self, lock: Lock, task_id: str, most: int) -> Task | None:
+        agent, task = self._check(lock), self._tasks[task_id]
+        first = next(each for each in self._tasks_of(agent.id) if not each.is_finished)
+        if first is not task or not has_place_for_task(task, [other for other in self._at_work() if other.id != agent.id], most):
+            return None
+        self._places[agent.id] = "task"
+        task.tries += 1
+        await self.begin(lock, task_id)
+        return deepcopy(task)
+
+    async def take_place(self, lock: Lock, most: int) -> bool:
+        agent = self._check(lock)
+        has_place = has_place_for_turn([other for other in self._at_work() if other.id != agent.id], most)
+        if has_place:
+            self._places[agent.id] = "turn"
+        return has_place
+
+    async def set_place(self, lock: Lock, place: Place | None) -> None:
+        self._check(lock)
+        self._places.pop(lock.agent_id, None)
+        if place:
+            self._places[lock.agent_id] = place
+
+    async def files_in_use(self) -> dict[str, list[str]]:
+        return {other.id: other.files for other in self._at_work() if other.files}
+
+    async def note(self, lock: Lock, task_id: str, details: dict[str, Any]) -> None:
+        self._check(lock)
+        self._tasks[task_id].details |= deepcopy(details)
+
+    async def pause(self, lock: Lock, resets_at: float | None, shortest: float, longest: float, tell: Message) -> Message | None:
+        self._check(lock)
+        now = time.time()
+        is_new, reset_at = which_limit(now, self._limit, resets_at)
+        paused_until = now + min(max(reset_at - now, shortest), longest)
+        self._limit = paused_until, reset_at if is_new or not self._limit else self._limit[1]
+        for task in self._tasks_of(lock.agent_id):
+            if not task.is_finished:
+                task.tries = min(task.tries, 1)
+        return self._deliver(tell) if is_new else None
+
+    async def pause_ends_in(self) -> float | None:
+        return self._limit and self._limit[0] - time.time()
 
     async def report(
         self,
@@ -242,6 +422,9 @@ class MemoryRecords:
     ) -> list[Task | Message]:
         agent, task = self._check(lock), self._tasks[task_id]
         task.status, task.result, task.is_finished = status, result, finished
+        self._resend.pop(task_id, None)
+        if finished:
+            self._unpushed.pop(task_id, None)
         task.details = {key: value for key, value in task.details.items() if key != "failure"} | (details or {})
         agent.status = agent_status
         self._set_request(agent, agent_status)
@@ -288,6 +471,22 @@ class MemoryRecords:
         self._pulls[pull.url] = replace(known, status=pull.status, told=list(pull.told), failed_rounds=pull.failed_rounds)
         return [self._deliver(message) for message in tell]
 
+    async def main_failures(self, repo: str) -> list[MainFailure]:
+        now = time.monotonic()
+        return [replace(failure, seconds_ago=now - at) for failure, at in reversed(self._main_failures) if failure.repo == repo]
+
+    def _save_failure(self, failure: MainFailure) -> bool:
+        if any((known.repo, known.number) == (failure.repo, failure.number) for known, _ in self._main_failures):
+            return False
+        self._main_failures.append((failure, time.monotonic()))
+        return True
+
+    async def start_for_failure(self, failure: MainFailure, manager: Agent, task: Task, conversation: str | None = None) -> bool:
+        return self._save_failure(failure) and await self.create_request(task.instructions, manager, task, conversation, by_itself=True)
+
+    async def tell_about_failure(self, failure: MainFailure, message: Message) -> Task | Message | None:
+        return self._deliver(message) if self._save_failure(failure) else None
+
     async def start_run(self, run: Run, lock: Lock) -> None:
         self._check(lock)
         self._runs[run.id] = replace(run, started_at=datetime.now(UTC))
@@ -312,8 +511,31 @@ class MemoryRecords:
     async def load_session(self, agent_id: str, part: str) -> list[dict[str, Any]] | None:
         return deepcopy(self._sessions.get((agent_id, part)))
 
+    async def keep_unpushed(self, lock: Lock, task_id: str, repo: str, bundle: bytes) -> None:
+        self._check(lock)
+        self._unpushed.setdefault(task_id, {})[repo] = bundle
+
+    async def unpushed(self, task_id: str) -> dict[str, bytes]:
+        return dict(self._unpushed.get(task_id, {}))
+
     async def session_parts(self, agent_id: str) -> list[str]:
         return sorted(part for owner, part in self._sessions if owner == agent_id)
 
+    async def messages(self, request_ids: list[str]) -> list[Message]:
+        return [replace(message) for message in self._messages.values() if message.request_id in request_ids]
+
+    async def last_entries(self, agent_ids: list[str], count: int) -> dict[str, list[dict[str, Any]]]:
+        return {i: deepcopy(self._sessions[i, MAIN][-count:]) for i in agent_ids if (i, MAIN) in self._sessions}
+
     async def aclose(self) -> None:
         return None
+
+
+def _start_of_day(time_zone: str) -> datetime:
+    return datetime.now(ZoneInfo(time_zone)).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _cost(run: Run) -> float:
+    if run.cost_usd is not None or not run.max_usd or not run.max_seconds:
+        return run.cost_usd or 0.0
+    return run.max_usd * min(1.0, run.seconds / run.max_seconds)

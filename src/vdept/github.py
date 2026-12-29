@@ -2,9 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from itertools import groupby
 from typing import Any, Literal
+from urllib.parse import urlencode
+
+from .department.config import FoundRepo
+from .github_app import TOKEN_FILE, new_repo
 
 GITHUB_URL = re.compile(r"^(?:(?:https?|ssh)://)?(?:[^@/]+@)?(?:www\.)?github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.IGNORECASE)
 TIMEOUT_SECONDS = 120
@@ -16,7 +23,7 @@ query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     isPrivate
     pullRequest(number: $number) {
-      state isDraft headRefOid mergeable
+      state isDraft headRefOid baseRefName mergeable
       comments(last: 50) { nodes { id author { login __typename } authorAssociation body } }
       reviews(last: 50) { nodes { id author { login __typename } authorAssociation body state } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
@@ -37,11 +44,16 @@ REPLY = (
     "mutation($thread: ID!, $body: String!) "
     "{ addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { id } } }"
 )
+MAIN_DAYS = 7  # how far back the checks on a main branch are read
+MAIN_RUNS = 10  # how many runs of one workflow, at most
 FROM_US = "<!-- written by an agent of the department -->"  # agents may use a person's account, so its name does not tell
 
 
 class GitHubError(Exception):
-    pass
+    @property
+    def is_refusal(self) -> bool:
+        """GitHub understood what was asked and says no, and trying again as it is does not help."""
+        return bool(re.search(r"\(HTTP 4(03|05|22)\)", str(self)))
 
 
 @dataclass(frozen=True)
@@ -92,6 +104,7 @@ class PullActivity:
     status: Literal["open", "merged", "closed"]
     is_draft: bool
     head: str
+    base: str
     threads: list[Thread]
     remarks: list[Remark]
     has_conflict: bool
@@ -100,16 +113,67 @@ class PullActivity:
     passing: list[str]
 
 
+@dataclass(frozen=True)
+class JobResult:
+    """What one run on a main branch says about a job of its workflow."""
+
+    workflow_id: int
+    workflow: str
+    job: str | None  # None: every job of the workflow. Empty: the workflow file itself
+    run_id: int
+    commit: str
+    url: str
+    passed: bool
+
+
+@dataclass(frozen=True)
+class MainChecks:
+    results: list[JobResult]  # newest first
+    unfinished: set[int]  # workflows whose newest run has not ended
+    run_ids: set[int]  # every run of the last MAIN_DAYS, also those that say nothing
+
+    @property
+    def failing(self) -> list[JobResult]:
+        """The jobs for which the newest run that says something about them says they failed."""
+        judged: set[tuple[int, str | None]] = set()
+        failing = []
+        for result in self.results:
+            if (result.workflow_id, result.job) in judged or (result.workflow_id, None) in judged:
+                continue
+            judged.add((result.workflow_id, result.job))
+            if not result.passed and result.workflow_id not in self.unfinished:
+                failing.append(result)
+        return failing
+
+    def passed_since(self, workflow_id: int, job: str, run_id: int) -> bool:
+        """Whether a job that failed passed later, or in the same run when somebody started that again. One that is too old to
+        be in the list counts as passed."""
+        later = [result for result in self.results if result.workflow_id == workflow_id and result.run_id >= run_id]
+        return run_id not in self.run_ids or any(result.passed and result.job in (None, job) for result in later)
+
+
 def github_name(url: str) -> str | None:
     found = GITHUB_URL.match(url)
     return found[1] if found else None
 
 
+def is_in(org: str, repo: str) -> bool:
+    return repo.partition("/")[0].lower() == org.lower()
+
+
+def one_line(text: str) -> str:
+    """Text from GitHub that others wrote, without line breaks or anything else that could make it look like more than a name."""
+    return "".join(character for character in " ".join(text.split()) if character.isprintable())[:100]
+
+
 async def gh(*args: str, body: dict[str, Any] | None = None) -> str:
     command = ["gh", *args, *(["--input", "-"] if body is not None else [])]
-    process = await asyncio.create_subprocess_exec(
-        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-    )
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+    except FileNotFoundError as e:
+        raise GitHubError("the gh command is not installed") from e
     given = json.dumps(body).encode() if body is not None else None
     try:
         out, err = await asyncio.wait_for(process.communicate(given), TIMEOUT_SECONDS)
@@ -123,6 +187,35 @@ async def gh(*args: str, body: dict[str, Any] | None = None) -> str:
     return out.decode(errors="replace")
 
 
+async def org_repos(org: str) -> list[FoundRepo]:
+    """The organization's repos that VD can work in now (R52). A GitHub App has a list of its own, because the organization's
+    would also hold public repos that the App is not installed on."""
+    if os.environ.get(TOKEN_FILE):
+        pages = [page["repositories"] for page in _pages(await gh("api", "--paginate", "installation/repositories?per_page=100"))]
+    else:
+        pages = _pages(await gh("api", "--paginate", f"orgs/{org}/repos?per_page=100"))
+        # What a person's login can only read is of no use.
+        pages = [[repo for repo in page if repo.get("permissions", {}).get("push", True)] for page in pages]
+    return [
+        FoundRepo(
+            name=repo["name"],
+            url=f"github.com/{repo['full_name']}",
+            branch=repo["default_branch"],
+            description=one_line(repo["description"] or ""),
+            is_private=repo["private"],
+            pushed_at=repo["pushed_at"] or "",
+        )
+        for page in pages
+        for repo in page
+        if is_in(org, repo["full_name"]) and not repo["archived"] and not repo["disabled"]
+    ]
+
+
+async def create_repo(org: str, name: str, description: str) -> None:
+    """With the login that gh has here. Where agents work as a GitHub App, `vd github-token` does it instead (github_app.py)."""
+    await gh("api", "-X", "POST", f"orgs/{org}/repos", body=new_repo(name, description))
+
+
 async def find_pulls(repo: str, branch: str, base: str) -> list[PullRequest]:
     owner = repo.split("/")[0]
     return [_pull(found) for found in await _every_page(f"repos/{repo}/pulls?state=all&base={base}&head={owner}:{branch}")]
@@ -131,6 +224,11 @@ async def find_pulls(repo: str, branch: str, base: str) -> list[PullRequest]:
 async def open_pull(repo: str, branch: str, base: str, title: str, description: str) -> PullRequest:
     asked = {"title": title, "head": branch, "base": base, "body": description}
     return _pull(json.loads(await gh("api", "-X", "POST", f"repos/{repo}/pulls", body=asked)))
+
+
+async def merge_pull(repo: str, number: int, commit: str) -> None:
+    """Only while it is still at this commit: GitHub refuses it otherwise."""
+    await gh("api", "-X", "PUT", f"repos/{repo}/pulls/{number}/merge", body={"sha": commit, "merge_method": "merge"})
 
 
 async def read_activity(repo: str, number: int) -> PullActivity:
@@ -148,6 +246,7 @@ async def read_activity(repo: str, number: int) -> PullActivity:
         status=pages[0]["state"].lower(),
         is_draft=pages[0]["isDraft"],
         head=pages[0]["headRefOid"],
+        base=pages[0]["baseRefName"],
         threads=[thread for thread in threads if thread],
         remarks=_remarks(pages[0], is_public),
         has_conflict=pages[0]["mergeable"] == "CONFLICTING",
@@ -155,6 +254,47 @@ async def read_activity(repo: str, number: int) -> PullActivity:
         running=sorted(name for name, state in checks.items() if state in WAITING) + unread,
         passing=sorted(name for name, state in checks.items() if state in PASSING),
     )
+
+
+async def read_main(repo: str, branch: str) -> MainChecks:
+    """How the GitHub Actions jobs that run on each push to a repo's main branch are doing (R63).
+
+    It goes by jobs, not by runs: GitHub also calls a run failed when it had no machine for one of its jobs, and such a run says
+    nothing about that job.
+    """
+    since = f"{datetime.now(UTC) - timedelta(days=MAIN_DAYS):%Y-%m-%d}"
+    asked = urlencode({"branch": branch, "event": "push", "created": f">={since}", "exclude_pull_requests": "true", "per_page": 100})
+    pages = _pages(await gh("api", "--paginate", f"repos/{repo}/actions/runs?{asked}"))
+    runs = {run["id"]: run for page in pages for run in page["workflow_runs"]}  # a run can be on two pages when one starts in between
+    newest_first = sorted(runs.values(), key=lambda run: (run["workflow_id"], -run["id"]))
+    results, unfinished = [], set()
+    for workflow_id, group in groupby(newest_first, key=lambda run: run["workflow_id"]):
+        for position, run in enumerate(list(group)[:MAIN_RUNS]):
+            if run["status"] != "completed":
+                if position == 0:
+                    unfinished.add(workflow_id)
+                continue
+            results += await _job_results(repo, run)
+            if run["conclusion"] == "success":
+                break
+    return MainChecks(results, unfinished, set(runs))
+
+
+async def _job_results(repo: str, run: dict[str, Any]) -> list[JobResult]:
+    def result(job: str | None, passed: bool, url: str = run["html_url"]) -> JobResult:
+        return JobResult(run["workflow_id"], run["name"] or run["path"], job, run["id"], run["head_sha"], url, passed)
+
+    if run["conclusion"] == "success":
+        return [result(None, True)]
+    if run["conclusion"] not in ("failure", "timed_out", "startup_failure"):
+        return []  # such as cancelled: it says nothing
+    pages = _pages(await gh("api", "--paginate", f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"))
+    jobs = [job for page in pages for job in page["jobs"]]
+    if not jobs:
+        return [result("", False)]
+    ran = [job for job in jobs if job["steps"] and job["conclusion"] in ("success", "failure", "timed_out")]  # no steps: it never started
+    ran.sort(key=lambda job: job["conclusion"] == "success")  # two jobs can have one name, and then the first one listed counts
+    return [result("", True), *(result(job["name"], job["conclusion"] == "success", job["html_url"]) for job in ran)]
 
 
 async def reply_in_thread(thread_id: str, text: str) -> None:

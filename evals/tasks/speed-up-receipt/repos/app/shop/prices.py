@@ -1,0 +1,8 @@
+import json
+from pathlib import Path
+
+PRICE_FILE = Path(__file__).parent / "prices.json"
+
+
+def load_prices() -> dict[str, int]:
+    return json.loads(PRICE_FILE.read_text())

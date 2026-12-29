@@ -135,10 +135,9 @@ async def test_a_message_that_was_saved_but_not_sent_goes_out_later_and_is_read_
 
     async def manager(request, call):
         prompts.append(request.prompt)
-        if is_new(request):
-            return "waiting"
-        rest.set()
-        return "ok"
+        if not is_new(request):
+            rest.set()
+        return await call("message_human", text="ok")
 
     rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
     monkeypatch.setattr("vdept.records.memory.RESEND_AFTER_SECONDS", 0.0)

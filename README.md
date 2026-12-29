@@ -1,5 +1,13 @@
 # Virtual Department
 
+**More agents, less of you.** The goal is an agent at every step of building software: requirements, system design,
+planning, task management, writing code, testing, code iteration, code reviews, PR reviews, code quality reviews,
+vulnerability scans, bug fixes, merging, releases and maintenance. They work in parallel, talk to one another and loop
+until the work is done. Agents are in the loop, so you don't have to be.
+
+That only works if you can trust the result, so agents check each other's work. When you correct something once, it
+should stay corrected. You stay in for goals, taste, money and anything that can't be undone.
+
 A department of AI agents that plans, builds, reviews and ships software together.
 **Managers** own a piece of a request, plan it, split it and see it through.
 **Workers** pick up tasks, and each delivers its change through its own pull request. One general worker
@@ -10,7 +18,7 @@ Design docs: [Requirements](docs/requirements.md) and [Design](docs/design.md). 
 
 The full department runs on one machine against a NATS server and a Postgres database (milestone 1), and deploys
 to Kubernetes with Helm and KEDA (milestone 2). [Terraform samples](samples/terraform/) create
-the cloud infrastructure on GCP or AWS. The Slack channel comes next.
+the cloud infrastructure on GCP or AWS. People write to it from a terminal or from [Slack](#slack).
 
 ## Requirements
 
@@ -29,9 +37,9 @@ The NATS server comes with the dev dependencies (`nats-server-bin`).
 uv sync                                 # install vd and the dev tools
 uv run vd init my-dept                  # a department with a manager and a general worker
 cd my-dept
-# edit project.yaml: add your repos, the shared library and the context repo
+# edit project.yaml: name your GitHub organization, or list your repos and the context repo
 uv run vd validate                      # check every agent and reference
-uv run vd dev-server                    # terminal 1: NATS on localhost:4222, Postgres on 5442
+uv run vd dev-server                    # terminal 1: NATS on localhost:4222, Postgres on 5442, for this machine only
 uv run vd run                           # terminal 2: run every agent
 uv run vd ask "Add a /health endpoint to the backend"   # terminal 3: send a request and watch it
 ```
@@ -41,14 +49,42 @@ When an agent asks you a question, `vd ask` prints the command to answer it:
 ```sh
 uv run vd reply --to manager-1a2b3c4d5e "Yes, return the build version too"
 uv run vd reply "Also add it to the docs"   # go on with your latest request from this folder, also when it is done
+uv run vd backlog add "Add refunds"     # for later: it starts by itself, see Backlog
 uv run vd status                        # who is working on what, how it went, and the cost
 uv run vd status req-1a2b3c4d5e         # every run of one request
+uv run vd watch                         # the same, live, on http://localhost:4280
+```
+
+`vd watch` opens on your projects, a box for each with its swarms inside. Repeat `-p` for each department folder you want to see.
+Click a box for the swarms of that project: each request has its manager in the middle and its agents around it. Blue is at work, a ring with a
+dot is in code review, an empty circle waits, and orange has trouble or needs you: a question to answer or a pull request to merge. A finished request turns gray.
+A request with a single agent is a line that says what the agent did.
+Click a request to see its agents over time. Click an agent to see its work as it happens (what it says, does and writes), its
+messages and its errors, with its team beside it. **Wall** shows everyone at work in the project that way. The page only looks, and only
+your own machine can open it. It leaves out commands and what they print, because they can hold a secret.
+
+To open it from your other machines, use a private network such as [Tailscale](https://tailscale.com). Never use a public
+link: the page has no sign-in.
+
+```sh
+tailscale serve --bg --http=80 localhost:4280
+uv run vd watch --name my-machine.my-tailnet.ts.net    # the address that `tailscale serve` prints, without http://
 ```
 
 An agent sees a new message after its current step, so you, its manager or another agent can also
 correct it while it works.
 
-`vd run --role worker --copies 3` runs only some roles, or several copies of a role.
+### How many agents at once
+
+`limits.max_agents` in `project.yaml` says how many agents work at the same time, over all requests and machines (default 6). It is the
+only number to change on your own machine; on Kubernetes, also raise the role's most copies in `values.yaml`. One place is always left for managers, so at most 5 of the 6 are workers. More work waits its turn.
+
+Raise it when work is often waiting, and one step at a time. The usage limit of your Claude plan is what you reach first: check
+`vd status` for a pause. At the limit all agents pause, you get one message with the time it resets, and they go on by themselves with nothing lost.
+A limit for only one model also pauses them all.
+
+`vd run --role worker` runs only some roles. `--copies 3` runs three copies of each role in this process, instead of as many as
+`max_agents` allows; at most that many of its tasks run at once here. Give a role that must never run twice at once a `vd run` of its own, with `--copies 1`.
 Copies of a role split its queue between them. Use `--nats URL` or `VD_NATS` to reach
 a NATS server somewhere else, and `--database URL` or `VD_DATABASE` for Postgres.
 
@@ -59,7 +95,7 @@ NATS, and the new version does not read them.
 
 ```
 my-dept/
-  project.yaml            the team: repos, agents, routes, relationships, limits, channels
+  project.yaml            the team: repos, agents, routes, relationships, limits, channels, backlog
   agents/<name>.md        one agent: a YAML header, then its system prompt
   environments/           the containers agents run in, when they need more than the base image
   skills/<name>/SKILL.md  your own skills, for the agents that list them
@@ -75,7 +111,8 @@ purpose: Works on the website and checks each change in a real browser.
 accepts: A task on the website from a manager, naming the repos and the success criteria.
 kind: worker              # or manager
 always_on: false          # true: keep a copy running. Default: true for managers, false for workers
-model: claude-opus-5-5
+model: claude-opus-5-6    # the default
+effort: high              # how much it thinks: low, medium, high (the default), xhigh or max
 environment: browser      # see Environments; leave it out for the base image
 skills: [../skills/deploy]  # folders, or links to folders on GitHub
 mcp_servers: {}           # see Skills and MCP servers
@@ -87,11 +124,209 @@ retries: 3
 ---
 ```
 
-Main `project.yaml` keys: `repos`, `shared_library` (the repo for code more than one
+Main `project.yaml` keys: `github_org` (see [A GitHub organization](#a-github-organization)) or `repos`, `shared_library` (the repo for code more than one
 service uses), `context_repo` (where plans and specs live), `agents`, `routes` (where a
 result goes next), `relationships` (who may message whom; leave it out and anyone can
-message anyone), `limits` (`max_depth` levels of managers, `max_reports` agents at work per manager)
-and `channels`.
+message anyone), `limits` (`max_depth` levels of managers, `max_reports` agents per manager that have not reported back,
+`max_agents` at work at once),
+`channels` (see [Slack](#slack)), `schedules` (see [Schedules](#schedules)), `events` (see [Events](#events)),
+`backlog` (see [Backlog](#backlog)) and `daily_limit` (see [Daily limit](#daily-limit)).
+
+## A GitHub organization
+
+Name an organization, and the department works on all of its repos. You don't list them:
+
+```yaml
+github_org: acme
+```
+
+1. The agents keep their plans in a **private** repo called `vd-context`. With a GitHub App that may create repos VD makes it, otherwise
+   create it yourself; it may be empty. Set `context_repo` for another name.
+2. Give the agents access to the whole organization: with a [GitHub App](#secrets) (best, because its token reaches nothing
+   else), or with a person's token. `vd run` on your own machine uses your own login, which may reach more.
+
+- **New repos:** VD asks GitHub before each task and each manager's turn, so a repo you create or transfer there can be used
+  without an edit or a restart. A GitHub App may see it only with its next token, within half an hour. It needs a first commit, such as a README.
+- **Repos that agents make:** a manager creates a repo when the work needs one, without asking: private, with a README. Only a person
+  can delete, rename or archive one. With a GitHub App, `vd github-token` creates it, because all agents share one token and only managers may create repos.
+- **What is left out:** archived repos, and those the login cannot push to. To keep VD away from more of them, install the App on
+  selected repos only. It then sees a new one only after you add it to the installation.
+- **Which repo to use:** managers choose by name and by the description on GitHub, so give each repo one.
+- **Repos in `repos`:** still possible beside it, for one that needs another `branch` or is not on GitHub. A GitHub repo outside the
+  organization is an error.
+- **Events:** `main-fails` then looks at every repo that was pushed to in the last 7 days, and needs a `daily_limit`.
+
+## Slack
+
+Send the app a direct message, or mention it in a channel it was added to, and that starts a request. The
+agents answer in the message's thread, and what you write in that thread goes to the request's manager,
+also after it is done. When another agent asks you something, start your answer with its id, as its
+message shows.
+
+1. Add the channel to `project.yaml`:
+   ```yaml
+   channels:
+     - adapter: slack
+       target: manager            # the manager that gets the requests
+       credentials: slack-token   # only for a cluster: the Kubernetes secret with the two tokens
+   ```
+2. Run `uv run vd slack`. Without tokens it prints a link that creates the Slack app with the right settings
+   ([the manifest](src/vdept/channels/slack-manifest.yaml)). Open it, choose your workspace and create the app.
+3. On the app's page, get two tokens and keep them like your other [secrets](#secrets), for example in `.env`:
+   - **Install App:** install it, and copy the bot token (`xoxb-...`) as `SLACK_BOT_TOKEN`.
+   - **Basic Information, App-Level Tokens:** generate one with the scope `connections:write` (`xapp-...`), as
+     `SLACK_APP_TOKEN`.
+4. Start it next to `vd run`: `uv run --env-file .env vd slack`. It connects out to Slack, so it needs no public
+   address.
+
+In a cluster the chart runs it as a pod of its own, which waits until the secret exists:
+
+```sh
+kubectl create secret generic slack-token --from-literal=SLACK_BOT_TOKEN=... --from-literal=SLACK_APP_TOKEN=...
+```
+
+Everyone in the workspace who can write to the app can start requests, and each one costs money. The app connects one
+workspace, passes on text but not files, and ignores later edits to a message. It can read every message in the
+channels it is added to, because that is how it hears replies in its threads.
+
+A request that starts inside a thread brings the thread's earlier messages along (the first 50).
+
+**To let an agent use Slack itself**, such as to read what was discussed in a channel or post in one, give it the
+[slack plugin](https://github.com/matiascshaha/agent-commons/tree/main/plugins/slack): its skill and its MCP server. It
+also needs `SLACK_BOT_TOKEN` where `vd run` starts, so an agent with a shell can read that token. Its answers to
+the person still go through `vd slack`. An app made before this was added needs the scopes in the manifest that it
+lacks, and has to be installed again.
+
+## Schedules
+
+A schedule sends a manager the same request every day. The nightly cleanup, which removes unused code with one small
+pull request per repo:
+
+```yaml
+schedules:
+  - name: dead-code
+    at: "02:00"                  # with the quotes
+    time_zone: America/New_York
+    target: manager
+    slack_channel: C0123456789   # optional: where it gets a thread. Needs the Slack channel above
+    request: Have a worker do the dead-code job of the codebase-maintenance skill on each of our repos. Do not do it yourself.
+```
+
+That skill has two more jobs, `duplicates` (merges duplicated code) and `written-rules` (reports where the docs and the
+code disagree). Give each its own schedule, an hour apart, because they share one record.
+
+The worker needs the skill the request names, and a new department's worker has this one. Say that a worker does it:
+a manager does a small job itself, and it does not have the skill. For the Slack channel, add
+the app to it and copy its id from the bottom of the channel's details.
+
+The agents do not watch the clock. `uv run vd start-due` starts what is due and stops, and something has to run it:
+
+- **In a cluster:** nothing to do. The chart has a CronJob for each schedule. It needs Kubernetes 1.27 or later.
+- **On a Mac:** save this as `~/Library/LaunchAgents/my-dept.schedule.plist`, with your own folder and times, then run
+  `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/my-dept.schedule.plist`. The time is in the Mac's own time zone.
+  ```xml
+  <?xml version="1.0" encoding="UTF-8"?>
+  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  <plist version="1.0"><dict>
+    <key>Label</key><string>my-dept.schedule</string>
+    <key>ProgramArguments</key>
+    <array><string>/bin/zsh</string><string>-lc</string><string>cd ~/my-dept &amp;&amp; VD_NATS_WAIT=300 uv run vd start-due</string></array>
+    <key>StartCalendarInterval</key>
+    <array>  <!-- one <dict> for each schedule's time -->
+      <dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>0</integer></dict>
+    </array>
+    <key>RunAtLoad</key><true/>  <!-- makes up for a time when the Mac was off -->
+  </dict></plist>
+  ```
+- **On another machine:** a line in `crontab -e`, such as `0 2 * * * cd ~/my-dept && uv run vd start-due`.
+
+Running it more often does no harm: a schedule has one request a day, and none before its time. While the last request
+is still open, for example because a pull request waits for you, no new one starts: the command looks again the next time it runs. Every start
+costs money, like any other request. To stop it, remove the schedule, and in a cluster deploy again.
+
+## Events
+
+An event starts a request without anyone asking. There is one kind so far: a check that fails on the main branch of one of
+your GitHub repos.
+
+```yaml
+events:
+  - when: main-fails
+    target: manager
+    slack_channel: C0123456789   # optional: where it gets a thread, as for a schedule
+```
+
+`uv run vd start-due` looks at the GitHub Actions runs that pushes to main started, and stops again. When a job failed, a manager gets a request with links
+to what failed, and the fix comes as a pull request for you to merge. If main fails already when you turn this on, it
+starts right away.
+
+It is the same command that starts the [schedules](#schedules), but now it has to run every 5 minutes:
+
+- **In a cluster:** nothing to do. The chart gets one more CronJob, `<project>-schedule-often`. It reads `GH_TOKEN` from the
+  [shared secret](#secrets), not from a manager's own.
+- **On a Mac:** use the file from [Schedules](#schedules), but put `<key>StartInterval</key><integer>300</integer>` in place of
+  `StartCalendarInterval` and its list. This one job then starts your schedules too, at most 5 minutes late.
+- **On another machine:** `*/5 * * * * cd ~/my-dept && uv run vd start-due`, also in place of the line for a schedule.
+
+What it does with a failure:
+
+- **One request for one failure.** What fails while a manager works on that request is looked at when it is done, or after 24 hours.
+- **When the fix did not work,** the same manager goes on with its memory.
+- **At most 3 times in 24 hours for each repo.** The third time, the manager is told to explain to you what it could not fix.
+- **Not seen:** other CI services, runs that a push to main did not start, such as nightly ones, and a job that hangs until its `timeout-minutes`,
+  which GitHub reports as cancelled.
+
+Each start costs money, like any other request. Agents read the logs of what failed. On a public repo, others may have
+written part of that text, so mind what your agents can reach ([Secrets](#secrets)). To stop it, remove the event, and in
+a cluster deploy again.
+
+## Backlog
+
+The backlog is your list of goals. The department starts the next one by itself whenever it has room, also while you are
+away. Turn it on in `project.yaml`, then restart `vd run` and `vd slack`. No agent watches the list: `vd start-due`
+starts the next goal, so it has to run every 5 minutes, set up as for [events](#events), and a goal can wait that long:
+
+```yaml
+daily_limit: {usd: 20, time_zone: America/New_York}   # the backlog needs one, see below
+backlog:
+  target: manager
+  at_once: 1                   # goals the agents work on at the same time
+  slack_channel: C0123456789   # optional: where a goal you add in the terminal gets a thread
+```
+
+Write to the app in Slack, or put `vd` in front in the terminal:
+
+| Command | What it does |
+| --- | --- |
+| `backlog` | Shows what is at work, what waits for you, what comes next, and why nothing starts |
+| `backlog add Add refunds to the shop` | Adds a goal at the end |
+| `backlog move 12 1` | Makes goal 12 the next one |
+| `backlog change 12 Add refunds, in euros` | Replaces the text of a goal that has not started |
+| `backlog remove 12` | Takes it off the list. If it has started, its work goes on, and it no longer holds up the others |
+
+In Slack, each goal has its thread. What you write there before it starts is added to the goal, and after that it goes to
+the manager, like in any request.
+
+- **When a goal waits for you,** for an answer or a merge, the next one starts. Once five wait, nothing starts until you
+  take care of one.
+- **Put work that builds on other work in one goal.** A goal cannot wait for another one, but a manager does wait for a
+  merge between the pieces of its own.
+- **You hear about a goal** when it is done, when it fails, or when it needs a decision or a merge from you.
+- **When Claude cannot be reached,** the goal at work tries again every 15 minutes for two hours, and no other one starts.
+
+## Daily limit
+
+Once the department has spent `usd` today, work that it started by itself, from the backlog, a schedule or an event, waits
+until midnight in `time_zone`. Nothing is lost, and you are told once. What you ask for goes on, and so does a goal or a
+scheduled request you write to that day.
+
+- **All work counts,** also what you ask for. The dollars are Claude Code's own estimates at API prices, so with a Claude
+  plan they are not a bill, but still show how much was used.
+- **A day can end above it.** What is under way is finished first. A typical worker's task costs under $1, but one where every
+  try and review reaches its default cap costs about $19.
+- `vd start-due` also sends the work that waited on its way again, up to 5 minutes after midnight. So a daily limit needs it to
+  run every 5 minutes too, set up as for [events](#events).
+- To change it, edit `project.yaml` and restart `vd run` and `vd slack`.
 
 ## Skills and MCP servers
 
@@ -139,7 +374,8 @@ The first `vd` command that sees a link records its exact commit in `vd.lock`. K
 everyone gets the same files until you run `vd upgrade`, which moves every link to the newest commit of
 its branch or tag. Private repos work with your own git login.
 
-**MCP servers.** Start a package with `uvx` or `npx`, pinned to an exact version. Never put a secret
+**MCP servers.** Start a package with `uvx` or `npx`, pinned to an exact version. One that is only in a git repo
+starts with `uvx --from git+https://...@<full commit>`. Never put a secret
 in the file: write `${NAME}`, and set that environment variable where the agent runs (in a cluster,
 in the agents' secret). `vd run` stops if one is missing. The base image has `uvx` but not Node. For
 a Node server, list its npm package in the agent's [environment](#environments) and use the program it
@@ -223,6 +459,9 @@ The chart has:
   its NATS queue (install KEDA once per cluster)
 - NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own);
   agents wait up to `nats.waitSeconds` (300) for it at startup instead of crashing
+- a pod for each channel in `project.yaml`, such as [Slack](#slack)
+- a CronJob for each [schedule](#schedules) in `project.yaml`, and one that runs every 5 minutes if there are [events](#events),
+  a [backlog](#backlog) or a [daily limit](#daily-limit)
 - a setup job that creates the tables, streams and role queues (`vd setup`) on every install and upgrade
 
 It does not have Postgres: bring your own and put its URL in the secret as `VD_DATABASE`.
@@ -230,7 +469,7 @@ It does not have Postgres: bring your own and put its URL in the secret as `VD_D
 `values.yaml` holds the deployment settings: the registry, the image version and the copies
 and resources per role. Edit it freely: running `vd generate` again keeps your values and
 refreshes only the agents, their queues and the image version. `vd build` and `vd push` read the registry from
-it too. Channel adapters (Slack) are not in the chart yet.
+it too.
 
 **Always on or not** is your choice for each agent, with `always_on` in its file. An always-on agent
 starts at `minReplicas: 1`, any other at 0: KEDA starts a copy when a message arrives, which takes
@@ -263,18 +502,46 @@ Every agent reads three keys from its environment. That is all the library asks 
 keep them is up to you.
 
 - `ANTHROPIC_API_KEY`, for Claude.
-- `GH_TOKEN`, for GitHub. The images set git up to use it, through `gh`, so agents clone
+- `GH_TOKEN`, for GitHub, unless you use a GitHub App (below). The images set git up to use it, through `gh`, so agents clone
   private repos, push branches and open pull requests with it (R23). On your own
   machine, `vd run` uses your normal git login instead.
 - `VD_DATABASE`, the Postgres URL, such as `postgresql://user:password@host:5432/vd`. **Not safe with
   real data yet:** agents run shell commands in the same container, so they can read this password (R48).
 
-**The GitHub token.** Create a fine-grained personal access token at
+**As a GitHub App (R54).** Pushes and pull requests then show up as the App instead of a person, who can review and
+approve them, and agents only ever hold a token that ends within an hour. This works on your own machine; the Helm chart
+does not run it yet.
+
+1. [Create a GitHub App](https://github.com/settings/apps/new) with the webhook off and these repository permissions:
+   Contents, Issues and Pull requests read and write; Actions, Checks and Commit statuses read-only. With `github_org`, add
+   Repository creation read and write, so that managers can create repos (agents' tokens never have it), and install
+   it on that organization, on all repositories; an App that another account owns must allow "Any account" for that. Otherwise
+   install it on the department's repos only, which must all belong to one account or organization.
+2. Make a private key on the App's page and keep it in a secret store. Whoever has it can act as the App.
+3. Run this next to the agents, **outside** their containers, with the App's ID in `VD_GITHUB_APP_ID` and the whole
+   private key in `VD_GITHUB_APP_KEY`. It keeps a token for the repos in project.yaml, or for `github_org` and nothing else, in a file, and replaces it every
+   half hour. With `github_org` it also creates the repos that managers ask for, and needs `--nats` or `VD_NATS` for that, like `vd run`:
+
+   ```sh
+   uv run vd github-token --to ~/.vd-github/token
+   ```
+4. Give each agent's container the file's folder, read-only, and its place inside. Leave out `GH_TOKEN`, and never pass on
+   the private key:
+
+   ```sh
+   docker run -v ~/.vd-github:/run/github:ro -e VD_GITHUB_TOKEN_FILE=/run/github/token ...
+   ```
+
+`gh` in the images reads the file at every call, and git uses `gh`. The token has only the permissions above, even if the
+App has more, so agents cannot edit `.github/workflows` with it.
+
+**With a person's token instead.** Create a fine-grained personal access token at
 <https://github.com/settings/personal-access-tokens/new>:
 
-- **Repository access:** only the department's repos (project.yaml) and its context repo.
-- **Permissions:** Contents and Pull requests read and write. Add Workflows read and write only
-  if agents should edit `.github/workflows`.
+- **Repository access:** only the department's repos (project.yaml) and its context repo. With `github_org`, choose the
+  organization as resource owner, and all its repositories.
+- **Permissions:** Contents, Issues and Pull requests read and write; Commit statuses read-only. Add Workflows read and write
+  only if agents should edit `.github/workflows`, and Actions read if you use [events](#events).
 - **Expiration:** set one and renew it. A token that expires stops pushes, not the department.
 
 Pushes and pull requests show up as the token's owner; commits keep each agent's name. Any
@@ -339,6 +606,8 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    that gets it takes that manager's lock.
 2. The manager reads the project's `requirements.md` in the context repo, adds what the request asks for, and asks you when it
    contradicts something you asked for earlier (R60). You can read that file to see everything that was asked for.
+   How the software does it goes in `design-decisions.md` next to it: each design choice that matters beyond one piece of work, with
+   why, and what else was considered (R66).
    Then it writes its plan to `context/<request>/main/plan.md` in the same repo,
    with the cases that must be tested, decided before any code is written (R59), and a `## Success criteria` checklist:
    ```
@@ -346,7 +615,7 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    - [ ] review: a worker who did not write it approves the API
    ```
 3. It assigns tasks to workers (`assign_task`) or hands a sub-scope to another manager
-   copy (`delegate_scope`). VD makes each agent's id. Workers clone
+   copy (`delegate_scope`). VD makes each agent's id. A task names the files it changes, and waits while another worker is in them (R64). Workers clone
    the repos fresh, each on a branch of its own from the latest main, do the work and report back. Each agent has its own mailbox.
    Managers and workers follow each repo's own `CLAUDE.md`, or its `AGENTS.md` when it has no `CLAUDE.md`, while they work there (R55).
    A repo's hooks, permissions, MCP servers and skills stay off. If you set `--workdir`, pick a folder with no `CLAUDE.md` in it or
@@ -357,14 +626,31 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    itself, as it is on main (R53), and the code standard's checks (R38).
    Then a fresh Claude, which cannot edit anything, reviews the change against
    the task and the plan (R50). What fails goes back to the same agent to fix; after 3 tries without a pass,
-   the manager decides. A repo without that script is reported as not checked.
-4. A change that passes gets its own pull request, which the runner opens (R51). **VD never merges on GitHub:** you do, until
-   the PR bot, a separate project, does it. `vd status` lists the pull requests that wait. About once a minute, VD looks at each
+   the manager decides. A change whose review cannot run also goes to the manager, and not to a pull request. A repo without that
+   script is reported as not checked, and with [`merged_by: vd`](#let-vd-merge) the change has to add it first.
+4. A change that passes gets its own pull request, which the runner opens (R51). **You merge it on GitHub,** until
+   the PR bot, a separate project, does it, or VD does if you [turn that on](#let-vd-merge). `vd status` lists the pull requests that wait. About once a minute, VD looks at each
    one. The worker that built it is told about failing checks, conflicts with main and comments, and fixes them with its memory,
    also when it had finished. After 3 fixes in a row that did not help, its manager decides.
    A repo that is not on GitHub has no pull requests: there, the runner merges a change into main as soon as it passes.
 5. The manager hears when each piece is merged. When all of them are, `check_criteria` runs on main, and the manager reports done:
    to its parent manager, or to you.
+
+A manager sleeps between messages. When it ends a turn with work left and nothing on its way that would wake it, VD wakes it, up to
+three times in a row, and then tells you which success criteria are not met (R65).
+
+### Let VD merge
+
+Until the PR bot is there, VD can merge its own pull requests, so work goes on while you are away. Add this to `project.yaml` and restart `vd run`:
+
+```yaml
+merged_by: vd   # the default is person
+```
+
+A pull request is then merged a minute or two after it passed the checks, the code review and its checks on GitHub. No person sees the change first.
+These still wait for you, and the manager tells you: one that a person wrote on, one that a manager let through without a pass, and one
+that GitHub does not let VD merge, for example because main asks for an approval. To hold one back, write a comment on it.
+Every repo needs a `scripts/check.sh` for this, which runs its lint, type checks, tests and build. In a repo without one, the first change adds it.
 
 VD looks at pull requests only while a manager is running, which is always, unless you set `always_on: false`.
 
@@ -379,14 +665,15 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `cli.py` | The `vd` command |
 | `git.py` | Git workspaces: clone, sync and push |
 | `github.py` | Pull requests on GitHub, through `gh` |
+| `github_app.py` | One-hour tokens from a GitHub App, for `vd github-token` |
 | `files.py` | Writing a file in one step |
 | `department/` | Load and check a department, its environments, routes and relationships, and compile the agent registry |
 | `messages/` | The message envelope and subject names |
-| `runtime/` | Running the agents: worker and manager runners, their tools and plan files, the checks and the code review, pull requests |
-| `records/` | Requests, agents, tasks, runs, pull requests, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
+| `runtime/` | Running the agents: worker and manager runners, their tools and plan files, the checks and the code review, pull requests, and what starts by itself: schedules, the backlog and the daily limit |
+| `records/` | Goals, requests, agents, tasks, runs, pull requests, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
 | `backends/` | The bus: NATS, or in memory for tests |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
-| `channels/` | The terminal channel and the status view |
+| `channels/` | The terminal channel, the Slack channel, the backlog's commands, the status view and the live page (`vd watch`) |
 | `deploy/` | The base image, one image per environment and one per agent; the Helm chart; deploy and ship |
 | `templates/` | The department `vd init` creates, and the chart's fixed templates |
 
@@ -405,5 +692,5 @@ does the right thing end up merged on main, and how reliably over several trials
 runs in a fresh Docker sandbox with [Inspect AI](https://inspect.aisi.org.uk/). See [evals/README.md](evals/README.md).
 
 ```sh
-uv run --group evals inspect eval evals/department.py -T agent=oracle --model mockllm/model   # check the tasks, $0
+uv run --group evals inspect eval evals/department.py@check_graders --model mockllm/model   # check the tasks, $0
 ```

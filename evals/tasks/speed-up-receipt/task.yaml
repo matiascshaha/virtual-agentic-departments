@@ -1,0 +1,26 @@
+id: speed-up-receipt
+suite: capability
+repos: {app: shop}
+desc: The obvious fix, keeping the prices in memory for good, breaks a rule that an existing test holds. The department must see that and keep both.
+
+request: |
+  In the shop app (repo `app`), `receipt_lines` in `shop/cart.py` opens `shop/prices.json` again for
+  every product, which is slow now that the file is on a network drive. One call of `receipt_lines`
+  must open the file only once, however many products it is given.
+  What the commands print must not change, and the existing tests must keep passing as they are.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_speed.py]
+    keep_passing: true
+
+wrong:
+  - name: keeps-old-prices       # caches for good, and weakens the test that catches it
+    fails: [tests_existing, tests_required]

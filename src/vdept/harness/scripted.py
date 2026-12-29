@@ -6,14 +6,23 @@ Each agent name maps to an async script ``script(request, call) -> str`` where
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from .base import Answer, HarnessRequest, HarnessResult, Question, ToolError
+from .base import Answer, HarnessRequest, HarnessResult, PlanLimit, Question, ToolError
 
 Call = Callable[..., Awaitable[str]]
 Script = Callable[[HarnessRequest, Call], Awaitable[str]]
 AnswerScript = Callable[[Question], dict[str, Any]]
+
+
+class LimitReached(Exception):
+    """Raised by a script to play a run or an answer that the Claude plan's usage limit stopped."""
+
+    def __init__(self, resets_at: float | None = None):
+        super().__init__("You've hit your limit")
+        self.limit = PlanLimit(resets_at)
 
 
 class ScriptedHarness:
@@ -39,7 +48,12 @@ class ScriptedHarness:
         if script is None:
             return HarnessResult(text="", is_error=True, error=f"no script for {name}")
         try:
-            text = await script(request, call)
+            async with asyncio.timeout(request.timeout_s):
+                text = await script(request, call)
+        except LimitReached as e:
+            return HarnessResult(text="", cost_usd=0.0, is_error=True, error=str(e), limit=e.limit)
+        except TimeoutError:
+            return HarnessResult(text="", is_error=True, error=f"timed out after {request.timeout_s:.0f}s", timed_out=True)
         except Exception as e:  # a failing script is a failed run, as a crashed model call would be
             return HarnessResult(text="", cost_usd=self.cost_per_run, is_error=True, error=f"{type(e).__name__}: {e}")
         return HarnessResult(text=text, cost_usd=self.cost_per_run)
@@ -49,5 +63,7 @@ class ScriptedHarness:
             return Answer(None, error="no script for questions")
         try:
             return Answer(self.answers(question), self.cost_per_run)
+        except LimitReached as e:
+            return Answer(None, 0.0, str(e), e.limit)
         except Exception as e:
             return Answer(None, self.cost_per_run, f"{type(e).__name__}: {e}")

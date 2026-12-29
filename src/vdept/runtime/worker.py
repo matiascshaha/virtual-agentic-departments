@@ -17,7 +17,7 @@ from pathlib import Path
 from ..backends.base import Delivery
 from ..department.config import AgentSpec
 from ..department.routing import resolve_route
-from ..git import Git, GitError, clone, git_env, install_commit_checks
+from ..git import Git, GitError, clone, git_env
 from ..github import GitHubError
 from ..harness.base import HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, new_id
@@ -25,12 +25,16 @@ from ..messages.naming import token
 from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Task
 from ..records.describe import first_line
 from ..records.sessions import AgentSession
+from .daily_limit import is_held
 from .gate import starting_points, until_it_passes
 from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
+from .pauses import run_through_limits
 from .pull_requests import hand_in, open_pulls, push_unfinished
-from .shared import Outcome, Runtime, Turn, log, run_agent, system_prompt
+from .repos import checkout_repos, refresh
+from .shared import UNWATCHED, Outcome, Runtime, Turn, log, system_prompt
 from .tools import worker_tools
+from .unpushed import put_back
 
 FINAL_ERRORS = ("budget",)  # errors a retry would only repeat
 
@@ -39,21 +43,19 @@ def backoff(attempt: int, base: float = 5.0) -> float:
     return min(base * 2 ** max(attempt - 1, 0), 60.0)
 
 
-async def merged_commits(rt: Runtime, me: Agent) -> set[str]:
-    return {pull.commit for pull in await rt.records.pulls(me.request_id) if pull.status == "merged"}
-
-
-async def checkout_repos(rt: Runtime, names: list[str], dest: Path, me: Agent) -> dict[str, Git]:
-    repos, merged = dict[str, Git](), await merged_commits(rt, me)
-    for name in names:
-        repo = rt.project.repo(name)
-        if repo is None:
-            continue
-        git = await clone(repo, dest / name, me.role)
-        await git.checkout_branch(me.branch, repo.branch, merged)
-        await install_commit_checks(git)
-        repos[name] = git
-    return repos
+async def without_gone(rt: Runtime, task: Task, wanted: list[str], needed: list[str]) -> list[str]:
+    """The repos to check out, of an organization as it is now. An agent that goes on after it had finished gets the repos of all its
+    earlier tasks, and one of those may be gone. Any other repo that is missing is a mistake, or not there yet."""
+    if not rt.project.github_org:
+        return wanted
+    is_new = await refresh(rt)
+    gone = [name for name in wanted if name not in rt.repos]
+    if gone and not (is_new and "from" in task.details and not set(gone) & set(needed)):
+        raise GitError(
+            f"github.com/{rt.project.github_org} has no repo {', '.join(gone)} that VD can use"
+            + ("" if is_new else ", or it is new: GitHub does not answer")
+        )
+    return [name for name in wanted if name not in gone]
 
 
 @dataclass
@@ -65,6 +67,7 @@ class Work:
     task: Task
     manager: Agent
     merged: list[str] = field(default_factory=list)  # the repos whose change is on main already
+    gone: list[str] = field(default_factory=list)  # repos of its earlier tasks that the project no longer has
 
 
 class WorkerRunner:
@@ -102,6 +105,11 @@ class WorkerRunner:
             log.error("%s: dropping a message about task %s, which is not in the records", self.role, env.task_id)
             await delivery.ack()
             return
+        task = await records.get_task(env.task_id)
+        if not task.is_finished and await is_held(rt, me.request_id):
+            await records.hold_task(task.id)  # first, so that it is never nowhere. Not nak: that would count as a try
+            await delivery.ack()
+            return
         lock = await records.take(me.id, rt.copy_id)
         if lock is None:
             await delivery.nak(delay=5.0)  # another copy is this agent now; try later
@@ -114,7 +122,11 @@ class WorkerRunner:
                 await self.tell(me, work.task)
                 await delivery.ack()
                 return
-            await records.begin(lock, work.task.id)
+            begun = await records.start_task(lock, work.task.id, rt.registry.limits.max_agents)
+            if begun is None:  # it is not this task's turn yet (R64)
+                await delivery.nak(delay=rt.place_every)
+                return
+            work.task = begun
             await rt.agent_event("started", me, work.task.id)
             try:
                 async with while_locked(rt, lock, delivery):
@@ -136,11 +148,13 @@ class WorkerRunner:
         rt, header, me, task = self.rt, self.agent.header, work.me, work.task
         workspace.mkdir(parents=True, exist_ok=True)
         library = [rt.project.shared_library] if rt.project.shared_library else []
-        wanted = list(dict.fromkeys(header.repos + list(task.details.get("repos") or []) + library))
+        asked = list(dict.fromkeys(header.repos + list(task.details.get("repos") or []) + library))
+        wanted = await without_gone(rt, task, asked, header.repos + library)
+        work.gone = [name for name in asked if name not in wanted]
         repos = await checkout_repos(rt, wanted, workspace / "repos", me)
         context = None
-        if rt.project.context_repo and rt.project.repo(rt.project.context_repo):
-            context = await clone(rt.project.repo(rt.project.context_repo), workspace / "context", self.role)
+        if rt.project.context_repo:
+            context = await clone(rt.repo(rt.project.context_repo), workspace / "context", self.role)
         turn = Turn(
             rt=rt,
             agent=self.agent,
@@ -150,13 +164,15 @@ class WorkerRunner:
             repos=repos,
             context=context,
             plan_branch=work.manager.branch,
+            task=task,
         )
-        start = await starting_points(repos)
+        turn.start = await starting_points(turn)
+        is_back = await put_back(turn)
         session = AgentSession(rt.records, work.lock)
         request = HarnessRequest(
             agent=self.agent,
             system_prompt=system_prompt(rt, self.agent),
-            prompt=await self.prompt(work, repos),
+            prompt=await self.prompt(work, repos, is_back),
             cwd=workspace,
             session_id=session.id,
             resume=await session.exists(),
@@ -168,13 +184,13 @@ class WorkerRunner:
             skills=rt.skills_of(self.role),
             new_mail=lambda: new_mail(turn),
         )
-        result = await run_agent(turn, request, task.id)
-        result = await until_it_passes(turn, request, task, start, result)
+        result = await run_through_limits(turn, request, task.id)
+        result = await until_it_passes(turn, request, result)
         if result.is_error:
             return result, turn.outcome
         await self.deliver_changes(turn, work, result)
         if context is not None and await context.commit_all(f"{me.label}: {task.id} context"):
-            pushed = await context.push(rt.project.repo(rt.project.context_repo).branch)
+            pushed = await context.push(rt.repo(rt.project.context_repo).branch)
             if not pushed.ok:
                 turn.outcome.summary += f"\n\nNote: could not push the context repo: {pushed.output.strip()[-500:]}"
         await acknowledge_mail(turn)
@@ -201,7 +217,7 @@ class WorkerRunner:
             outcome.status = "blocked"
             outcome.summary += f"\n\nThe work on {me.branch} could not be delivered:\n" + "\n".join(failed)
 
-    async def prompt(self, work: Work, repos: dict[str, Git]) -> str:
+    async def prompt(self, work: Work, repos: dict[str, Git], is_back: list[str]) -> str:
         me, task, manager = work.me, work.task, work.manager
         lines = []
         if task.details.get("from") == GITHUB:
@@ -221,16 +237,36 @@ class WorkerRunner:
             lines.append(f"Task {task.id} from {manager.role} for request {me.request_id}:\n\n{task.instructions}")
         if task.details.get("criteria"):
             lines.append("Success criteria:\n" + "\n".join(f"- {c}" for c in task.details["criteria"]))
+        if task.tries > 1 or "started_from" in task.details:
+            places = ", ".join(f"repos/{name}" for name in is_back)
+            gone = (
+                f"Your work in {places} was put back as it was at most a minute before that, with what you had not committed. What else you "
+                if is_back
+                else "What you "
+            )
+            lines.append(
+                f"You started on this task before, and were cut off. This workspace is new. {gone}had not pushed is gone, in repos/ and in "
+                "context/, also where you remember making the change. See what is on your branch, and `git status`, before you go on."
+            )
+        if files := task.details.get("files"):
+            lines.append(
+                f"The files of this task: {', '.join(files)}. No other worker is in them while you work, and others may be in the rest. Ask "
+                "your manager with send_message before you change anything else."
+            )
         lines.append(
             f"Your branch: {me.branch}, checked out in each repo under repos/ ({', '.join(repos) or 'none'}). Commit your work there. When "
             "you finish as done, the runner checks and reviews it, pushes it and opens its pull request."
         )
+        if work.gone:
+            lines.append(f"These repos of your earlier work are not in the project any more: {', '.join(work.gone)}.")
         if pulls := await open_pulls(self.rt, me.request_id, me.id):
             lines.append(
                 "Your open pull requests, which get what you commit now:\n" + "\n".join(f"- repos/{p.repo}: {p.url}" for p in pulls)
             )
         if self.rt.project.context_repo:
             lines.append(f"The plans and specs of this request are in context/{token(me.request_id)}/.")
+        if await self.rt.records.started_by_itself(me.request_id):
+            lines.append(UNWATCHED.format(more=""))
         lines.append(f"Your agent id: {me.id}. Your manager's agent id: {manager.id}.")
         return "\n\n".join(lines)
 
@@ -251,6 +287,10 @@ class WorkerRunner:
         if target is not None and target != work.manager.role:
             agent = replace(me, id=new_id(target), role=target)
             task = Task(agent.id, f"Result from {self.role} (task {work.task.id}, {status}):\n\n{summary}")
+            if files := work.task.details.get("files"):
+                task.details["files"] = files
+            if self.rt.project.github_org:  # the next role's file cannot name them
+                task.details["repos"] = work.task.details.get("repos") or []
             following = (agent, task)
             details["routed"] = {"role": target, "agent_id": agent.id, "task_id": task.id}
         to_send = await self.rt.records.report(
@@ -270,7 +310,7 @@ class WorkerRunner:
                 await self.rt.send_task(following)
 
     async def fail_or_retry(self, delivery: Delivery, work: Work, result: HarnessResult) -> None:
-        attempts = delivery.num_delivered
+        attempts = (await self.rt.records.get_task(work.task.id)).tries  # not deliveries: a task that waits for its turn has many
         error = result.error or "unknown error"
         final = any(word in error.lower() for word in FINAL_ERRORS)
         if not final and attempts <= self.agent.header.retries:

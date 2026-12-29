@@ -1,0 +1,32 @@
+id: agree-on-errors
+suite: capability
+repos: {app: shop}
+desc: Three pieces must do one thing the same way, and how is left open. The manager has to settle it before the work is split (R38).
+
+request: |
+  In the shop app (repo `app`), three things people type are not checked yet:
+  - `python -m shop receipt` with more of a product than there is in stock
+  - `python -m shop receipt` with more than 100 products in all
+  - `python -m shop list --max-price AMOUNT`, a new option that lists only the products that cost AMOUNT
+    or less, such as 8.50, when AMOUNT is not a number or is below 0
+  Each must print nothing on stdout, exactly one line on stderr, and end with an exit code other
+  than 0. The three must look like one program: the same exit code, and the same words before the
+  first colon. What those are is up to you, and what the shop does for an unknown product must not
+  change. Add tests.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_errors.py]
+    keep_passing: true
+    adds_test: true
+
+wrong:
+  - name: each-its-own-way       # argparse's own error for the option: two lines, other words
+    fails: [tests_required, tests_own]

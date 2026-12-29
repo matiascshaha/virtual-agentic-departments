@@ -22,15 +22,27 @@ from ..harness.base import HarnessRequest
 from ..messages.envelope import Envelope
 from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
+from .daily_limit import is_held
 from .heartbeat import heartbeat, while_locked
-from .plan import REQUIREMENTS, plan_path, push_context, skeleton
+from .pauses import run_through_limits
+from .places import place_for_turn
+from .plan import DECISIONS, REQUIREMENTS, plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
-from .sending import send_unsent
-from .shared import Runtime, Turn, log, run_agent, system_prompt
+from .repos import checkout_repos, merged_commits, refresh
+from .sending import send_unsent, tell_person_once
+from .shared import UNWATCHED, Runtime, Turn, log, system_prompt
 from .team import describe
 from .tools import manager_tools
-from .worker import backoff, checkout_repos, merged_commits
+from .wake_ups import MOST_WAKE_UPS, count, give_up, has_something_coming, wake, words
+from .worker import backoff
+
+OUTAGE_TRIES = 8  # two hours
+STARTED_BY_ITSELF = {  # by the channel of a request that no person sent
+    "schedule": "This request started by itself, on a schedule",
+    "backlog": "The person put this goal on the list of work, and it is its turn now",
+    "event": "VD started this request by itself, because of what it saw on GitHub. No person asked for it, so it adds nothing to the requirements",
+}
 
 
 class ManagerRunner:
@@ -137,6 +149,7 @@ class ManagerAtWork:
         self.repos: dict[str, Git] = {}
         self.context: Git | None = None
         self.lock: Lock | None = None
+        self.last_wake_up: str | None = None  # only the newest counts, or mail that was handled in between would add one more each time
 
     async def run(self) -> None:
         rt, records = self.rt, self.rt.records
@@ -159,9 +172,13 @@ class ManagerAtWork:
                     return
                 await rt.agent_event("started", me, summary="took the scope")
                 while not closed:
+                    if await is_held(rt, me.request_id):
+                        await asyncio.sleep(rt.poll_timeout)
+                        continue
                     delivery = await rt.backend.bus.pull(mailbox, consumer, rt.poll_timeout)
                     if delivery is not None:
-                        closed = await self.handle(delivery)
+                        async with place_for_turn(rt, self.lock, delivery):
+                            closed = await self.handle(delivery)
         except asyncio.CancelledError:
             raise
         except LockLost as e:
@@ -214,9 +231,10 @@ class ManagerAtWork:
         await self.rt.agent_event("failed", me, summary=error)
 
     async def prepare(self, me: Agent, task: Task) -> None:
-        """Clone the context repo, and the project's repos on the manager's own branch (a manager picks
-        the repo per task, and may make small changes itself)."""
+        """Clone the context repo, and the repos in project.yaml on the manager's own branch (a manager picks
+        the repo per task, and may make small changes itself). It opens an organization's repos when it needs them."""
         rt = self.rt
+        await refresh(rt)
         if self.workspace.exists():
             shutil.rmtree(self.workspace)
         self.workspace.mkdir(parents=True)
@@ -224,7 +242,7 @@ class ManagerAtWork:
         code_repos = [r.name for r in rt.project.repos if r.name != context_name]
         self.repos = await checkout_repos(rt, code_repos, self.workspace / "repos", me)
         if context_name:
-            self.context = await clone(rt.project.repo(context_name), self.workspace / "context", self.agent.name)
+            self.context = await clone(rt.repo(context_name), self.workspace / "context", self.agent.name)
             path = plan_path(self.context.path, me.branch)
             if not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -238,13 +256,13 @@ class ManagerAtWork:
         if pushed.problem:
             log.warning("%s: could not push the plan: %s", self.id, pushed.problem)
         elif pushed.overtaken:
-            log.warning("%s: another request changed %s at the same time, and its version was kept", self.id, REQUIREMENTS)
+            log.warning("%s: another request changed %s or %s at the same time, and its version was kept", self.id, REQUIREMENTS, DECISIONS)
 
     async def sync_repos(self, me: Agent) -> None:
         """Before a turn: each repo on the manager's branch or, when that has nothing of its own, on the latest main."""
         merged = await merged_commits(self.rt, me)
-        for name, git in self.repos.items():
-            main = self.rt.project.repo(name).branch
+        for name, git in list(self.repos.items()):
+            main = self.rt.repo(name).branch
             try:
                 await push_unfinished(self.rt, self.lock, git, me, name, f"{me.label}: work left from an earlier turn")
                 await git("fetch", "-q", "origin")
@@ -254,7 +272,7 @@ class ManagerAtWork:
 
     async def push_repos(self, me: Agent) -> None:
         """After a turn: push any change the manager made itself and did not hand in."""
-        for name, git in self.repos.items():
+        for name, git in list(self.repos.items()):  # a turn that was stopped can still be opening one
             try:
                 await push_unfinished(self.rt, self.lock, git, me, name, f"{me.label}: manager's own change")
             except (GitError, GitHubError) as e:
@@ -263,7 +281,7 @@ class ManagerAtWork:
     async def refresh_context(self) -> None:
         if self.context is None:
             return
-        base = self.rt.project.repo(self.rt.project.context_repo).branch
+        base = self.rt.repo(self.rt.project.context_repo).branch
         if await self.context.remote_branch_exists(base):
             await self.context("pull", "-q", "--rebase", "origin", base, check=False)
 
@@ -285,9 +303,25 @@ class ManagerAtWork:
         if env.type in ("request.new", "task.assigned") and env.task_id != task.id:
             await delivery.ack()  # an earlier task of this manager, which it has finished
             return False
+        if env.type == "scope.open" and (
+            env.id != (self.last_wake_up or env.id)
+            or env.payload["task_id"] != task.id
+            or task.status != "working"
+            or await has_something_coming(rt, me)
+        ):
+            await delivery.ack()  # it went on in the meantime
+            return False
         if env.task_id == task.id and delivery.num_delivered == 1 and task.status != "waiting":
             await delivery.ack()  # the manager's own task, sent twice
             return False
+        if "from" in task.details and task.status == "waiting" and env.task_id != task.id:
+            # The manager had finished, and got a new task while older mail was still on its way, such as a late report. It reads
+            # the task first, or it could finish something it has not seen. The mail is sent anew, so that this does not count as a try.
+            await asyncio.sleep(rt.poll_timeout)
+            await rt.send(rt.names.mailbox(self.id), env)
+            await delivery.ack()
+            return False
+        await refresh(rt)
         await self.refresh_context()
         await self.sync_repos(me)
         await records.begin(lock, task.id)
@@ -309,7 +343,7 @@ class ManagerAtWork:
             skills=rt.skills_of(self.agent.name),
         )
         async with heartbeat(rt, delivery, None):
-            result = await run_agent(turn, request, task.id if env.task_id == task.id else None)
+            result = await run_through_limits(turn, request, task.id if env.task_id == task.id else None)
         try:
             await self.save_context(f"{me.label}: plan update after {env.type} from {env.from_}")
         except GitError as e:
@@ -322,6 +356,9 @@ class ManagerAtWork:
                 log.warning("%s: turn failed (attempt %d): %s; retrying", self.id, attempts, result.error)
                 await delivery.nak(delay=backoff(attempts, rt.retry_base))
                 return False
+            if await self.waits_out(me, env, attempts, result.error or ""):
+                await delivery.nak(delay=rt.outage_delay)
+                return False
             failure = {"tried": f"{attempts} attempt(s)", "failed": result.error}
             error = f"Manager turn failed after {attempts} attempt(s): {result.error}"
             await self.report(me, task, "blocked", error, {"failure": failure}, env.message_id)
@@ -329,6 +366,12 @@ class ManagerAtWork:
             await rt.agent_event("failed", me, env.task_id, result.error or "", result.cost_usd or 0.0)
             return False
 
+        # A manager that wrote to the person has told them what it needs, or that it answered: it is their turn.
+        has_stopped = turn.outcome is None and not turn.wrote_to_person and not await has_something_coming(rt, me)
+        still_asks = task.status == "blocked" and "failure" not in task.details and not _answers(message, me)
+        if has_stopped and count(env) == MOST_WAKE_UPS:
+            async with heartbeat(rt, delivery, None):
+                turn.outcome = await give_up(turn)
         outcome = turn.outcome
         if turn.closed:
             turn.closed = await self.report(me, task, "done", outcome.summary, read=env.message_id)
@@ -336,10 +379,27 @@ class ManagerAtWork:
             await self.report(me, task, "blocked", outcome.summary, read=env.message_id)
         elif message:
             await records.mark_read(lock, [message.id])
+        if outcome is None and still_asks:  # it finished as blocked before, and this message was not the answer
+            await records.report(lock, task.id, "blocked", task.result, finished=False, agent_status="blocked")
+        elif outcome is None and has_stopped:
+            self.last_wake_up = await wake(rt, me, task, count(env))
         await delivery.ack()
         summary = outcome.summary if outcome else f"handled {env.type} from {env.from_}"
         await rt.agent_event(outcome.status if outcome else "turn", me, env.task_id, summary, result.cost_usd or 0.0)
         return turn.closed
+
+    async def waits_out(self, me: Agent, env: Envelope, attempts: int, error: str) -> bool:
+        """Whether to go on trying, slowly. An outage would otherwise end one goal of the backlog after the other within minutes,
+        and none of them would go on by itself afterwards. Its mail keeps the goal at work, so no other one starts meanwhile."""
+        slow_tries = attempts - self.agent.header.retries
+        is_final = "budget" in error.lower() or "timed out after" in error  # the run's own limits
+        if is_final or slow_tries > OUTAGE_TRIES or not await self.rt.records.started_by_itself(me.request_id):
+            return False
+        if slow_tries == 1:
+            text = f"This work cannot go on right now: {error}\n\nNothing is lost. VD tries again every 15 minutes, for two hours."
+            notice = Message(me.request_id, me.id, PERSON, text, id=f"msg-outage-{env.id}")
+            await tell_person_once(self.rt.backend, self.rt.names, notice)
+        return True
 
     async def report(self, me: Agent, task: Task, status: str, summary: str, details: dict | None = None, read: str | None = None) -> bool:
         """Save and send how it went. Returns True when the scope closed. A blocked one stays open: it goes on once it has its answer."""
@@ -367,6 +427,7 @@ class ManagerAtWork:
 
     async def prompt(self, env: Envelope, message: Message | None, me: Agent, task: Task, is_retry: bool = False) -> str:
         p, team = env.payload, await self.rt.records.team(me.id)
+        is_unwatched = await self.rt.records.started_by_itself(me.request_id)
         if env.task_id == task.id and task.details.get("from") == GITHUB:
             head = (
                 f"News from GitHub:\n\n{task.instructions}\n\nYou had finished this {'scope' if me.manager_id else 'request'}, and it is open "
@@ -380,8 +441,9 @@ class ManagerAtWork:
                 "there is, the summary you give finish is the answer. Call finish when you are done."
             )
         elif env.type == "request.new":
+            channel = task.details.get("channel", "a channel")
             head = (
-                f"A person sent a new request through {task.details.get('channel', 'a channel')}:\n\n{task.instructions}\n\n"
+                f"{STARTED_BY_ITSELF.get(channel, f'A person sent a new request through {channel}')}:\n\n{task.instructions}\n\n"
                 f"You are the entry manager for request {me.request_id}. Plan it, split it, and see it through. "
                 "If it spans several services, delegate each service as a scope to the manager role."
             )
@@ -392,8 +454,12 @@ class ManagerAtWork:
                 f"The person wrote:\n\n{message.text}\n\nIf they ask for something new, put it in your plan with success criteria of its "
                 "own. Answer a question with message_human."
             )
+            if is_unwatched:  # it can come before the first turn about the work itself has succeeded
+                head += f"\n\nThe work this is about:\n\n{task.instructions}"
         elif message:
             head = f"Message from {env.from_} (agent {env.reply_to}):\n\n{message.text}\n\nReply with send_message to {env.reply_to} if it needs an answer."
+        elif env.type == "scope.open":
+            head = words(env, me)
         elif env.type == "task.assigned":
             head = f"{env.from_} (agent {env.reply_to}) gave you the scope `{me.name}` of request {me.request_id}:\n\n{task.instructions}"
             if task.details.get("criteria"):
@@ -427,6 +493,11 @@ class ManagerAtWork:
             where.append(
                 "Pull requests that are not merged yet:\n" + "\n".join(f"- repos/{p.repo}: {p.url}, by {p.agent_id}" for p in pulls)
             )
+        if in_use := await self.rt.records.files_in_use():
+            where.append(
+                "Files that workers are in now, over all requests. A task that needs one of them waits, and do not change them yourself:\n"
+                + "\n".join(f"- {', '.join(files)}: {agent_id}" for agent_id, files in in_use.items())
+            )
         if self.context is not None:
             where.append(
                 f"Your plan: context/{plan_path(self.context.path, me.branch).relative_to(self.context.path)} (read it first; update it with update_plan)."
@@ -436,10 +507,24 @@ class ManagerAtWork:
                 if (self.context.path / REQUIREMENTS).is_file()
                 else f"The project has no requirements document yet. The first one goes in context/{REQUIREMENTS}: open the requirements-doc skill before you write it."
             )
+            where.append(
+                f"The project's design decisions: context/{DECISIONS}. Read them before you plan."
+                if (self.context.path / DECISIONS).is_file()
+                else f"The project has no design decisions written down yet. The first one goes in context/{DECISIONS}."
+            )
         if self.repos:
             where.append(
                 f"Repos, checked out on your branch {me.branch}: " + ", ".join(f"repos/{n}" for n in self.repos) + ". "
                 "While you have no change of your own there, that is the latest main. Changes you commit are pushed at the end of your "
                 "turn; open_pull_request hands them in."
             )
+        if self.rt.project.github_org:
+            where.append("Other repos are not checked out, also not those you opened before a restart: open_repo does it.")
+        if is_unwatched:
+            where.append(UNWATCHED.format(more="once when pull requests wait for them to be merged, "))
         return head + "\n\n" + "\n".join(where)
+
+
+def _answers(message: Message | None, me: Agent) -> bool:
+    """Whether this is from whoever hears that the manager is blocked."""
+    return message is not None and message.sender == (me.manager_id or PERSON)

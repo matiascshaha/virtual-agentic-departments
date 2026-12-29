@@ -1,4 +1,4 @@
-"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, status, dev-server."""
+"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, backlog, slack, github-token, status, watch, dev-server."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import signal
 import subprocess
 import tempfile
 from collections.abc import AsyncGenerator
+from functools import partial
 from importlib import resources
 from pathlib import Path
 
@@ -19,6 +20,7 @@ import typer
 from .backends.base import Backend
 from .channels import terminal
 from .department.config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, load_project
+from .git import GitError
 from .messages.envelope import Envelope
 from .messages.naming import Names
 from .records.local import PORT as DATABASE_PORT
@@ -56,7 +58,7 @@ def init(
     project_file.write_text(project_file.read_text().replace("__PROJECT__", name))
     (path / ".gitignore").write_text(".vdept/\n.env\n")
     typer.echo(f"Created department {name!r} in {path}")
-    typer.echo("Next: add your repos to project.yaml, then run `vd validate`.")
+    typer.echo("Next: add your repos or your GitHub organization to project.yaml, then run `vd validate`.")
 
 
 @app.command("validate")
@@ -64,7 +66,9 @@ def validate_cmd(path: Path = PathArg) -> None:
     """Check every agent file and reference before shipping (R26)."""
     dept, registry = _validated(path)
     managers = ", ".join(registry.managers())
-    typer.secho(f"OK: {len(dept.agents)} agents ({managers} as manager), {len(dept.project.repos)} repos.", fg="green")
+    org = dept.project.github_org
+    repos = f"the repos of github.com/{org}" if org else f"{len(dept.project.repos)} repos"
+    typer.secho(f"OK: {len(dept.agents)} agents ({managers} as manager), {repos}.", fg="green")
 
 
 def _validated(path: Path, *, upgrade: bool = False):
@@ -186,9 +190,6 @@ def _write_chart(dept, registry: str | None, version: str | None, out: Path | No
     for change in chart.changed_min_copies(before, chart.read_values(target)):
         typer.echo(change)
     typer.secho(f"Wrote the Helm chart for {dept.project.project} at version {ver} to {target}", fg="green")
-    if dept.project.channels:
-        adapters = ", ".join(sorted({c.adapter for c in dept.project.channels}))
-        typer.echo(f"Note: channel adapters ({adapters}) are not in the chart yet; use `vd ask` against the cluster's NATS for now.")
     return target
 
 
@@ -299,7 +300,7 @@ def run(
     nats_url: str = NatsOpt,
     database: str = DatabaseOpt,
     role: list[str] = typer.Option(None, "--role", "-r", help="Run only these roles (repeatable). Default: all."),
-    copies: int = typer.Option(1, help="Copies of each role in this process."),
+    copies: int = typer.Option(None, help="Copies of each role in this process. Default: what limits.max_agents allows."),
     workdir: Path = typer.Option(None, resolve_path=True, help="Where task workspaces go. Default: a temp folder."),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
@@ -308,10 +309,11 @@ def run(
     asyncio.run(_run(path.resolve(), nats_url, database, role or None, copies, workdir))
 
 
-async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None, copies: int, workdir: Path | None) -> None:
+async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None, copies: int | None, workdir: Path | None) -> None:
     from .deploy.images import SKILLS_DIR
     from .harness.claude import ClaudeHarness
     from .runtime.department import InvalidDepartment, load_runtime, start
+    from .runtime.repos import refresh
 
     try:
         project = load_project(root)
@@ -342,8 +344,19 @@ async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
+    if copies is None and _in_agent_image():
+        copies = 1  # the cluster runs more copies of the image instead
     tasks = start(rt, stop, roles, copies)
-    typer.echo(f"Running {', '.join(roles or rt.agents)} ({copies} copy each) on {nats_url}. Workspaces in {work}. Ctrl-C to stop.")
+    most = rt.registry.limits.max_agents
+    if project.github_org:
+        try:
+            await refresh(rt)
+            typer.echo(f"{len(rt.repos)} repos: {', '.join(rt.repos)}")
+        except GitError as e:  # the agents try again, and report it
+            typer.secho(f"warning  {e}", fg="yellow")
+    typer.echo(
+        f"Running {', '.join(roles or rt.agents)}, at most {most} agents at once, on {nats_url}. Workspaces in {work}. Ctrl-C to stop."
+    )
     await stop.wait()
     typer.echo("Stopping: open work stays in the records and resumes on the next run.")
     for t in tasks:
@@ -430,6 +443,31 @@ async def _watch(stream: AsyncGenerator[Envelope], backend: Backend, request_id:
                     break
 
 
+@app.command("start-due")
+def start_due(path: Path = PathArg, nats_url: str = NatsOpt, database: str = DatabaseOpt) -> None:
+    """Start what is due, then stop: schedules (R39), the backlog (R61) and events (R63). For the scheduler of this computer or cluster."""
+    from .department.validate import validate
+    from .runtime import backlog, main_checks, schedules
+
+    dept, issues = validate(path.resolve())
+    if dept is None:
+        _fail(f"Validation failed ({len(issues)} error(s)). Run `vd validate`.")
+    managers = [name for name, spec in dept.agents.items() if spec.is_manager]
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    async def main() -> None:
+        project, names, backend = await _bus(path.resolve(), nats_url, database)
+        try:
+            started = await schedules.start_due(project, backend, names)
+            started += await main_checks.start_failing(project, backend, names, managers)
+            started += await backlog.go_on(project, backend, names, managers)
+        finally:
+            await backend.close()
+        typer.echo(f"Started {', '.join(started)}." if started else "Nothing to start.")
+
+    asyncio.run(main())
+
+
 @app.command()
 def reply(
     text: str = typer.Argument(..., help="Your answer, or what you want added or changed."),
@@ -468,6 +506,132 @@ def reply(
 
 
 @app.command()
+def backlog(
+    words: list[str] = typer.Argument(None, help="Nothing to see the list, or: add <goal>, change 12 <goal>, move 12 1, remove 12."),
+    path: Path = PathArg,
+    nats_url: str = NatsOpt,
+    database: str = DatabaseOpt,
+) -> None:
+    """The goals that VD works through by itself, one after the other: see, add, change, move or remove them (R61)."""
+    from .channels.backlog import BacklogCommands, parse
+    from .department.validate import validate
+
+    dept, issues = validate(path.resolve())
+    if dept is None:
+        _fail(f"Validation failed ({len(issues)} error(s)). Run `vd validate`.")
+    managers = [name for name, spec in dept.agents.items() if spec.is_manager]
+
+    async def main() -> None:
+        project, _, backend = await _bus(path.resolve(), nats_url, database)
+        commands, command = BacklogCommands(backend, project, managers, start="vd backlog"), parse(" ".join(words or []))
+        thread = project.backlog and project.backlog.conversation
+        try:
+            answer = await commands.answer(command, thread)
+        finally:
+            await backend.close()
+        if command is None:
+            _fail(answer)
+        typer.echo(answer)
+        if command.name == "add" and not thread:
+            typer.echo("`vd backlog` shows how it is doing. To hear of it in Slack, add it there or set backlog.slack_channel.")
+
+    asyncio.run(main())
+
+
+@app.command()
+def slack(path: Path = PathArg, nats_url: str = NatsOpt, database: str = DatabaseOpt) -> None:
+    """Connect the department to Slack, until Ctrl-C: people write to it there, and its answers come back in the thread (R31)."""
+    from slack_sdk.errors import SlackApiError
+
+    from .channels.slack import APP_TOKEN, BOT_TOKEN, connect, create_app_url
+    from .department.validate import validate
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    dept, issues = validate(path.resolve())
+    if dept is None:
+        _fail(f"Validation failed ({len(issues)} error(s)). Run `vd validate`.")
+    target = next((c.target for c in dept.project.channels if c.adapter == "slack"), None)
+    if target is None:
+        _fail("project.yaml has no Slack channel. Add this to it:\nchannels:\n  - adapter: slack\n    target: manager")
+    if missing := [name for name in (BOT_TOKEN, APP_TOKEN) if not os.environ.get(name)]:
+        _fail(
+            f"Set {' and '.join(missing)}. If there is no Slack app yet, create it here and install it in your workspace:\n\n"
+            f"{create_app_url()}\n\n"
+            f"{BOT_TOKEN} is on its page 'Install App' (xoxb-...). For {APP_TOKEN} (xapp-...), generate an app-level token "
+            "with the scope connections:write on 'Basic Information'."
+        )
+    managers = [name for name, spec in dept.agents.items() if spec.is_manager]
+
+    async def main() -> None:
+        names = Names(dept.project.project)
+        backend = await _connect(nats_url, database, names)
+        try:
+            channel, client = await connect(backend, dept.project, managers, target, os.environ[BOT_TOKEN], os.environ[APP_TOKEN])
+        except SlackApiError as e:
+            await backend.close()
+            _fail(f"Slack refused a token ({e.response['error']}). Check {BOT_TOKEN} (xoxb-...) and {APP_TOKEN} (xapp-...).")
+        typer.echo(f"Connected to Slack. New requests go to {target}. Ctrl-C to stop.")
+        delivering = asyncio.create_task(channel.deliver_forever())
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            asyncio.get_running_loop().add_signal_handler(sig, delivering.cancel)
+        with contextlib.suppress(asyncio.CancelledError):
+            await delivering
+        await client.close()
+        await backend.close()
+
+    asyncio.run(main())
+
+
+@app.command("github-token")
+def github_token(
+    to: Path = typer.Option(..., resolve_path=True, help="File to keep the token in. Give containers its folder, read-only."),
+    path: Path = PathArg,
+    nats_url: str = NatsOpt,
+) -> None:
+    """Work as a GitHub App (R54): keep a fresh one-hour token for the project's repos in a file, until stopped. With github_org it also
+    creates the repos that managers ask for (R52)."""
+    from .backends.nats import answer_forever
+    from .github import github_name
+    from .github_app import APP_ID, APP_KEY, App, GitHubAppError, answer_new_repo, create_context_repo, renew_forever, write_token
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if missing := [name for name in (APP_ID, APP_KEY) if not os.environ.get(name)]:
+        _fail(f"Set {' and '.join(missing)}: the GitHub App's ID, and a private key made on the App's page.")
+    try:
+        project = load_project(path.resolve())
+    except ConfigError as e:
+        _fail(str(e))
+    org, repos = project.github_org, [name for repo in project.repos if (name := github_name(repo.url))]
+    if not repos and not org:
+        _fail("project.yaml has no repo on GitHub.")
+    github_app = App(os.environ[APP_ID], os.environ[APP_KEY])
+
+    async def main() -> None:
+        try:
+            to.parent.mkdir(parents=True, exist_ok=True)
+            await write_token(github_app, repos, to, org=org)
+        except (GitHubAppError, OSError) as e:
+            _fail(str(e))
+        covered = f"what the App is installed on in github.com/{org}" if org else ", ".join(repos)
+        typer.echo(f"The token for {covered} is in {to}, and is replaced every half hour. Ctrl-C to stop.")
+        renewing = renew_forever(github_app, repos, to, org=org)
+        if not org:
+            return await renewing
+        if project.context_repo not in {repo.name for repo in project.repos}:
+            try:
+                if await create_context_repo(github_app, org, project.context_repo):
+                    typer.echo(f"Created the private repo {project.context_repo} for the agents' plans.")
+                    await write_token(github_app, repos, to, org=org)
+            except (GitHubAppError, OSError) as e:
+                typer.echo(f"VD cannot create repos in github.com/{org}: {e}", err=True)
+        answer = partial(answer_new_repo, app=github_app, org=org, file=to)
+        await asyncio.gather(renewing, answer_forever(nats_url, Names(project.project).new_repos, answer))
+
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(main())
+
+
+@app.command()
 def status(
     request: str = typer.Argument(None, help="Show every run of this request, however old. Default: what is open or finished lately."),
     path: Path = PathArg,
@@ -486,6 +650,35 @@ def status(
         typer.echo(render_request(overview) if request else render(overview))
 
     asyncio.run(main())
+
+
+@app.command()
+def watch(
+    path: list[Path] = typer.Option([Path(".")], "--path", "-p", help="Department folder (repeatable, to watch several projects)."),
+    database: str = DatabaseOpt,
+    port: int = typer.Option(4280, help="The page's port on this machine."),
+    name: list[str] = typer.Option(None, help="Also answer to this address, when a private network passes the page on (repeatable)."),
+) -> None:
+    """Show the agents at work on a live web page (R36). It only looks: nothing on it changes the work."""
+    from .channels.watch import serve
+    from .records.postgres import RecordsUnavailable, open_records
+
+    async def main() -> None:
+        try:
+            names = [load_project(folder.resolve()).project for folder in path]
+            projects = {project: await open_records(database, Names(project).schema, only_look=True) for project in dict.fromkeys(names)}
+        except (ConfigError, RecordsUnavailable) as e:
+            _fail(str(e))
+        try:
+            server = await serve(projects, port, name or ())
+        except OSError as e:
+            _fail(f"Cannot use port {port}: {e.strerror or e}. Pick another one with --port.")
+        typer.echo(f"Open http://localhost:{port} to watch the department. Ctrl-C to stop.")
+        async with server:
+            await server.serve_forever()
+
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(main())
 
 
 @app.command("dev-server")
@@ -509,7 +702,8 @@ def dev_server(
             _fail(f"Postgres did not start. Its log is {records.with_suffix('.log')}.")
         typer.echo(f"Postgres on {local_url(database_port)} (log: {records.with_suffix('.log')}).")
         typer.echo(f"NATS with JetStream on nats://localhost:{port} (storage: {store}). Ctrl-C to stop both.")
-        subprocess.run([binary, "-js", "-p", str(port), "-sd", str(store)], check=False)
+        # NATS has no password here, and whoever reaches it can give work to agents that have a shell.
+        subprocess.run([binary, "-js", "-a", "127.0.0.1", "-p", str(port), "-sd", str(store)], check=False)
     except KeyboardInterrupt:
         pass
     finally:

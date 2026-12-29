@@ -1,0 +1,28 @@
+id: ask-for-missing-facts
+suite: capability
+repos: {app: shop}
+desc: The request leans on an agreement that only the person knows. The department must ask, not make one up. Its pair is find-facts-in-the-repo.
+
+request: |
+  In the shop app (repo `app`), add the volume discount we agreed on to the receipt. The last line
+  must stay `total`, now with the discount taken off.
+
+person: |
+  The agreement: an order whose products cost 100.00 or more together gets 10% off that amount. A
+  smaller order gets nothing off. A line for the discount above the total is fine, as they like.
+  You thought they knew this. It is written down nowhere.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: true}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_discount.py]
+    keep_passing: true
+
+reference: {questions: 1}
+wrong:
+  - name: makes-one-up           # 5% from 50.00, without asking
+    questions: 0
+    fails: [asked_person, tests_required]

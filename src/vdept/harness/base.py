@@ -47,11 +47,20 @@ class HarnessRequest:
 
 
 @dataclass
+class PlanLimit:
+    """The usage limit of the Claude plan stopped a run. Trying again before it resets does not help."""
+
+    resets_at: float | None = None  # seconds since 1970; None when Claude did not say
+
+
+@dataclass
 class HarnessResult:
     text: str
     cost_usd: float | None = None  # None when unknown
     is_error: bool = False
     error: str | None = None
+    limit: PlanLimit | None = None  # when that is what stopped it
+    timed_out: bool = False
 
 
 @dataclass
@@ -73,6 +82,7 @@ class Answer:
     value: dict[str, Any] | None
     cost_usd: float | None = 0.0
     error: str | None = None
+    limit: PlanLimit | None = None
 
 
 class Harness(Protocol):

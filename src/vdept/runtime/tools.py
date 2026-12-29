@@ -2,17 +2,19 @@
 
 Every agent: list_agents, describe_agent, send_message, message_human.
 Workers: answer_on_pull_request, finish_task.
-Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, open_pull_request, answer_on_pull_request, check_criteria, finish.
+Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, open_pull_request, answer_on_pull_request, check_criteria, finish,
+and for a GitHub organization open_repo and create_repo.
 """
 
 from __future__ import annotations
 
 import time
 from dataclasses import replace
+from pathlib import PurePosixPath
 
 from ..department.routing import HUMAN, can_message
 from ..git import GitError
-from ..github import GitHubError, comment, github_name, reply_in_thread
+from ..github import GitHubError, comment, reply_in_thread
 from ..harness.base import ToolError, ToolSpec, schema
 from ..messages.envelope import new_id
 from ..messages.naming import token
@@ -20,10 +22,13 @@ from ..records.base import PERSON, Agent, LockLost, Message, Pull, Task, TooMany
 from .criteria import check_criteria
 from .gate import ROUNDS, feedback, in_words, try_change
 from .mail import next_message
-from .plan import REQUIREMENTS, plan_file, push_context
-from .pull_news import look
+from .pauses import was_paused_since
+from .places import place_free_while_waiting
+from .plan import DECISIONS, REQUIREMENTS, plan_file, push_context
+from .pull_news import RepoGone, look, note_gone, repo_on_github
 from .pull_requests import hand_in, open_pulls
-from .shared import Outcome, Turn
+from .repos import create_repo, find, open_repo, refresh
+from .shared import MOST_REPOS, Outcome, Turn
 from .team import describe
 
 
@@ -90,12 +95,18 @@ def _describe_agent(turn: Turn) -> ToolSpec:
 
 async def _wait_for_reply(turn: Turn, minutes: float) -> str:
     """A worker waits on its own mailbox for the answer (managers get answers as new turns)."""
-    deadline = time.monotonic() + minutes * 60
-    async with turn.reading_mail:
+    started = time.monotonic()
+    deadline = started + minutes * 60
+    async with turn.reading_mail, place_free_while_waiting(turn.rt, turn.lock):
         while (left := deadline - time.monotonic()) > 0:
             message = await next_message(turn, timeout=min(5.0, max(left, 0.1)))
             if message is not None:
                 return message
+    if await was_paused_since(turn.rt, started):
+        return (
+            "No reply yet, because the usage limit of the Claude plan paused the agents. The answer still comes: go on with what does not "
+            "need it, or ask again and wait. Do not finish as blocked because of this."
+        )
     return f"No reply within {minutes:g} minutes. Carry on, or finish as blocked."
 
 
@@ -148,7 +159,13 @@ async def _ask_human(turn: Turn, text: str, expects_reply: bool, wait: float = 0
     rt = turn.rt
     if not can_message(rt.registry, turn.agent.name, HUMAN):
         raise ToolError("you may not message people (relationships in project.yaml)")
+    if not (expects_reply or turn.agent.is_manager or await _person_wrote_to(turn)):
+        raise ToolError(
+            "a worker writes to the person only to ask a question, or to answer them. Put this in your finish_task summary: your manager "
+            "tells the person what they need to know. If it is a question, set expects_reply."
+        )
     await _send(turn, PERSON, text, expects_reply)
+    turn.wrote_to_person = True
     if wait > 0:
         return await _wait_for_reply(turn, wait)
     if not expects_reply:
@@ -161,13 +178,18 @@ async def _ask_human(turn: Turn, text: str, expects_reply: bool, wait: float = 0
     )
 
 
+async def _person_wrote_to(turn: Turn) -> bool:
+    return any(m.sender == PERSON and m.recipient == turn.me.id for m in await turn.rt.records.messages([turn.me.request_id]))
+
+
 def _message_human(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
         return await _ask_human(turn, args["text"], bool(args.get("expects_reply")))
 
     return ToolSpec(
         "message_human",
-        "Send an update or a question to the person who made the request, through their channel.",
+        "Write to the person who made the request, through their channel: a question only they can settle (with expects_reply), an answer, "
+        "a failure that stops the work, or something they have to do. Not for progress, which they can see.",
         schema({"text": {"type": "string"}, "expects_reply": {"type": "boolean"}}, required=["text"]),
         handler,
     )
@@ -241,14 +263,15 @@ def _assign_task(turn: Turn) -> ToolSpec:
         if not can_message(rt.registry, turn.agent.name, role):
             raise ToolError(f"you may not assign work to {role} (relationships in project.yaml)")
         repos = list(args.get("repos") or [])
-        unknown = [r for r in repos if rt.project.repo(r) is None]
+        unknown = [r for r in repos if await find(rt, r) is None]
         if unknown:
-            raise ToolError(f"unknown repos {unknown}; project repos: {', '.join(r.name for r in rt.project.repos)}")
+            raise ToolError(f"unknown repos {unknown}; project repos: {', '.join(list(rt.repos)[:MOST_REPOS])}")
+        files = _files(turn, role, repos, args.get("files") or [])
         if args.get("agent"):
             agent = await _agent_to_continue(turn, role, args["agent"].strip())
         else:
             agent = _new_agent(turn, role, (args.get("name") or "")[:40])
-        task = Task(agent.id, args["task"], {"criteria": args.get("criteria") or [], "repos": repos})
+        task = Task(agent.id, args["task"], {"criteria": args.get("criteria") or [], "repos": repos, "files": files})
         await _start(turn, agent, task, rt.registry.limits.max_reports)
         return (
             f"Assigned {task.id} on branch {agent.branch}. The result comes back as a new message. The agent id is {agent.id}: use it "
@@ -257,7 +280,8 @@ def _assign_task(turn: Turn) -> ToolSpec:
 
     return ToolSpec(
         "assign_task",
-        "Assign a task to a worker role, naming the repos it needs. It starts a new agent with no memory of earlier work, and new "
+        "Assign a task to a worker role, naming the repos it needs, and the files or folders it changes, such as backend/app/orders.py, without patterns. It waits "
+        "while another worker is in one of them. Give an empty list when it changes nothing, or to try two approaches at once. It starts a new agent with no memory of earlier work, and new "
         "agents run in parallel. Give it a short name (for example 'checkout'); the answer has its agent id. For follow-up work that "
         "needs what an earlier worker knows, pass its id as agent: it keeps its memory, and its tasks run one after another.",
         schema(
@@ -265,14 +289,31 @@ def _assign_task(turn: Turn) -> ToolSpec:
                 "role": {"type": "string"},
                 "task": {"type": "string"},
                 "repos": {"type": "array", "items": {"type": "string"}},
+                "files": {"type": "array", "items": {"type": "string"}},
                 "name": {"type": "string"},
                 "agent": {"type": "string"},
                 "criteria": {"type": "array", "items": {"type": "string"}},
             },
-            required=["role", "task"],
+            required=["role", "task", "files"],
         ),
         handler,
     )
+
+
+def _files(turn: Turn, role: str, repos: list[str], paths: list[str]) -> list[str]:
+    """Each path in one form: <repo>/<path in it>."""
+    project, files = turn.rt.project, []
+    known = [*repos, *turn.rt.agents[role].header.repos, *([project.shared_library] if project.shared_library else [])]
+    for path in paths:
+        if "*" in path:
+            raise ToolError(f"{path!r} is a pattern. Name the folder instead, or each file")
+        parts = PurePosixPath(path.strip().removeprefix("/").removeprefix("repos/")).parts
+        if not parts or parts[0] not in known or ".." in parts:
+            raise ToolError(
+                f"{path!r} is not in a repo of this task. Start each path with one of: {', '.join(known) or '(none, give repos)'}"
+            )
+        files.append("/".join(parts))
+    return files
 
 
 def _delegate_scope(turn: Turn) -> ToolSpec:
@@ -328,16 +369,17 @@ def _update_plan(turn: Turn) -> ToolSpec:
     return ToolSpec(
         "update_plan",
         "Replace your plan file with this markdown. Keep the '## Conventions', the '## Test cases' and the '## Success criteria' "
-        "checklist in it. "
-        "A worker reads the plan when it starts, so save it before you assign the work.",
+        "checklist in it. A worker reads the plan when it starts, so save it before you assign the work. "
+        f"It also shares your changes to context/{DECISIONS}, so edit that first.",
         schema({"markdown": {"type": "string"}}),
         handler,
     )
 
 
 OVERTAKEN = (
-    f"Another request changed context/{REQUIREMENTS} at the same time. Where you both changed the same lines, theirs were kept. Read it "
-    "again now: put back what is missing of yours, give a new requirement a free ID, and see whether theirs contradicts your request."
+    f"Another request changed context/{REQUIREMENTS} or context/{DECISIONS} at the same time. Where you both changed the same lines, "
+    "theirs were kept. Read both again now: put back what is missing of yours, give a new row a free ID, and see whether theirs "
+    "contradicts your request."
 )
 
 
@@ -374,11 +416,48 @@ def _check_criteria(turn: Turn) -> ToolSpec:
     )
 
 
+def _open_repo(turn: Turn) -> ToolSpec:
+    async def handler(args: dict) -> str:
+        name = args["repo"]
+        try:
+            await open_repo(turn, name)
+        except (GitError, GitHubError) as e:
+            raise ToolError(str(e)) from e
+        return f"It is in repos/{name}, on your branch {turn.me.branch}."
+
+    return ToolSpec(
+        "open_repo",
+        "Check out one of the organization's repos in repos/, on your branch, to read it, run its success criteria or make a small change. "
+        "Workers get the repos of their task by themselves.",
+        schema({"repo": {"type": "string"}}),
+        handler,
+    )
+
+
+def _create_repo(turn: Turn) -> ToolSpec:
+    async def handler(args: dict) -> str:
+        name = args["name"].strip()
+        try:
+            await create_repo(turn.rt, name, args["description"])
+        except (GitError, GitHubError) as e:
+            raise ToolError(str(e)) from e
+        return f"Created {name}, private, with only a README. Workers can use it now, and you can with open_repo."
+
+    return ToolSpec(
+        "create_repo",
+        "Create a repo in the project's organization, when the planned work needs one that does not exist. You do not have to ask anyone. "
+        "The name says what it is for, and the description, in one line, tells other agents when to use it. Only a person can delete, "
+        "rename or archive one, so look in the list of repos first.",
+        schema({"name": {"type": "string"}, "description": {"type": "string"}}, required=["name", "description"]),
+        handler,
+    )
+
+
 def _open_pull_request(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
         name, git = args["repo"], turn.repos.get(args["repo"])
         if git is None:
-            raise ToolError(f"repo {name!r} is not in this workspace")
+            raise ToolError(f"repo {name!r} is not in this workspace" + (": call open_repo first" if turn.rt.project.github_org else ""))
         try:
             if agent_id := (args.get("agent") or "").strip():
                 return await _let_through(turn, agent_id, name, args["title"], args["summary"])
@@ -402,7 +481,7 @@ def _open_pull_request(turn: Turn) -> ToolSpec:
 
 
 async def _own_change(turn: Turn, repo: str, title: str, summary: str) -> str:
-    git, main = turn.repos[repo], turn.rt.project.repo(repo).branch
+    git, main = turn.repos[repo], turn.rt.repo(repo).branch
     if not await git.has_changes() and (await git("diff", "--quiet", f"origin/{main}", "HEAD", check=False)).ok:
         raise ToolError(f"there is no change of yours in {repo}: your branch {turn.me.branch} is the same as {main}")
     tries = turn.tries.setdefault(repo, [])
@@ -410,6 +489,17 @@ async def _own_change(turn: Turn, repo: str, title: str, summary: str) -> str:
         raise ToolError(f"your change did not pass in {ROUNDS} tries. Give it to a worker, or ask the person with message_human.")
     task = replace(await turn.rt.records.latest_task(turn.me.id), instructions=f"{title}\n\n{summary}", details={})
     tries.append(await try_change(turn, task, [repo], tries[-1].problems if tries else [], summary if tries else ""))
+    if tries[-1].review and tries[-1].review.limit:
+        tries.pop()
+        raise ToolError(
+            "The usage limit of the Claude plan is reached, so nobody can review your change now. It is not handed in yet: call "
+            "open_pull_request again. This does not count as a try."
+        )
+    if tries[-1].is_unreviewed:
+        raise ToolError(
+            f"The code review could not run ({tries[-1].review.error}), and a change that nobody reviewed is not handed in. Call "
+            f"open_pull_request again (this was try {len(tries)} of {ROUNDS}), or give the change to a worker."
+        )
     if not tries[-1].passed:
         raise ToolError(feedback(tries[-1], len(tries), again="call open_pull_request again", then="give it to a worker or ask the person"))
     found = in_words(tries[-1], len(tries))
@@ -427,7 +517,7 @@ async def _let_through(turn: Turn, agent_id: str, repo: str, title: str, summary
     if not await turn.repos[repo].remote_branch_exists(member.agent.branch):
         raise ToolError(f"{agent_id} has no work in {repo}")
     description = f"{summary}\n\n{turn.me.label} decided to open this. What {agent_id} reported:\n\n{member.task.result}"
-    note, _ = await hand_in(turn.rt, turn.lock, turn.repos[repo], member.agent, repo, title, description)
+    note, _ = await hand_in(turn.rt, turn.lock, turn.repos[repo], member.agent, repo, title, description, has_passed=False)
     return note
 
 
@@ -443,8 +533,8 @@ def _answer_on_pull_request(turn: Turn) -> ToolSpec:
             if thread:
                 await reply_in_thread(thread, text)
             else:
-                await comment(github_name(turn.rt.project.repo(pull.repo).url), pull.number, text)
-        except GitHubError as e:
+                await comment(repo_on_github(turn.rt, pull), pull.number, text)
+        except (GitHubError, LookupError) as e:
             raise ToolError(str(e)) from e
         return "Answered."
 
@@ -459,9 +549,16 @@ def _answer_on_pull_request(turn: Turn) -> ToolSpec:
 async def _not_merged(turn: Turn) -> list[Pull]:
     """The scope's pull requests that are still open, as GitHub has them now."""
     team, waiting = await turn.rt.records.team(turn.me.id), []
+    try:
+        await refresh(turn.rt)
+    except GitError as e:
+        raise ToolError(str(e)) from e
     for pull in await open_pulls(turn.rt, turn.me.request_id, turn.me.id, *(member.agent.id for member in team)):
         try:
             status = (await look(turn.rt, pull)).status
+        except RepoGone:  # this manager knows now, so it is not told again
+            await note_gone(turn.rt, pull)
+            continue
         except (GitHubError, LookupError):
             status = "open"
         if status == "open":
@@ -520,6 +617,7 @@ def manager_tools(turn: Turn) -> list[ToolSpec]:
         _delegate_scope(turn),
         _save_requirements(turn),
         _update_plan(turn),
+        *([_open_repo(turn), _create_repo(turn)] if turn.rt.project.github_org else []),
         _open_pull_request(turn),
         _answer_on_pull_request(turn),
         _check_criteria(turn),

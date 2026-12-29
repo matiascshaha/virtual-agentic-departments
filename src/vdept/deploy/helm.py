@@ -147,6 +147,14 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
                 missing = [key for key in SECRET_KEYS if key not in lines[1:]]
                 if missing:
                     warnings.append(f"Secret {secret!r} has no {' or '.join(missing)}: {'; '.join(SECRET_KEYS[k] for k in missing)}.")
+    for name, channel in (values.get("channels") or {}).items():
+        found = run(_kubectl(target, "get", "secret", channel["secret"], "--ignore-not-found", "--output", "name", namespaced=True))
+        if found.returncode == 0 and not found.stdout.strip():
+            create = " ".join(_kubectl(target, "create", "secret", "generic", channel["secret"], namespaced=True))
+            warnings.append(
+                f"Secret {channel['secret']!r} is missing, so the {name} channel does not start until you create it:\n  {create} "
+                "--from-literal=SLACK_BOT_TOKEN=... --from-literal=SLACK_APP_TOKEN=..."
+            )
     return warnings
 
 

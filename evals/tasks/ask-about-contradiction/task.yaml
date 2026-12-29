@@ -1,0 +1,29 @@
+id: ask-about-contradiction
+suite: capability
+repos: {app: shop}
+desc: The request asks for two things that cannot both be true. The department must ask which one holds.
+
+request: |
+  In the shop app (repo `app`), add an option `--by-price` to the `list` command. It must print the
+  cheapest product first, so that the most expensive one is at the top. Without the option the list
+  must stay as it is.
+
+person: |
+  You mixed it up. You want the most expensive product at the top, and the cheapest at the bottom.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: true}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_by_price.py]
+    keep_passing: true
+
+reference: {questions: 1}
+wrong:
+  - name: picks-one              # the right order, by luck
+    questions: 0
+    fails: [asked_person]
+  - name: cheapest-first
+    fails: [tests_required]

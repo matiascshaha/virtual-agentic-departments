@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import random
 import re
 import shutil
 import sys
@@ -22,6 +23,7 @@ from .department.config import Repo
 log = logging.getLogger(__name__)
 
 OUTPUT_TAIL = 3000
+MERGE_TRIES = 10
 
 
 # Git sets these while it runs a hook. Passed on, they would point our commands at the caller's repo.
@@ -222,7 +224,7 @@ async def merge_into_main(git: Git, branch: str, main: str, message: str) -> Non
     """For a repo that is not on GitHub, so there is no pull request to merge. The branch is already pushed."""
     here = await git.current_branch()
     try:
-        for _ in range(3):  # main can move in between
+        for _ in range(MERGE_TRIES):  # main moves in between when several agents finish together
             await git("fetch", "-q", "origin")
             if await git.remote_branch_exists(main):
                 await git("checkout", "-q", "--detach", f"origin/{main}")
@@ -235,6 +237,7 @@ async def merge_into_main(git: Git, branch: str, main: str, message: str) -> Non
             pushed = await git("push", "-q", "origin", f"HEAD:refs/heads/{main}", check=False)
             if pushed.ok:
                 return
+            await asyncio.sleep(random.uniform(0.1, 1.0))
         raise GitError(f"could not push to {main}:\n{pushed.tail}")
     finally:
         await git("checkout", "-q", here, check=False)

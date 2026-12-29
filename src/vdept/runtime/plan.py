@@ -9,7 +9,7 @@ or a review that someone must approve:
     - [ ] run: npm test
     - [x] review: reviewer approves the payments API
 
-A ``run`` item names the repo to run in (``run backend:``) or runs in the first repo.
+A ``run`` item names the repo to run in (``run backend:``) or runs in the first repo in project.yaml. In an organization it has to name one.
 A ``review`` item counts as met only once the manager has ticked it.
 
 The conventions that several pieces of work share are in the plan too (R38), so it is pushed as soon as it is saved: a worker reads it
@@ -28,6 +28,7 @@ from ..records.base import Agent
 from .shared import Runtime, Turn
 
 REQUIREMENTS = "requirements.md"  # in the context repo: how the project's software should behave (R60)
+DECISIONS = "design-decisions.md"  # next to it: the design choices that affect more than one piece of work or are hard to undo (R66)
 _CRITERIA_HEADING = re.compile(r"^#{2,3}\s+success criteria\s*$", re.IGNORECASE)
 _HEADING = re.compile(r"^#{1,6}\s+")
 _ITEM = re.compile(r"^\s*[-*]\s+\[(?P<mark>[ xX])\]\s+(?P<body>.+?)\s*$")
@@ -57,21 +58,21 @@ def plan_file(turn: Turn) -> Path:
 @dataclass
 class Pushed:
     problem: str = ""  # why it could not be pushed
-    overtaken: bool = False  # another request changed the project's requirements at the same time
+    overtaken: bool = False  # another request changed the requirements or the design decisions at the same time
 
 
 async def push_context(rt: Runtime, context: Git, message: str) -> Pushed:
     """Commit the context repo and push what its main branch lacks.
 
-    Only the project's requirements have several writers. Where two change the same lines, the first to push wins, and the other is
+    Only the project's requirements and design decisions have several writers. Where two change the same lines, the first to push wins, and the other is
     told, so nothing disappears unseen and the plan still gets through.
     """
-    main = rt.project.repo(rt.project.context_repo).branch
+    main = rt.repo(rt.project.context_repo).branch
     await context.commit_all(message)
     ahead = await context("rev-list", "--count", f"origin/{main}..HEAD", check=False)
     if ahead.ok and ahead.output.strip() == "0":
         return Pushed()
-    mine = await context.file_at("HEAD", REQUIREMENTS)
+    mine = await _shared(context)
     pushed = await context.push(main)
     if not pushed.ok:
         # In a rebase, "ours" is what is already on main.
@@ -80,14 +81,18 @@ async def push_context(rt: Runtime, context: Git, message: str) -> Pushed:
         pushed = await context.push(main)
     if not pushed.ok:
         return Pushed(pushed.output.strip()[-300:])
-    return Pushed(overtaken=await context.file_at("HEAD", REQUIREMENTS) != mine)
+    return Pushed(overtaken=await _shared(context) != mine)
+
+
+async def _shared(context: Git) -> list[str | None]:
+    return [await context.file_at("HEAD", name) for name in (REQUIREMENTS, DECISIONS)]
 
 
 async def newest_plan(turn: Turn) -> str:
     """The manager's plan as it is now: it can change while a worker is at work."""
     if turn.context is None:
         return ""
-    main, path = turn.rt.project.repo(turn.rt.project.context_repo).branch, plan_path(turn.context.path, turn.plan_branch)
+    main, path = turn.rt.repo(turn.rt.project.context_repo).branch, plan_path(turn.context.path, turn.plan_branch)
     await turn.context("fetch", "-q", "origin", main, check=False)
     pushed = await turn.context.file_at(f"origin/{main}", path.relative_to(turn.context.path).as_posix())
     return pushed or (path.read_text() if path.is_file() else "")

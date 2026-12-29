@@ -1,6 +1,10 @@
 # project.yaml: the team (R13). Deployment settings go in the Helm values.yaml.
 project: __PROJECT__
 
+# VD works on every repo of this GitHub organization, new ones too (R52). It keeps its plans there in a private repo called
+# vd-context, which you create. Or leave this out and list the repos.
+# github_org: acme
+
 repos: []
 #  - name: backend
 #    url: github.com/you/backend
@@ -8,6 +12,10 @@ repos: []
 #    url: github.com/you/shared
 #  - name: context               # plans, specs and designs (R14)
 #    url: github.com/you/context
+
+# Until the PR bot is there (R40), you merge what the department builds. With this, VD does it itself, once a change passed its
+# checks and the code review.
+# merged_by: vd
 
 # shared_library: shared
 # context_repo: context
@@ -34,9 +42,34 @@ routes: []
 
 limits:
   max_depth: 3      # levels of managers
-  max_reports: 10   # agents a manager can have at work at once
+  max_reports: 10   # agents of one manager that have not reported back yet
+  max_agents: 6     # agents at work at once, over all requests and machines (R64)
 
-channels:
-  - adapter: slack
-    target: manager
-    credentials: slack-token   # a Kubernetes secret
+# Where people write to the department, besides `vd ask` (R31). The README says how to connect Slack.
+# channels:
+#   - adapter: slack
+#     target: manager            # the manager that gets the requests
+#     credentials: slack-token   # the Kubernetes secret with SLACK_BOT_TOKEN and SLACK_APP_TOKEN
+
+# Requests that start every day (R39). In a cluster `vd generate` makes a CronJob for each; on one machine its own
+# scheduler has to run `vd start-due` (see the README). This one removes unused code, one small pull request per repo.
+# schedules:
+#   - name: dead-code
+#     at: "02:00"                  # with the quotes
+#     time_zone: America/New_York
+#     target: manager
+#     slack_channel: C0123456789   # optional: the Slack channel where it gets a thread
+#     request: Have a worker do the dead-code job of the codebase-maintenance skill on each of our repos. Do not do it yourself.
+
+# What starts a request without anyone asking (R63): a check that fails on the main branch of a GitHub repo.
+# events:
+#   - when: main-fails
+#     target: manager
+#     slack_channel: C0123456789   # optional: the Slack channel where it gets a thread
+
+# Goals the department works through by itself, whenever it has room (R61). You keep the list with `vd backlog` or in Slack.
+# Work that starts by itself, schedules too, waits until tomorrow once the day has cost this much (R62).
+# daily_limit: {usd: 20, time_zone: America/New_York}
+# backlog:
+#   target: manager
+#   slack_channel: C0123456789   # optional: where a goal added in the terminal gets a thread

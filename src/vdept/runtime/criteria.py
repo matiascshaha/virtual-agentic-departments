@@ -28,7 +28,13 @@ async def check_criteria(turn: Turn) -> tuple[bool, str]:
     if not criteria:
         return False, "The plan has no run or review criteria. Add them to its '## Success criteria' checklist."
     lines, all_ok = [], True
-    prepared: dict[str, str | None] = {}
+    # Every repo first, because a command can use the other repos too, at ../<repo>.
+    names = dict.fromkeys(repo_of(turn, c) for c in criteria if c.kind == "run")
+    prepared = {
+        name: await check_out_main(turn.repos[name], turn.me.branch, turn.rt.repo(name).branch, turn.agent.name)
+        for name in names
+        if name in turn.repos
+    }
     for c in criteria:
         ok, detail = await _check_one(turn, c, prepared)
         all_ok &= ok
@@ -64,8 +70,6 @@ async def _check_one(turn: Turn, c: Criterion, prepared: dict[str, str | None]) 
         )
     if git is None:
         return False, f"repo {repo_name!r} is not in this workspace"
-    if repo_name not in prepared:
-        prepared[repo_name] = await check_out_main(git, turn.me.branch, turn.rt.repo(repo_name).branch, turn.agent.name)
     if prepared[repo_name]:
         return False, prepared[repo_name]
     result = await run_criterion(c, git)

@@ -547,12 +547,17 @@ choices they make, and the manager adds them. Two managers that write at once ar
 and nothing checks this either.
 
 **What must be tested is decided before the code is written (R59).** The manager lists the cases in
-plain words under `## Test cases` in its plan, grouped by piece of work, before it assigns a piece.
+plain words under `## Test cases` in its plan, grouped by piece of work, before it assigns a piece or builds it.
 It uses the `test-plan` skill, which a new department's manager has. The worker that builds a piece
 writes its tests and adds the cases it finds. The code review gets the newest plan and blocks a
-change that leaves out a case of its piece. Cases that need several pieces are under "Together". One
-worker writes their tests as the last piece, and the command that runs them is a success criterion.
+change that leaves out a case of its piece. Cases that need several pieces are under "Together". Their
+tests are written last, by one worker or the manager, and the command that runs them is a success criterion.
+It can use several repos: `check_criteria` first puts every repo that has a `run` criterion on main, next to each other.
 The runner does not check that the list is there: the prompts ask for it, and the review reads it.
+
+In the first trial with real agents (Dec 29, one run of `add-order-file` and one of `change-two-repos`), both
+passed for $1.98 together, and the review found a bug through a listed case. But one manager saved its list after
+the code, and the other tried its Together case only by hand. The instructions now rule out both; that is not tried yet.
 
 **"Done" is decided by evidence, not by a report.** The success criteria are a checklist:
 

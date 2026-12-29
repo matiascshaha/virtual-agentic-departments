@@ -276,11 +276,14 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "and make it one of your success criteria that it is on main. Do the same when a person corrects how the code is written, "
             "and end that line with '(from the person)'. Change a convention only on purpose, and write the reason in your plan.",
             "Decide what must be tested before any code is written. Open the test-plan skill first, then list the cases of each piece of "
-            "work under '## Test cases' in your plan, under the piece's name, and save the plan before you assign that piece or build it "
-            "yourself. The worker writes the tests, and the code review blocks a change that leaves out a case of its piece. Cases that "
-            "need several pieces go under 'Together': give their tests to one worker as the last piece, once the other pieces are on main, "
-            "and add the command that runs them to your success criteria. When a change does not alter what the software does, write that "
-            "instead of cases.",
+            "work under '## Test cases' in your plan, under the piece's name, and save the plan with update_plan. Only then assign that piece, "
+            "or write its code yourself: also for a small change, a list made after the code misses what the code missed. The worker writes "
+            "the tests, and the code review blocks a change that leaves out a case of its piece. When a change does not alter what the "
+            "software does, write that instead of cases.",
+            "Cases that need several pieces go under 'Together'. Each one needs a test that a success criterion runs on main; trying it once by "
+            "hand is not enough. Write those tests yourself or give them to one worker, as the last piece, once the other pieces are on main. "
+            "When the pieces are in separate repos, the command can use both: every repo that has a 'run' criterion is on main then, "
+            "next to the others at ../<repo>.",
             "You can make a small change yourself in repos/ and hand it in with open_pull_request, or hand work off: assign_task to a worker, "
             "delegate_scope to another manager for a sub-scope. Handing off pays when pieces can run in parallel or need their "
             "own context. Results, questions and failures come back as new messages.",

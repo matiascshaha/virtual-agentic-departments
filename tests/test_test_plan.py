@@ -44,3 +44,22 @@ async def test_a_change_without_a_test_for_a_planned_case_goes_back_to_its_worke
     assert "The day 31 case has no test." in worker_was_told[1]
     told["reviewer"] = asked[0].system_prompt
     assert [who for who, prompt in told.items() if "## Test cases" not in prompt] == []
+
+
+async def test_a_success_criterion_can_run_several_repos_together_on_main(department):
+    """The way to test a case that needs pieces in separate repos."""
+    log = []
+
+    async def manager(request, call):
+        (request.cwd / "repos" / "shared" / "draft.txt").write_text("not merged\n")
+        await call(
+            "update_plan",
+            markdown="## Success criteria\n\n- [ ] run backend: test ! -e ../shared/draft.txt\n- [ ] run shared: ls README.md\n",
+        )
+        log.append(await call("check_criteria"))
+        await call("finish", status="blocked", summary="checked")
+        return "ok"
+
+    rt, _ = make_runtime(department, {"manager": manager})
+    await run_request(rt)
+    assert log[0].startswith("All criteria met."), log[0]

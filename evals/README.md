@@ -158,7 +158,7 @@ a skill about splitting work:
 | `fix-three-small-things` | three pieces of a line or two | one agent |
 | `read-the-support-mail` | some 80,000 tokens of mail to read, a short answer, and then a feature that needs none of it | handing off the reading |
 
-The first round, one trial of each with and without the skill `parallelize-agents` (Dec 30, 2026, Opus 5.6): 8 of 8 passed in 1.5 to 7 minutes for
+The first round, one trial of each with and without an early version of the skill, then called `split-work` (agent-commons 5299443, Dec 30, 2026, Opus 5.6): 8 of 8 passed in 1.5 to 7 minutes for
 $0.65 to $2.63, and no manager started a worker. `add-ten-banks` had only three banks then. One agent built them in 6 minutes, so it has ten now. The other three show that managers leave small work whole. On `read-the-support-mail` they took the quotes out of the mails with a
 script, and then read the rest themselves.
 

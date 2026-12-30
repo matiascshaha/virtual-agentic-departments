@@ -173,6 +173,8 @@ Then `add-ten-banks` ran once as it is, and once with `also_ask` for a separate 
 
 - **Splitting did not pay off.** The manager planned for 4 minutes before the first worker, five of the ten waited 2 to 5 minutes for a place
   (`limits.max_agents` is 6), and each bank took 2 to 3 minutes to build, with its review and fixes on top. One agent needed 1.3 minutes a bank.
+- **The two did not do the same amount.** The workers wrote about 415 lines a bank, most of them tests, and the manager about 165. Each bank was
+  reviewed by itself, 22 reviews in all, and the manager's work had 2 reviews for everything. Both kinds of review found real bugs.
 - **Both trials count as failed, and the task was at fault.** The hidden tests used things that the banks' pages did not mention, such as an entry
   without a payee. With those inputs changed, the code of both passed 28 of 28. The pages say them now, and the tests are as they were. There
   has been no real run since.

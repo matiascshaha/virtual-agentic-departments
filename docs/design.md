@@ -546,6 +546,19 @@ and adds its choices before it saves the plan; `update_plan` shares both files. 
 choices they make, and the manager adds them. Two managers that write at once are handled as above,
 and nothing checks this either.
 
+**What must be tested is decided before the code is written (R59).** The manager lists the cases in
+plain words under `## Test cases` in its plan, grouped by piece of work, before it assigns a piece or builds it.
+It uses the `test-plan` skill, which a new department's manager has. The worker that builds a piece
+writes its tests and adds the cases it finds. The code review gets the newest plan and blocks a
+change that leaves out a case of its piece. Cases that need several pieces are under "Together". Their
+tests are written last, by one worker or the manager, and the command that runs them is a success criterion.
+It can use several repos: `check_criteria` first puts every repo that has a `run` criterion on main, next to each other.
+The runner does not check that the list is there: the prompts ask for it, and the review reads it.
+
+In the first trial with real agents (Dec 29, one run of `add-order-file` and one of `change-two-repos`), both
+passed for $1.98 together, and the review found a bug through a listed case. But one manager saved its list after
+the code, and the other tried its Together case only by hand. The instructions now rule out both; that is not tried yet.
+
 **"Done" is decided by evidence, not by a report.** The success criteria are a checklist:
 
 ```
@@ -722,11 +735,6 @@ design decisions are kept in a table (R66), not in a full design document. Still
 code that is not Python, how the system refuses changes to the conventions from other agents when
 all share one GitHub token, and how the checks in the code repos are protected.
 
-**A test plan before the code (R59) is specified, not built.** The manager is to list in its plan,
-with a skill, the cases that must be tested, for each piece and for the whole, before it assigns the
-work. The worker writes the tests, and the code review blocks a change that leaves a case without
-one. Today the worker decides what to test.
-
 **A department can work as a GitHub App (R54, partly built).** `vd github-token` runs outside the agents' containers and is
 the only part of VD that holds the App's private key. Every half hour it asks GitHub for a new one-hour token, limited to
 the repos in project.yaml, or to `github_org`, and to the permissions agents need, and replaces it in a file. Containers get that file's folder
@@ -847,7 +855,7 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d26"></a>D26 | [R5](requirements.md#r5), [R10](requirements.md#r10) | Copy skill folders and install pinned MCP packages during the image build. Read secrets from environment variables and run packaged servers inside the agent container. | Skills work across providers without contacting GitHub or needing a download token at task start. An agent's local servers share only its access. | Fetch skills at every task start in the cluster (replaced)<br>Claude Code plugin seed (CLAUDE_CODE_PLUGIN_SEED_DIR) for skills in images (not needed) |
 | <a name="d27"></a>D27 | [R10](requirements.md#r10) | Expose the SDK's WebFetch and WebSearch through `web: true` (Dec 11). | The SDK already supplies both operations. | A web MCP server (an MCP fetch server) (removed) |
 | <a name="d28"></a>D28 | [R10](requirements.md#r10) | Keep skills in the image. Defer per-user delivery over MCP. | The department shares skills. At the time of the decision the SDK could not load them from MCP. | Skills served over MCP (deferred) |
-| <a name="d29"></a>D29 | [R9](requirements.md#r9), [R12](requirements.md#r12), [R59](requirements.md#r59) | Plan to have managers list test cases with a skill before assignment. The author writes tests and adds missing cases (Dec 22). | A separate tester would need the manager's context. Having a second perspective on cases helps catch omissions shared by the code and its tests. | A tester agent writes the test plan (rejected)<br>The worker alone decides what to test (replaced) |
+| <a name="d29"></a>D29 | [R9](requirements.md#r9), [R12](requirements.md#r12), [R59](requirements.md#r59) | Managers list the test cases in the plan with the `test-plan` skill before assignment. The author writes tests and adds missing cases (Dec 22). | A separate tester would need the manager's context. Having a second perspective on cases helps catch omissions shared by the code and its tests. | A tester agent writes the test plan (rejected)<br>The worker alone decides what to test (replaced) |
 | <a name="d30"></a>D30 | [R33](requirements.md#r33), [R50](requirements.md#r50) | Trigger review in the runner for every change, including a manager's own work (Dec 19). | Review should happen even when the author forgets to request it. A change whose review cannot run, also after a second try, goes to the manager and opens no pull request by itself (Dec 23). | A review only where the manager thinks it is worth its cost (replaced) |
 | <a name="d31"></a>D31 | [R22](requirements.md#r22), [R50](requirements.md#r50) | Start a fresh read-only reviewer beside the author, with the task, plan and diff. Exclude the author's reasoning. | A manager reviewing its own plan can miss mistakes and delay workers. Local review avoids another machine and handoff. See [Claude Code review](https://claude.dev/blog/solving-code-review-at-anthropic/) (Oct 2026). | The manager reviews every change (rejected)<br>The code reviewer runs as its own role, on its own machine (rejected) |
 | <a name="d32"></a>D32 | [R40](requirements.md#r40), [R51](requirements.md#r51) | Reserve GitHub merges for a separate PR bot (Dec 19). A person merges until it is ready (Dec 21). | The same risk and approval rules apply regardless of who opened the PR. The old internal reviewer was removed Dec 21. Its [last version](https://github.com/matiascshaha/virtual-agentic-departments/tree/85d5ce1) remains available. | Managers merge to main (replaced) |

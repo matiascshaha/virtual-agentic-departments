@@ -368,8 +368,8 @@ def _update_plan(turn: Turn) -> ToolSpec:
 
     return ToolSpec(
         "update_plan",
-        "Replace your plan file with this markdown. Keep the '## Conventions' and the '## Success criteria' checklist in it. "
-        "A worker reads the plan when it starts, so save it before you assign the work. "
+        "Replace your plan file with this markdown. Keep the '## Conventions', the '## Test cases' and the '## Success criteria' "
+        "checklist in it. A worker reads the plan when it starts, so save it before you assign the work. "
         f"It also shares your changes to context/{DECISIONS}, so edit that first.",
         schema({"markdown": {"type": "string"}}),
         handler,

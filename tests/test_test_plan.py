@@ -6,8 +6,11 @@ import asyncio
 
 from conftest import make_runtime
 from test_code_review import PASS, reviewer
-from test_flow import TIMEOUT
+from test_flow import TIMEOUT, collect_until_final
+from test_many_agents import all_running
 from test_worker_mail import run_request, until_mail
+
+from vdept.channels.terminal import send_request
 
 CASE = "- A refund on day 31 → refused, and the order is unchanged"
 PLAN = f"# Plan\n\n## Test cases\n\n### refunds\n\n{CASE}\n"
@@ -72,7 +75,39 @@ async def test_a_worker_that_started_before_the_cases_were_listed_gets_them(depa
 
     rt, _ = make_runtime(department, {"manager": manager, "worker": worker})
     assert "got 1, then nothing" in await run_request(rt)
-    assert ["Sent the new test cases to worker-" in answer for answer in saved] == [False, True, False]
+    assert ["Sent what changed for them to worker-" in answer for answer in saved] == [False, True, False]
+
+
+async def test_a_convention_added_later_reaches_every_worker_at_work(department):
+    """A manager that passes it on by hand can leave out a worker that needs it (R38)."""
+    at_work, started, rule = asyncio.Event(), [], "- An entry that does not count is left out without checking its date"
+    plan = "# Plan\n\n## Conventions\n\n- Amounts are in cents\n"
+
+    async def manager(request, call):
+        if "A person sent a new request" in request.prompt:
+            await call("update_plan", markdown=plan)
+            for name in ("one", "two"):
+                await call("assign_task", role="worker", task=f"Add {name}", repos=["backend"], files=[f"backend/{name}.py"])
+            await asyncio.wait_for(at_work.wait(), TIMEOUT)
+            await call("update_plan", markdown=f"{plan}{rule}\n")
+        elif len(got) == 2:
+            await call("finish", status="blocked", summary="seen")
+        return "ok"
+
+    async def worker(request, call):
+        started.append(request)
+        if len(started) == 2:
+            at_work.set()
+        got.append(await until_mail(request, rule))
+        await call("finish_task", status="done", summary="done")
+        return "done"
+
+    got: list[str] = []
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker})
+    async with all_running(rt, copies=2):
+        request = await send_request(rt.backend, rt.names, "manager", "x")
+        await asyncio.wait_for(collect_until_final(rt, request), TIMEOUT)
+    assert len(got) == 2 and all("Amounts are in cents" in mail and "test cases" not in mail for mail in got)
 
 
 async def test_a_success_criterion_can_run_several_repos_together_on_main(department):

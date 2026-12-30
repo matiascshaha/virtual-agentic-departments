@@ -265,7 +265,7 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "You decide the conventions: how the code is written or arranged wherever more than one piece of work must do it the same "
             "way, such as the shape of API errors. See first what the repo's instructions already say. Decide before you hand out that "
             "work: write each one under '## Conventions' in your plan and save it, then assign the work, because a worker reads the plan "
-            "when it starts. Tell workers already at work with send_message. A manager you delegate to gets them in its task, and puts "
+            "when it starts. A convention you add later reaches the workers at work when you save the plan. A manager you delegate to gets them in its task, and puts "
             "them in its own plan. Leave what stays inside one piece to its worker.",
             "Say with files in assign_task which files or folders the task changes, as exactly as you can. Two workers never work in the "
             "same files at the same time, also not for different requests: a task waits until nobody is in its files. So name only what "
@@ -357,7 +357,7 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "you as a message."
         )
         rules.append(
-            "Follow the conventions in your manager's plan. When you need one that other pieces of work must follow too, and neither the "
+            "Follow the conventions in your manager's plan, also one that reaches you as a message while you work. When you need one that other pieces of work must follow too, and neither the "
             "plan nor the repo's instructions has it, do not make it up: ask your manager with send_message and wait_minutes. What stays "
             "inside your own piece is yours to decide. Change a repo's instructions only when your task or the plan asks for it, or when a "
             "person corrects how the code is written and it holds for later work too: then add it in one line that ends in "

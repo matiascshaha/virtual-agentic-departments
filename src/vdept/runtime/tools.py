@@ -386,30 +386,37 @@ def _update_plan(turn: Turn) -> ToolSpec:
                 f"{saved}, but workers cannot read it yet, because the push failed: {pushed.problem}\n"
                 "It is tried again at the end of this turn."
             )
-        told = await _tell_the_cases(turn, before, path.read_text())
-        news = f" Sent the new test cases to {', '.join(told)}." if told else ""
+        told = await _tell_what_changed(turn, before, path.read_text())
+        news = f" Sent what changed for them to {', '.join(told)}." if told else ""
         return f"{saved} and pushed: a worker that starts now reads it.{news}" + (f" {OVERTAKEN}" if pushed.overtaken else "")
 
     return ToolSpec(
         "update_plan",
         "Replace your plan file with this markdown. Keep the '## Conventions', the '## Test cases' and the '## Success criteria' "
         "checklist in it. A worker reads the plan when it starts, so save the pieces and the conventions before you assign the work. Workers "
-        "at work get the test cases as a message when they change. "
+        "at work get the conventions and the test cases as a message when these change, so do not send those yourself. "
         f"It also shares your changes to context/{DECISIONS}, so edit that first.",
         schema({"markdown": {"type": "string"}}),
         handler,
     )
 
 
-async def _tell_the_cases(turn: Turn, before: str, after: str) -> list[str]:
-    """Send the plan's test cases to the workers at work when they changed: these read the plan before (R59)."""
-    cases = section(after, "test cases")
-    if not cases or cases == section(before, "test cases"):
+SHARED_IN_A_PLAN = {
+    "conventions": "The conventions in the plan are now these. Change what you already wrote where it breaks one:",
+    "test cases": "The test cases in the plan are now these. Those of your piece are yours to test:",
+}
+
+
+async def _tell_what_changed(turn: Turn, before: str, after: str) -> list[str]:
+    """Send the workers at work what changed in the plan's conventions and test cases: they read the plan before that (R38, R59)."""
+    now = {title: section(after, title) for title in SHARED_IN_A_PLAN}
+    news = [f"{says}\n\n{now[title]}" for title, says in SHARED_IN_A_PLAN.items() if now[title] and now[title] != section(before, title)]
+    if not news:
         return []
     team = await turn.rt.records.team(turn.me.id)
     at_work = [m.agent for m in team if m.is_open and m.agent.status == "working" and not turn.rt.registry.is_manager(m.agent.role)]
     for agent in at_work:
-        await _send(turn, agent.id, f"The test cases in the plan are now these. Those of your piece are yours to test:\n\n{cases}")
+        await _send(turn, agent.id, "\n\n".join(news))
     return [agent.id for agent in at_work]
 
 

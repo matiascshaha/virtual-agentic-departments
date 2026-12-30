@@ -13,6 +13,7 @@ Each entry is some lines, and a line with only `^` ends it. The first character 
 
 - The text is the payee. With a memo it is the payee, a space, and the memo in round brackets: `Corner bakery (Rolls)`.
 - With a check number it begins with `Check 104: `.
+- An entry can have no payee and no memo. That part of the text is then empty, without a space at the end: `Check 104:`.
 - A split entry becomes one entry for each part. Its text is the payee and the part's memo, in the same way. When the parts do not add up
   to `T`, the file is bad.
 - Entries whose `T` is zero are notes. Leave them out.

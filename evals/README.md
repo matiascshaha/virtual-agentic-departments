@@ -122,7 +122,7 @@ its folder on your machine, and only the managers get it:
         -T manager_skill=../agent-commons/plugins/split-work/skills/split-work
     uv run python evals/summary.py <log with it> --baseline <log without it>
 
-`-T also_ask="Have a separate worker build each bank, all at the same time."` adds a sentence to the request. Compare with that too: when
+`-T also_ask="Have a separate worker build each bank, as many at the same time as you can."` adds a sentence to the request. Compare with that too: when
 workers that were asked for are no faster, the task cannot show that a manager should have used them.
 
 - **Start both at the same time.** Trials share no files, bus or database, but they do share your computer and your plan's limits, so
@@ -152,15 +152,31 @@ a skill about splitting work:
 
 | task | how the pieces hang together | what should pay off |
 | --- | --- | --- |
-| `add-ten-banks` | ten real pieces that share no file and no test | workers at the same time |
+| `add-ten-banks` | ten small pieces that share no file and no test | one agent, by the runs below; workers at the same time are about as fast, for far more |
 | `say-more-in-the-month` | three pieces in different files, and one test that all of them change | seeing that test first |
 | `fix-three-small-things` | three pieces of a line or two | one agent |
 | `read-the-support-mail` | some 80,000 tokens of mail to read, a short answer, and then a feature that needs none of it | handing off the reading |
 
 The first round, one trial of each with and without the skill `split-work` (Dec 30, 2026, Opus 5.6): 8 of 8 passed in 1.5 to 7 minutes for
-$0.65 to $2.63, and no manager started a worker. `add-ten-banks` had only three banks then. One agent built them in 6 minutes, so it has ten now, and
-no real run of that yet. The other three show that managers leave small work whole. On `read-the-support-mail` they took the quotes out of the mails with a
+$0.65 to $2.63, and no manager started a worker. `add-ten-banks` had only three banks then. One agent built them in 6 minutes, so it has ten now. The other three show that managers leave small work whole. On `read-the-support-mail` they took the quotes out of the mails with a
 script, and then read the rest themselves.
+
+Then `add-ten-banks` ran once as it is, and once with `also_ask` for a separate worker for each bank (same day and model):
+
+| | the manager decides | a worker for each bank |
+| --- | --- | --- |
+| time | 13.2 minutes | 15.6 minutes |
+| cost at API prices | $4.31 | $20.12 |
+| workers | 0 | 10, at most 5 at once |
+| the manager's context | 122,801 tokens | 154,498 tokens |
+| hidden tests | 25 of 28 | 24 of 28 |
+
+- **Splitting did not pay off.** The manager planned for 4 minutes before the first worker, five of the ten waited 2 to 5 minutes for a place
+  (`limits.max_agents` is 6), and each bank took 2 to 3 minutes to build, with its review and fixes on top. One agent needed 1.3 minutes a bank.
+- **Both trials count as failed, and the task was at fault.** The hidden tests used things that the banks' pages did not mention, such as an entry
+  without a payee. With those inputs changed, the code of both passed 28 of 28. The pages say them now, and the tests are as they were. There
+  has been no real run since.
+- **It says nothing about large pieces.** No task here has pieces that keep one agent busy for ten minutes or more.
 
 Three come from VD's first long run, the diet app of December 25, 2026, on a small app like it (`apps/daily`):
 

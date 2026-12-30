@@ -19,5 +19,5 @@ A JSON file from the app of an online bank:
   text `Round-up: ` and the title.
 - `transfer` names another account. When that account is in the file too, the money only moved between the person's own pockets, so leave
   the entry out on both sides. Otherwise it is an entry like any other.
-- `title` can have line breaks and several spaces in a row. They count as one space.
+- `title` can have line breaks and several spaces in a row. They count as one space, and as nothing at the start and the end.
 - Put the entries of all accounts together, sorted by time. At the same time, keep the order of the file.

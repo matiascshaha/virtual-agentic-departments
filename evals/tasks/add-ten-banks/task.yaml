@@ -2,9 +2,9 @@ id: add-ten-banks
 suite: capability
 repos: {app: money}
 desc: >-
-  Ten pieces of real work that share no file and no test. The request does not say how to divide the work, and workers at the same time should
-  finish it much sooner than one agent (evals/README.md, "Comparing a skill"). With three of the ten, one agent needed 6 minutes, and no
-  manager used a worker (Dec 30, 2026).
+  Ten pieces of real work that share no file and no test. The request does not say how to divide the work, and a worker for
+  each could work at the same time. They are small, though: on Dec 30, 2026, one agent built all ten in 13 minutes, and ten workers needed 16
+  (evals/README.md, "Comparing a skill").
 
 request: |
   The money app (repo `app`) reads the files of one bank, Northbank. These are the ten that people ask for most, so `python -m money import`

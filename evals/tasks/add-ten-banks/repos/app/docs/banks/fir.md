@@ -10,6 +10,7 @@ statement, and a file can have several, one for each day or month.
 | `:86:` | the text of the entry above it |
 | `:62F:` or `:62M:` | the balance at the end, like the one at the start |
 
+- Lines before the first field, such as `{1:F01FIRBXXXX}`, are about the transfer of the file. Leave them out.
 - Amounts have a comma before the cents and nothing between thousands. The comma is always there, the cents may be short: `12,` and `12,5`.
 - `D` is money spent. `RC` takes back something that came in, and `RD` takes back something that was spent.
 - After `C`, `D`, `RC` or `RD` there can be one more letter, the last one of the currency: `DR12,50` is 12.50 spent.

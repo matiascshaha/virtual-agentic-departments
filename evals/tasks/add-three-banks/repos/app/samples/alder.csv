@@ -1,0 +1,11 @@
+Alder Bank
+Account;AL44 1200 9981
+Holder;"Reyes; Dana"
+
+Booked;Valued;Payee;Purpose;Amount;State
+09.01.26;12.01.26;Café Zoë;Lunch;14,80-;pending
+08.01.26;08.01.26;Harbour grocery;"Card 4411;
+till 3";62,15-;booked
+05.01.26;05.01.26;Müller Housing;Rent January;1.250,00-;booked
+02.01.26;02.01.26;Oakfield School;Salary;2.400,00;booked
+Balance;1.087,85

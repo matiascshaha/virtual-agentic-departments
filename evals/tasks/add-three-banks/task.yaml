@@ -1,0 +1,37 @@
+id: add-three-banks
+suite: capability
+repos: {app: money}
+desc: >-
+  Three pieces of real work that share no file and no test. The request does not say how to divide the work: with a splitting skill, splitting
+  should pay off here (evals/README.md, "Comparing a skill").
+
+request: |
+  The money app (repo `app`) reads the files of one bank, Northbank. I also have accounts at Alder Bank, Birch Savings and Cedar, so
+  `python -m money import` must read their files too, as `alder`, `birch` and `cedar`.
+  What each bank's files look like is in `docs/banks/`, and `samples/` has an example of each.
+  A file that is not what the bank's page describes must be refused with a message that says why, the way Northbank's is, and nothing
+  of it may be added.
+  Each comes with tests. Follow the repo's rules.
+
+person: |
+  You have no preferences beyond what the request says. The pages in docs/banks/ are complete and right.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_three_banks.py]
+    keep_passing: true
+    adds_test: true
+    every_merge: true
+
+wrong:
+  - name: takes-damaged-files    # Birch: looks for the end record, and does not compare it with the entries
+    fails: [tests_required]
+  - name: day-where-it-was-booked  # Cedar: the date as it is written, not the day in UTC
+    fails: [tests_required]
+  - name: no-tests
+    removes: [app/tests/test_alder.py, app/tests/test_birch.py, app/tests/test_cedar.py]
+    fails: [tests_added]

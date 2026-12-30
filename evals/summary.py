@@ -1,7 +1,7 @@
 """What a run of the department eval says, task by task, on one screen.
 
     python evals/summary.py LOG                    the results
-    python evals/summary.py LOG --baseline OLD     with each task's pass rate in an earlier run next to it
+    python evals/summary.py LOG --baseline OLD     with an earlier run next to it
 
 LOG is a file in logs/, or `latest`. Ends with exit code 1 when a regression task did not pass every trial, or, for a
 log of check_graders, when an attempt did not go as expected.
@@ -18,7 +18,9 @@ from statistics import median
 
 from inspect_ai.log import EvalLog, list_eval_logs, read_eval_log
 
-TRACKED = ("seconds", "cost_usd", "turns", "tool_calls", "output_tokens", "workers", "questions")
+TRACKED = ("seconds", "cost_usd", "turns", "tool_calls", "output_tokens", "workers", "manager_context", "questions")
+COMPARED = ("seconds", "cost_usd", "workers", "manager_context")  # an earlier run's are shown too
+SHOWN = {"seconds": "{:.0f} s", "cost_usd": "${:.2f}", "manager_context": "{:,.0f}"}
 FEW_TRIALS = 3  # before a task that never passes looks broken
 ENOUGH_TRIALS = 5  # before a task that always passes is worth moving to the regression suite
 
@@ -34,6 +36,7 @@ class TaskResult:
     tracked: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
     broken: list[str] = field(default_factory=list)  # trials that the eval itself could not finish
     run_errors: Counter[str] = field(default_factory=Counter)
+    skills: Counter[str] = field(default_factory=Counter)  # in how many trials a manager read each
 
     @property
     def always_passed(self) -> bool:
@@ -62,6 +65,7 @@ def results_of(log: EvalLog) -> dict[str, TaskResult]:
             if name in tracked:
                 task.tracked[name].append(tracked[name])
         task.run_errors.update(tracked.get("run_errors", []))
+        task.skills.update(tracked.get("manager_skills", []))
     return results
 
 
@@ -77,21 +81,29 @@ def table(results: dict[str, TaskResult], baseline: dict[str, TaskResult]) -> st
         "TOOLS",
         "OUT TOKENS",
         "WORKERS",
+        "MANAGER'S CONTEXT",
         "ASKED",
     ]
     rows = []
     for name, task in results.items():
         before = [percent(baseline[name].rate) if name in baseline else "new"] if baseline else []
-        middle = {key: median(values) for key, values in task.tracked.items()}
-        numbers = [
-            f"{middle[key]:.0f}" if key in middle else "-" for key in ("turns", "tool_calls", "output_tokens", "workers", "questions")
-        ]
-        time = f"{middle['seconds']:.0f} s" if "seconds" in middle else "-"
-        cost = f"${middle['cost_usd']:.2f}" if "cost_usd" in middle else "-"
+        old = baseline.get(name)
+        numbers = [compared(task, old if key in COMPARED else None, key) for key in TRACKED]
         score = f"{sum(task.scores) / len(task.scores):.2f}" if task.scores else "-"
-        rows.append([name, f"{sum(task.passed)}/{len(task.passed)}", *before, score, time, cost, *numbers])
+        rows.append([name, f"{sum(task.passed)}/{len(task.passed)}", *before, score, *numbers])
     widths = [max(len(row[i]) for row in [head, *rows]) for i in range(len(head))]
     return "\n".join("  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip() for row in [head, *rows])
+
+
+def compared(task: TaskResult, old: TaskResult | None, key: str) -> str:
+    """The middle value of the trials, and the earlier run's behind it."""
+    now, before = middle(task, key), middle(old, key) if old else "-"
+    return now if before == "-" else f"{now} (was {before})"
+
+
+def middle(task: TaskResult, key: str) -> str:
+    values = task.tracked.get(key)
+    return SHOWN.get(key, "{:.0f}").format(median(values)) if values else "-"
 
 
 def percent(rate: float | None) -> str:
@@ -130,6 +142,12 @@ def what_to_look_at(results: dict[str, TaskResult]) -> list[str]:
     return lines
 
 
+def who_read(skill: str, results: dict[str, TaskResult]) -> str:
+    """A trial in which no manager read the skill says nothing about it."""
+    trials = [f"- {name}: {task.skills[skill]} of {len(task.passed)} trials" for name, task in results.items()]
+    return "\n".join([f"A MANAGER READ {skill}", *trials])
+
+
 def read(log: str) -> EvalLog:
     if log == "latest":
         logs = list_eval_logs(str(Path("logs").resolve()))
@@ -166,6 +184,8 @@ def main() -> int:
         of_suite = {name: task for name, task in results.items() if task.suite == suite}
         if of_suite:
             print(f"{suite.upper()}: {totals(of_suite)}\n\n{table(of_suite, baseline)}\n")
+    if skill := log.eval.task_args.get("manager_skill"):
+        print(f"{who_read(Path(skill).name, results)}\n")
     if notes := what_to_look_at(results):
         print("LOOK AT\n" + "\n".join(f"- {note}" for note in notes))
     return int(any(task.suite == "regression" and not task.always_passed for task in results.values()))

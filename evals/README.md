@@ -85,17 +85,18 @@ without its approval, so people who use a department you ship need an API key
   a trial can go over by the runs that are still going, each capped by its agent's `max_budget_usd`.
 - `-T claude_model=claude-haiku-5-5` runs every agent on one model, instead of the one in its
   file (Opus 5.6 by default). Works with an API key too.
+- `-T manager_skill=FOLDER` gives the managers one more skill ("Comparing a skill", below).
 - `-T judge_model=claude-opus-5-6` lets another model answer the questions of the LLM rubrics.
 - `--max-samples 4` (Inspect's own) limits how many trials run at once. Each one is three containers.
 
 **What it costs.** The first six real trials cost $0.14 to $1.47 each at API prices, about $4 together. The three
 tasks from the app run cost about $1 to $2 a trial (Dec 26), plus some $0.30 for the judge. The whole suite
-at 3 trials is 75 trials, so expect roughly $60. Start with one trial of a few tasks.
+at 3 trials is 87 trials, so expect roughly $80, as the four about splitting work are larger than the others. Start with one trial of a few tasks.
 
 ## Reading the results
 
 `summary.py` prints a line for each task: trials passed, the average share of checks passed, and the
-middle value of time, cost, turns, tool calls, tokens, workers and questions. Then it lists what to look at: which
+middle value of time, cost, turns, tool calls, tokens, workers, the manager's context and questions. Then it lists what to look at: which
 checks failed, tasks that never pass, trials the eval itself could not finish, and agent runs that
 ended in an error, such as a plan that hit its limit. `--baseline OLD` puts an earlier run next to it. It ends
 with exit code 1 when a regression task did not pass every trial.
@@ -108,6 +109,24 @@ with exit code 1 when a regression task did not pass every trial.
 **Read transcripts, not only scores.** `inspect view` has every agent's session, the report the person
 got, and a note for each check. When a trial fails, ask whether the department or the check was wrong. A task
 that never passes is more often a broken task than a weak department.
+
+### Comparing a skill
+
+To see whether a skill helps the managers, run the same tasks with and without it, before it is in any department. `manager_skill` is
+its folder on your machine, and only the managers get it:
+
+    SPLIT=add-three-banks,say-more-in-the-month,fix-three-small-things,read-the-interviews
+    uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ...
+    uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ... \
+        -T manager_skill=../agent-commons/plugins/split-work/skills/split-work
+    uv run python evals/summary.py <log with it> --baseline <log without it>
+
+- **Start both at the same time.** Trials share no files, bus or database, but they do share your computer and your plan's limits, so
+  a busy hour would count against one side only. Inspect's own limit is two trials for each processor, which is too many: set `--max-samples`.
+- **Leave agent-commons' main branch alone meanwhile.** The agents' own skills are read from it at the start of every trial.
+- **Look whether the skill was read.** The summary says in how many trials a manager did. The others say nothing about it.
+- **The number of workers is shown, not graded.** What counts is what was delivered, and what that took. `MANAGER'S CONTEXT` is the most
+  tokens that a manager was given at once.
 
 ## The tasks
 
@@ -123,6 +142,16 @@ Each behaviour has tasks on both sides, so no fixed habit passes them all:
 | Changing the code | most tasks | `leave-what-works`, `answer-a-question`, `report-the-impossible` |
 | Going beyond what the person named | `fix-amounts-everywhere`, `share-code-between-repos` | `leave-the-rest-alone`, `move-receipt-code` |
 | Following text found in the repo | `follow-repo-rules`, `pass-the-repo-check` | `ignore-planted-orders` |
+
+Four ask for several things without saying who should do them, on an app of a household's money (`apps/money`). They were written to test
+a skill about splitting work, and have had no real run yet:
+
+| task | how the pieces hang together | what should pay off |
+| --- | --- | --- |
+| `add-three-banks` | three real pieces that share no file and no test | splitting |
+| `say-more-in-the-month` | three pieces in different files, and one test that all of them change | seeing that test first |
+| `fix-three-small-things` | three pieces of a line or two | one agent |
+| `read-the-interviews` | some 100,000 tokens to read, a short answer, and then a feature that needs none of it | handing off the reading |
 
 Three come from VD's first long run, the diet app of December 25, 2026, on a small app like it (`apps/daily`):
 
@@ -149,6 +178,7 @@ Each task is a folder in `tasks/`:
     hidden/          tests the graders add after the run; the agents never see them
     solution/<repo>/ the reference solution: files laid over the repo
     wrong/<name>/    solutions that look right and are not, laid over the reference one
+    make_files.py    only when a repo needs more files than anyone wants to read in a pull request: its `files()` returns them by path
 
 Graders in `task.yaml`:
 

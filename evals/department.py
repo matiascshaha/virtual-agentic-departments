@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import shlex
 import time
 from collections.abc import Awaitable, Callable
@@ -42,6 +43,7 @@ HERE = Path(__file__).parent
 TASKS = HERE / "tasks"
 APPS = HERE / "apps"
 DEPT = "/srv/dept"
+SKILLS = "/task/skills"
 NATS = "nats://nats:4222"
 OUTBOX = "/tmp/outbox.jsonl"  # what the department sent the person
 RUN_LOG = "/tmp/vd-run.log"
@@ -62,17 +64,22 @@ def department(
     claude_model: str | None = None,
     plan: bool = False,
     judge_model: str = JUDGE,
+    manager_skill: str | None = None,
 ) -> Task:
     """trials: attempts per task. tasks: comma-separated task ids. suite: regression or capability.
     minutes, max_usd: what the department may take per trial. claude_model: the model every agent uses,
     instead of the one in its file. agent_models, plan: see run_department and run_on_plan. judge_model: answers the
-    questions of `llm_rubric`, unless no model runs at all."""
+    questions of `llm_rubric`, unless no model runs at all. manager_skill: the folder of one more skill for the managers, to
+    compare them with and without it."""
     if plan and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         raise ValueError("plan=true needs CLAUDE_CODE_OAUTH_TOKEN; `claude setup-token` creates one (evals/README.md)")
     limits = Limits(minutes, max_usd)
     return Task(
-        dataset=MemoryDataset([sample(spec) for spec in load_specs(tasks, suite)]),
-        solver=[setup(claude_model), run_on_plan(limits, claude_model or PLAN_PERSON) if plan else run_department(limits, agent_models)],
+        dataset=MemoryDataset([sample(spec, manager_skill=manager_skill) for spec in load_specs(tasks, suite)]),
+        solver=[
+            setup(claude_model, manager_skill),
+            run_on_plan(limits, claude_model or PLAN_PERSON) if plan else run_department(limits, agent_models),
+        ],
         scorer=graders(judge_model if plan or agent_models else None),
         sandbox=("docker", str(HERE / "environment" / ("compose.plan.yaml" if plan else "compose.yaml"))),
         epochs=Epochs(trials, ["mean", f"pass_at_{trials}", f"pass_k_{trials}"]),
@@ -112,13 +119,20 @@ def attempts_of(spec: dict) -> list[dict]:
     return [reference, {"name": "nothing", "fails": "any"}, *wrong]
 
 
-def sample(spec: dict, attempt: dict | None = None) -> Sample:
-    """Each repo starts as one of evals/apps/, with the task's own files over it."""
+def sample(spec: dict, attempt: dict | None = None, manager_skill: str | None = None) -> Sample:
+    """Each repo starts as one of evals/apps/, with the task's own files over it, and what its make_files.py makes."""
     folder = Path(spec["folder"])
     files = {}
     for repo, app in spec["repos"].items():
         for source in (APPS / app, folder / "repos" / repo):
             files |= {f"/task/repos/{repo}/{path}": str(source / path) for path in files_in(source)}
+    if (folder / "make_files.py").exists():
+        files |= {f"/task/repos/{path}": text for path, text in runpy.run_path(str(folder / "make_files.py"))["files"]().items()}
+    if manager_skill:
+        skill = Path(manager_skill).resolve()
+        if not (skill / "SKILL.md").is_file():
+            raise ValueError(f"manager_skill: there is no SKILL.md in {skill}")
+        files |= {f"{SKILLS}/{skill.name}/{path}": str(skill / path) for path in files_in(skill)}
     metadata = {"spec": spec, "folder": spec["folder"], "suite": spec["suite"]}
     name = spec["id"]
     if attempt:
@@ -134,11 +148,13 @@ def files_in(folder: Path) -> list[Path]:
 
 
 @solver
-def setup(claude_model: str | None = None) -> Solver:
+def setup(claude_model: str | None = None, manager_skill: str | None = None) -> Solver:
     async def solve(state: TaskState, generate: Generate) -> TaskState:
         options = f" --model {shlex.quote(claude_model)}" if claude_model else ""
         if library := state.metadata["spec"].get("shared_library"):
             options += f" --shared-library {library}"
+        if manager_skill:
+            options += f" --manager-skill {SKILLS}/{Path(manager_skill).resolve().name}"
         state.metadata["start"] = json.loads((await must(f"python /opt/evals/setup_trial.py /task/repos{options}")).splitlines()[-1])
         await must(f"vd validate --path {DEPT}")
         return state

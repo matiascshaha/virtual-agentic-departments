@@ -368,6 +368,7 @@ A new department's manager also starts with two more skills: `requirements-doc`,
 ```yaml
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/requirements-doc/skills/requirements-doc
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/test-plan/skills/test-plan
+  - https://github.com/matiascshaha/agent-commons/tree/main/plugins/parallelize-agents/skills/parallelize-agents
 ```
 
 The first `vd` command that sees a link records its exact commit in `vd.lock`. Keep that file in git:

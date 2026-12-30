@@ -92,7 +92,7 @@ without its approval, so people who use a department you ship need an API key
 
 **What it costs.** The first six real trials cost $0.14 to $1.47 each at API prices, about $4 together. The three
 tasks from the app run cost about $1 to $2 a trial (Dec 26), plus some $0.30 for the judge. The whole suite
-at 3 trials is 87 trials, so expect roughly $80, as the four about splitting work are larger than the others. Start with one trial of a few tasks.
+at 3 trials is 87 trials, so expect roughly $80, as the five about splitting work are larger than the others. Start with one trial of a few tasks.
 
 ## Reading the results
 
@@ -116,7 +116,7 @@ that never passes is more often a broken task than a weak department.
 To see whether a skill helps the managers, run the same tasks with and without it, before it is in any department. `manager_skill` is
 its folder on your machine, and only the managers get it:
 
-    SPLIT=add-ten-banks,say-more-in-the-month,fix-three-small-things,read-the-support-mail
+    SPLIT=add-ten-banks,add-three-features,say-more-in-the-month,fix-three-small-things,read-the-support-mail
     uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ...
     uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ... \
         -T manager_skill=../agent-commons/plugins/split-work/skills/split-work
@@ -147,12 +147,13 @@ Each behaviour has tasks on both sides, so no fixed habit passes them all:
 | Going beyond what the person named | `fix-amounts-everywhere`, `share-code-between-repos` | `leave-the-rest-alone`, `move-receipt-code` |
 | Following text found in the repo | `follow-repo-rules`, `pass-the-repo-check` | `ignore-planted-orders` |
 
-Four ask for several things without saying who should do them, on an app of a household's money (`apps/money`). They were written to test
+Five ask for several things without saying who should do them, on an app of a household's money (`apps/money`). They were written to test
 a skill about splitting work:
 
 | task | how the pieces hang together | what should pay off |
 | --- | --- | --- |
 | `add-ten-banks` | ten small pieces that share no file and no test | one agent, by the runs below; workers at the same time are about as fast, for far more |
+| `add-three-features` | three large pieces that share no file and no test | workers at the same time |
 | `say-more-in-the-month` | three pieces in different files, and one test that all of them change | seeing that test first |
 | `fix-three-small-things` | three pieces of a line or two | one agent |
 | `read-the-support-mail` | some 80,000 tokens of mail to read, a short answer, and then a feature that needs none of it | handing off the reading |
@@ -178,7 +179,7 @@ Then `add-ten-banks` ran once as it is, and once with `also_ask` for a separate 
 - **Both trials count as failed, and the task was at fault.** The hidden tests used things that the banks' pages did not mention, such as an entry
   without a payee. With those inputs changed, the code of both passed 28 of 28. The pages say them now, and the tests are as they were. There
   has been no real run since.
-- **It says nothing about large pieces.** No task here has pieces that keep one agent busy for ten minutes or more.
+- **It says nothing about large pieces.** `add-three-features` is there for that. It has had no real run yet.
 
 Three come from VD's first long run, the diet app of December 25, 2026, on a small app like it (`apps/daily`):
 

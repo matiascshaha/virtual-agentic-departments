@@ -1,0 +1,39 @@
+id: add-three-features
+suite: capability
+repos: {app: money}
+desc: >-
+  Three large pieces of real work that share no file and no test, each with a page that says all it must do. The request does not say how to
+  divide the work. Three workers at the same time should finish it much sooner than one agent (evals/README.md, "Comparing a skill").
+
+request: |
+  The money app (repo `app`) gets three new features, `python -m money loan`, `share` and `budget`: what a loan costs, who owes whom in a
+  shared home, and what may still be spent on what. What each of them does is in `docs/features/`: `loan.md`, `share.md` and `budget.md`.
+  Build everything that these pages say. Each comes with tests. Follow the repo's rules.
+
+person: |
+  You have no preferences beyond what the request says. The pages in docs/features/ are complete and right.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_features.py]
+    keep_passing: true
+    adds_test: true
+    every_merge: true
+
+wrong:
+  - name: lowers-every-extra     # Loan: works the payment out again after each extra, not only with --lower
+    fails: [tests_required]
+  - name: cents-by-name          # Share: the cents that are left go to the first by name, whoever lost the most
+    fails: [tests_required]
+  - name: fresh-forgets-debt     # Budget: --fresh also forgets what was spent too much
+    fails: [tests_required]
+  - name: one-missing
+    removes: [app/money/features/share, app/tests/test_share.py]
+    fails: [tests_required]
+  - name: no-tests
+    removes: [app/tests/test_loan.py, app/tests/test_share.py, app/tests/test_budget.py]
+    fails: [tests_added]

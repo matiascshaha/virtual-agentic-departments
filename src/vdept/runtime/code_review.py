@@ -52,7 +52,12 @@ unless the change depends on it. The repo's own checks already passed; do not re
 
 Give evidence for each: the line of the task or plan that is not done, or the file and line of the code. If you are not
 sure it is a problem, it is not one. That includes what you cannot see from here, such as an error that only some versions of a
-language or a library have: find out which one is installed, and when it does not happen there or you cannot tell, make it a suggestion. Report each kind of problem once, with every place where it happens.
+language or a library have: find out which one is installed, and when it does not happen there or you cannot tell, make it a
+suggestion. The words of an error that comes from the language or a library differ between versions too, so a test does not have to
+compare them.
+
+Report everything that blocks at once, because every further review costs minutes. So go through the cases of this piece in the plan one by
+one, and through every changed file, before you answer. Report each kind of problem once, with every place where it happens.
 
 Anything smaller that no rule covers, such as a cleaner way to write something, is a suggestion: it never blocks. Do not comment on
 formatting; the repo's own checks do that. Whether the change is safe to merge is decided later, by another review.
@@ -151,7 +156,9 @@ def question_for(task: Task, plan: str, diff: str, earlier: list[Problem], check
     if earlier:
         parts.append(
             _tagged("earlier_problems", "\n".join(f"- {p.kind}: {p.what} ({p.evidence})" for p in earlier))
-            + "\nThe last review found these. Check whether they are fixed, and do not report again what is."
+            + "\nThe last review found these. Check whether they are fixed, and do not report again what is. It read the whole "
+            "change, so what it did not report blocks now only when the software does something wrong, or when the fix brought it in. Any other "
+            "gap in the tests or broken rule that you find now is a suggestion."
         )
     if reply:
         parts.append(

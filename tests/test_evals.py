@@ -266,3 +266,9 @@ def test_the_log_says_which_skills_were_read_and_how_full_the_context_was():
     ]
     assert report.skills_read(entries) == ["split-work"]
     assert report.largest_context(entries) == 905
+
+
+def test_a_sentence_with_a_comma_can_be_added_to_the_request():
+    """Inspect splits the value of an option at its commas."""
+    samples = department.department(tasks="add-ten-banks", also_ask=["Use workers", " all at once."]).dataset
+    assert samples[0].input.endswith("Follow the repo's rules.\nUse workers, all at once.")

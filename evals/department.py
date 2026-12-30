@@ -65,7 +65,7 @@ def department(
     plan: bool = False,
     judge_model: str = JUDGE,
     manager_skill: str | None = None,
-    also_ask: str = "",
+    also_ask: str | list[str] = "",
 ) -> Task:
     """trials: attempts per task. tasks: comma-separated task ids. suite: regression or capability.
     minutes, max_usd: what the department may take per trial. claude_model: the model every agent uses,
@@ -75,9 +75,10 @@ def department(
     if plan and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         raise ValueError("plan=true needs CLAUDE_CODE_OAUTH_TOKEN; `claude setup-token` creates one (evals/README.md)")
     limits = Limits(minutes, max_usd)
+    more = also_ask if isinstance(also_ask, str) else ", ".join(part.strip() for part in also_ask)  # Inspect reads `a, b` as a list
     return Task(
         dataset=MemoryDataset(
-            [sample(spec | {"request": f"{spec['request']}{also_ask}"}, manager_skill=manager_skill) for spec in load_specs(tasks, suite)]
+            [sample(spec | {"request": f"{spec['request']}{more}"}, manager_skill=manager_skill) for spec in load_specs(tasks, suite)]
         ),
         solver=[
             setup(claude_model, manager_skill),
@@ -128,7 +129,7 @@ def sample(spec: dict, attempt: dict | None = None, manager_skill: str | None = 
     files = {}
     for repo, app in spec["repos"].items():
         for source in (APPS / app, folder / "repos" / repo):
-            files |= {f"/task/repos/{repo}/{path}": str(source / path) for path in files_in(source)}
+            files |= {f"/task/repos/{repo}/{path}": to_copy(source / path) for path in files_in(source)}
     if (folder / "make_files.py").exists():
         files |= {f"/task/repos/{path}": text for path, text in runpy.run_path(str(folder / "make_files.py"))["files"]().items()}
     if manager_skill:
@@ -141,6 +142,11 @@ def sample(spec: dict, attempt: dict | None = None, manager_skill: str | None = 
     if attempt:
         name, metadata["attempt"] = f"{name}/{attempt['name']}", attempt
     return Sample(id=name, input=spec["request"], files=files, metadata=metadata)
+
+
+def to_copy(path: Path) -> str:
+    """A path to a file, or its text. Now and then, copying an empty file into a sandbox hangs until it times out, so it gets a line break."""
+    return str(path) if path.stat().st_size else "\n"
 
 
 def files_in(folder: Path) -> list[Path]:

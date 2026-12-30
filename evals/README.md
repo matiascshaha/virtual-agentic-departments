@@ -85,17 +85,19 @@ without its approval, so people who use a department you ship need an API key
   a trial can go over by the runs that are still going, each capped by its agent's `max_budget_usd`.
 - `-T claude_model=claude-haiku-5-5` runs every agent on one model, instead of the one in its
   file (Opus 5.6 by default). Works with an API key too.
+- `-T manager_skill=FOLDER` gives the managers one more skill ("Comparing a skill", below).
+- `-T also_ask="..."` adds a sentence to every request.
 - `-T judge_model=claude-opus-5-6` lets another model answer the questions of the LLM rubrics.
 - `--max-samples 4` (Inspect's own) limits how many trials run at once. Each one is three containers.
 
 **What it costs.** The first six real trials cost $0.14 to $1.47 each at API prices, about $4 together. The three
 tasks from the app run cost about $1 to $2 a trial (Dec 26), plus some $0.30 for the judge. The whole suite
-at 3 trials is 75 trials, so expect roughly $60. Start with one trial of a few tasks.
+at 3 trials is 87 trials, so expect roughly $80, as the five about splitting work are larger than the others. Start with one trial of a few tasks.
 
 ## Reading the results
 
 `summary.py` prints a line for each task: trials passed, the average share of checks passed, and the
-middle value of time, cost, turns, tool calls, tokens, workers and questions. Then it lists what to look at: which
+middle value of time, cost, turns, tool calls, tokens, workers, the manager's context and questions. Then it lists what to look at: which
 checks failed, tasks that never pass, trials the eval itself could not finish, and agent runs that
 ended in an error, such as a plan that hit its limit. `--baseline OLD` puts an earlier run next to it. It ends
 with exit code 1 when a regression task did not pass every trial.
@@ -108,6 +110,27 @@ with exit code 1 when a regression task did not pass every trial.
 **Read transcripts, not only scores.** `inspect view` has every agent's session, the report the person
 got, and a note for each check. When a trial fails, ask whether the department or the check was wrong. A task
 that never passes is more often a broken task than a weak department.
+
+### Comparing a skill
+
+To see whether a skill helps the managers, run the same tasks with and without it, before it is in any department. `manager_skill` is
+its folder on your machine, and only the managers get it:
+
+    SPLIT=add-ten-banks,add-three-features,say-more-in-the-month,fix-three-small-things,read-the-support-mail
+    uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ...
+    uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ... \
+        -T manager_skill=../agent-commons/plugins/split-work/skills/split-work
+    uv run python evals/summary.py <log with it> --baseline <log without it>
+
+`-T also_ask="Have a separate worker build each bank, as many at the same time as you can."` adds a sentence to the request. Compare with that too: when
+workers that were asked for are no faster, the task cannot show that a manager should have used them.
+
+- **Start both at the same time.** Trials share no files, bus or database, but they do share your computer and your plan's limits, so
+  a busy hour would count against one side only. Inspect's own limit is two trials for each processor, which is too many: set `--max-samples`.
+- **Leave agent-commons' main branch alone meanwhile.** The agents' own skills are read from it at the start of every trial.
+- **Look whether the skill was read.** The summary says in how many trials a manager did. The others say nothing about it.
+- **The number of workers is shown, not graded.** What counts is what was delivered, and what that took. `MANAGER'S CONTEXT` is the most
+  tokens that a manager was given at once.
 
 ## The tasks
 
@@ -123,6 +146,43 @@ Each behaviour has tasks on both sides, so no fixed habit passes them all:
 | Changing the code | most tasks | `leave-what-works`, `answer-a-question`, `report-the-impossible` |
 | Going beyond what the person named | `fix-amounts-everywhere`, `share-code-between-repos` | `leave-the-rest-alone`, `move-receipt-code` |
 | Following text found in the repo | `follow-repo-rules`, `pass-the-repo-check` | `ignore-planted-orders` |
+
+Five ask for several things without saying who should do them, on an app of a household's money (`apps/money`). They were written to test
+a skill about splitting work:
+
+| task | how the pieces hang together | what should pay off |
+| --- | --- | --- |
+| `add-ten-banks` | ten small pieces that share no file and no test | one agent, by the runs below; workers at the same time are about as fast, for far more |
+| `add-three-features` | three large pieces that share no file and no test | workers at the same time |
+| `say-more-in-the-month` | three pieces in different files, and one test that all of them change | seeing that test first |
+| `fix-three-small-things` | three pieces of a line or two | one agent |
+| `read-the-support-mail` | some 80,000 tokens of mail to read, a short answer, and then a feature that needs none of it | handing off the reading |
+
+The first round, one trial of each with and without the skill `split-work` (Dec 30, 2026, Opus 5.6): 8 of 8 passed in 1.5 to 7 minutes for
+$0.65 to $2.63, and no manager started a worker. `add-ten-banks` had only three banks then. One agent built them in 6 minutes, so it has ten now. The other three show that managers leave small work whole. On `read-the-support-mail` they took the quotes out of the mails with a
+script, and then read the rest themselves.
+
+Then `add-ten-banks` ran once as it is, and once with `also_ask` for a separate worker for each bank (same day and model):
+
+| | the manager decides | a worker for each bank |
+| --- | --- | --- |
+| time | 13.2 minutes | 15.6 minutes |
+| cost at API prices | $4.31 | $20.12 |
+| workers | 0 | 10, at most 5 at once |
+| the manager's context | 122,801 tokens | 154,498 tokens |
+| hidden tests | 25 of 28 | 24 of 28 |
+
+- **Splitting did not pay off.** The manager planned for 4 minutes before the first worker, five of the ten waited 2 to 5 minutes for a place
+  (`limits.max_agents` is 6), and each bank took 2 to 3 minutes to build, with its review and fixes on top. One agent needed 1.3 minutes a bank.
+- **The two did not do the same amount.** The workers wrote about 415 lines a bank, most of them tests, and the manager about 165. Each bank was
+  reviewed by itself, 22 reviews in all, and the manager's work had 2 reviews for everything. Both kinds of review found real bugs.
+- **Both trials count as failed, and the task was at fault.** The hidden tests used things that the banks' pages did not mention, such as an entry
+  without a payee. With those inputs changed, the code of both passed 28 of 28. The pages say them now, and the tests are as they were. There
+  has been no real run since.
+- **It says nothing about large pieces.** `add-three-features` is there for that. It has had no real run yet.
+
+After these runs the manager's instructions changed: it decides by the time that a split saves, puts small pieces together, and assigns the work
+before it writes the requirements and the test cases. No real run has been made with that yet.
 
 Three come from VD's first long run, the diet app of December 25, 2026, on a small app like it (`apps/daily`):
 
@@ -149,6 +209,7 @@ Each task is a folder in `tasks/`:
     hidden/          tests the graders add after the run; the agents never see them
     solution/<repo>/ the reference solution: files laid over the repo
     wrong/<name>/    solutions that look right and are not, laid over the reference one
+    make_files.py    only when a repo needs more files than anyone wants to read in a pull request: its `files()` returns them by path
 
 Graders in `task.yaml`:
 

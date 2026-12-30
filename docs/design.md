@@ -374,6 +374,12 @@ command does not always count as opening a file, so the prompt also tells the ag
 files first. Only instructions are read: a repo's hooks, permissions, MCP servers and skills stay
 off.
 
+**A worker reads its own change first (R50).** The first time a worker with changed files calls `finish_task` with done, the answer
+asks it to read the whole diff once and says what to look for (`READ_YOUR_CHANGE` in `runtime/tools.py`), while it still has its session. In
+the first timed runs, 12 reviews blocked a change, and none over a wrong result: they found tests that compared a part of the output, comments the
+standard forbids, and compiled files. Each cost a fix and a second review, one to two and a half minutes. What tools leave behind,
+such as `__pycache__`, is kept out of every change by the clone's own `.git/info/exclude` (`git.py`), whatever the repo's `.gitignore` says.
+
 **A change is checked before it is reported done (R53).** When the run ends with the task done and
 files changed since it started, the runner itself commits the work, merges the latest main into it, and runs `scripts/check.sh` in each changed repo
 (`runtime/gate.py`), whatever the model provider and whether or not the agent ran anything. The script
@@ -502,6 +508,13 @@ repo it listens only to people who can write there, and to bots that were instal
 had finished goes on with its memory. After 3 fixes in a row that did not help, the manager is told that it is stuck;
 a person's comment starts the count again. The manager also hears when it is merged or closed.
 
+**A manager splits work when that is faster (R22).** What a split saves is the time of all pieces together, minus the
+longest one. What it costs is a brief, a worker that reads the repo from the start, and a review for each piece: about 3 minutes. So
+small pieces are put together until there are no more than places for workers. The numbers are in the manager's prompt, and are estimates
+from two eval runs on Dec 30, 2026, in which ten workers with one small piece each were slower than one manager. There, the first worker started after 4
+minutes. So now a manager saves a short plan, assigns the pieces, and writes the requirements and the test cases while the workers build.
+That has not been measured yet.
+
 **Managers split large work into sub-scopes.** `delegate_scope` sends a scope to the manager role,
 and any free manager copy takes it as a new manager one level down. By default a request goes at most 3
 levels deep, and each manager has at most 10 agents that have not reported back (R3). A sub-scope is done once all of it is on main.
@@ -546,8 +559,9 @@ and adds its choices before it saves the plan; `update_plan` shares both files. 
 choices they make, and the manager adds them. Two managers that write at once are handled as above,
 and nothing checks this either.
 
-**What must be tested is decided before the code is written (R59).** The manager lists the cases in
-plain words under `## Test cases` in its plan, grouped by piece of work, before it assigns a piece or builds it.
+**What must be tested is decided without looking at the code (R59).** The manager lists the cases in
+plain words under `## Test cases` in its plan, grouped by piece of work, before it builds a piece itself. A worker can start
+before its cases are listed: `update_plan` sends them to the workers at work when they change.
 It uses the `test-plan` skill, which a new department's manager has. The worker that builds a piece
 writes its tests and adds the cases it finds. The code review gets the newest plan and blocks a
 change that leaves out a case of its piece. Cases that need several pieces are under "Together". Their
@@ -855,7 +869,7 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d26"></a>D26 | [R5](requirements.md#r5), [R10](requirements.md#r10) | Copy skill folders and install pinned MCP packages during the image build. Read secrets from environment variables and run packaged servers inside the agent container. | Skills work across providers without contacting GitHub or needing a download token at task start. An agent's local servers share only its access. | Fetch skills at every task start in the cluster (replaced)<br>Claude Code plugin seed (CLAUDE_CODE_PLUGIN_SEED_DIR) for skills in images (not needed) |
 | <a name="d27"></a>D27 | [R10](requirements.md#r10) | Expose the SDK's WebFetch and WebSearch through `web: true` (Dec 11). | The SDK already supplies both operations. | A web MCP server (an MCP fetch server) (removed) |
 | <a name="d28"></a>D28 | [R10](requirements.md#r10) | Keep skills in the image. Defer per-user delivery over MCP. | The department shares skills. At the time of the decision the SDK could not load them from MCP. | Skills served over MCP (deferred) |
-| <a name="d29"></a>D29 | [R9](requirements.md#r9), [R12](requirements.md#r12), [R59](requirements.md#r59) | Managers list the test cases in the plan with the `test-plan` skill before assignment. The author writes tests and adds missing cases (Dec 22). | A separate tester would need the manager's context. Having a second perspective on cases helps catch omissions shared by the code and its tests. | A tester agent writes the test plan (rejected)<br>The worker alone decides what to test (replaced) |
+| <a name="d29"></a>D29 | [R9](requirements.md#r9), [R12](requirements.md#r12), [R59](requirements.md#r59) | Managers list the test cases in the plan with the `test-plan` skill before they write code themselves, and for workers at the latest while these build (Dec 30). The author writes tests and adds missing cases (Dec 22). | A separate tester would need the manager's context. Having a second perspective on cases helps catch omissions shared by the code and its tests. | A tester agent writes the test plan (rejected)<br>The worker alone decides what to test (replaced)<br>Always before assignment (replaced Dec 30: workers waited for it) |
 | <a name="d30"></a>D30 | [R33](requirements.md#r33), [R50](requirements.md#r50) | Trigger review in the runner for every change, including a manager's own work (Dec 19). | Review should happen even when the author forgets to request it. A change whose review cannot run, also after a second try, goes to the manager and opens no pull request by itself (Dec 23). | A review only where the manager thinks it is worth its cost (replaced) |
 | <a name="d31"></a>D31 | [R22](requirements.md#r22), [R50](requirements.md#r50) | Start a fresh read-only reviewer beside the author, with the task, plan and diff. Exclude the author's reasoning. | A manager reviewing its own plan can miss mistakes and delay workers. Local review avoids another machine and handoff. See [Claude Code review](https://claude.dev/blog/solving-code-review-at-anthropic/) (Oct 2026). | The manager reviews every change (rejected)<br>The code reviewer runs as its own role, on its own machine (rejected) |
 | <a name="d32"></a>D32 | [R40](requirements.md#r40), [R51](requirements.md#r51) | Reserve GitHub merges for a separate PR bot (Dec 19). A person merges until it is ready (Dec 21). | The same risk and approval rules apply regardless of who opened the PR. The old internal reviewer was removed Dec 21. Its [last version](https://github.com/matiascshaha/virtual-agentic-departments/tree/85d5ce1) remains available. | Managers merge to main (replaced) |
@@ -901,3 +915,4 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d72"></a>D72 | [R65](requirements.md#r65) | Wake a manager with a message in its own mailbox, at most three times in a row (Dec 24). The manager checks the criteria, not the runner. | It uses the same queue, limits and saved session as any other message. The criteria can take half an hour to run, and `finish` runs them anyway. | A timer that looks at every open scope (rejected: the end of a turn is the only moment it can happen) |
 | <a name="d73"></a>D73 | [R53](requirements.md#r53), [R40](requirements.md#r40) | With `merged_by: vd`, a repo without `scripts/check.sh` fails the checks (Dec 25). | In the first long run, two workers reported a failing test, and VD merged both changes, because nothing had run the tests. A new repo has no checks on GitHub either. | Let VD guess the command from package.json or the like (rejected in D36); only tell the managers to add the script (done too, but nothing enforces it) |
 | <a name="d74"></a>D74 | [R66](requirements.md#r66), [R60](requirements.md#r60), [R38](requirements.md#r38) | Keep one `design-decisions.md` next to `requirements.md` in each project's context repo, written by managers (Dec 26). Share it with `update_plan`. | Design needs a place of its own to stay out of the requirements. A table is short enough to read before every plan. Saving the plan already pushes the context repo, so no new tool is needed. | A section in `requirements.md` (rejected: it mixes design into it again)<br>A full design document per project (still deferred, [D23](#d23))<br>Only in each request's plan (rejected: later requests do not read it) |
+| <a name="d75"></a>D75 | [R50](requirements.md#r50) | Ask a worker to read its own change once, in the answer to `finish_task` (Dec 30). | Instructions read before the code was written are far away by the end. The answer to a call reaches the agent at the right moment, with its session warm, and costs seconds. A review that blocks costs minutes. | A line in the worker's prompt (it was there: "Follow the code standard")<br>Review less strictly (rejected: what it finds is right) |

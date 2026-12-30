@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<statement>
+  <entry status="BOOK" booked="2026-01-07T18:05:00+01:00">
+    <amount currency="USD">20</amount>
+    <rate>0.9155</rate>
+    <direction>debit</direction>
+    <payee>Paper &amp; Pen</payee>
+    <note>card 12</note>
+  </entry>
+  <entry status="BOOK" booked="2026-01-05T09:30:00+01:00">
+    <amount currency="EUR">112.5</amount>
+    <direction>debit</direction>
+    <batch>
+      <part><payee>Water works</payee><amount currency="EUR">40</amount></part>
+      <part><payee>Internet Ltd</payee><amount currency="EUR">72.5</amount></part>
+    </batch>
+  </entry>
+  <entry status="PDNG" booked="2026-01-08T10:00:00+01:00">
+    <amount currency="EUR">9.99</amount>
+    <direction>debit</direction>
+    <payee>Cinema</payee>
+  </entry>
+</statement>

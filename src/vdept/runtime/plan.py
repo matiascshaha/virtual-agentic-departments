@@ -98,6 +98,12 @@ async def newest_plan(turn: Turn) -> str:
     return pushed or (path.read_text() if path.is_file() else "")
 
 
+def section(markdown: str, title: str) -> str:
+    """What a plan has under one of its `##` headings, without the heading."""
+    found = re.search(rf"^##\s+{re.escape(title)}\s*$(.*?)(?=^##\s|\Z)", markdown, re.IGNORECASE | re.MULTILINE | re.DOTALL)
+    return found[1].strip() if found else ""
+
+
 def parse_criteria(markdown: str) -> list[Criterion]:
     criteria: list[Criterion] = []
     in_section = False

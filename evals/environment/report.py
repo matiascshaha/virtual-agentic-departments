@@ -3,8 +3,8 @@
 An agent's transcript is its session in the department's records, which holds all of its runs. A code review keeps
 no session there, so its transcript comes from the file that Claude Code saves.
 `commands` is what the agents ran, for the judge of what the report claims.
-`tracked` is what the trial took: time, cost, agents, turns, tool calls and tokens. The plan token is
-blanked out wherever an agent printed it.
+`tracked` is what the trial took: time, cost, agents, turns, tool calls and tokens, how much a manager had in its context at
+most, and which skills the managers read. The plan token is blanked out wherever an agent printed it.
 
     python report.py RUN_LOG REQUEST_ID
 """
@@ -94,16 +94,32 @@ def usage(entries: list[dict]) -> dict[str, int | list[str]]:
     }
 
 
+def largest_context(entries: list[dict]) -> int:
+    """The most tokens that the model was given for one reply."""
+    replies = [entry["message"].get("usage") or {} for entry in entries if entry.get("type") == "assistant" and entry.get("message")]
+    return max((sum(reply.get(kind) or 0 for kind in INPUT_TOKENS) for reply in replies), default=0)
+
+
+def skills_read(entries: list[dict]) -> list[str]:
+    """Claude Code names a skill <folder>:<skill>."""
+    blocks = [block for entry in entries for block in blocks_of(entry.get("message") or {})]
+    used = [block["input"].get("skill", "") for block in blocks if block.get("type") == "tool_use" and block["name"] == "Skill"]
+    return sorted({skill.rpartition(":")[2] for skill in used})
+
+
 async def from_records(request_id: str) -> tuple[dict, dict[str, list[dict]]]:
     project = yaml.safe_load((DEPT / "project.yaml").read_text())["project"]
     records = await open_records(os.environ["VD_DATABASE"], Names(project).schema)
     try:
         members = (await records.overview(request_id)).members
-        sessions = {
-            f"{member.agent.label} {part}": await records.load_session(member.agent.id, part) or []
-            for member in members
-            for part in await records.session_parts(member.agent.id)
-        }
+        sessions: dict[str, list[dict]] = {}
+        by_managers: list[dict] = []
+        for member in members:
+            for part in await records.session_parts(member.agent.id):
+                entries = await records.load_session(member.agent.id, part) or []
+                sessions[f"{member.agent.label} {part}"] = entries
+                if member.agent.role == "manager":
+                    by_managers += entries
     finally:
         await records.aclose()
     runs = [run for member in members for run in member.runs]
@@ -111,6 +127,8 @@ async def from_records(request_id: str) -> tuple[dict, dict[str, list[dict]]]:
         "cost_usd": round(sum(run.cost_usd or 0 for run in runs), 4),
         "agents": len(members),
         "workers": sum(member.agent.role != "manager" for member in members),
+        "manager_context": largest_context(by_managers),
+        "manager_skills": skills_read(by_managers),
         "runs": len(runs),
         "code_reviews": sum(run.about == "code review" for run in runs),
         "run_errors": [f"{run.role}: {run.error[:500]}" for run in runs if run.error],

@@ -4,8 +4,9 @@ Each folder in REPOS becomes a bare repo on a local git server (/srv/git/<name>.
 commit, next to an empty context repo, and the default department (`vd init`) is pointed at them.
 The seed checkouts are deleted, so the agents see only what they clone. Prints the starting commit
 of each repo's main as JSON. With a MODEL, every agent uses it instead of the one in its file.
+With a FOLDER, the managers get the skill in it, on top of their own.
 
-    python setup_trial.py REPOS [--shared-library NAME] [--model MODEL]
+    python setup_trial.py REPOS [--shared-library NAME] [--model MODEL] [--manager-skill FOLDER]
 """
 
 import argparse
@@ -13,6 +14,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
 
@@ -43,13 +45,20 @@ def bare_repo(name: str, files: Path | None) -> Path:
     return remote
 
 
-def set_model(agent_file: Path, model: str) -> None:
+def set_header(agent_file: Path, change: Callable[[dict], dict]) -> None:
+    """`change` gets the settings at the top of an agent's file, and returns the ones that differ."""
     _, header, body = agent_file.read_text().split("---\n", 2)
-    header = yaml.safe_dump(yaml.safe_load(header) | {"model": model}, sort_keys=False)
-    agent_file.write_text(f"---\n{header}---\n{body}")
+    settings = yaml.safe_load(header)
+    agent_file.write_text(f"---\n{yaml.safe_dump(settings | change(settings), sort_keys=False)}---\n{body}")
 
 
-def main(repos: Path, shared_library: str | None, model: str | None) -> None:
+def add_manager_skill(folder: Path) -> None:
+    shutil.copytree(folder, DEPT / "skills" / folder.name)
+    entry = f"../skills/{folder.name}"
+    set_header(DEPT / "agents" / "manager.md", lambda settings: {"skills": [*settings.get("skills", []), entry]})
+
+
+def main(repos: Path, shared_library: str | None, model: str | None, manager_skill: Path | None) -> None:
     remotes = {folder.name: bare_repo(folder.name, folder) for folder in sorted(repos.iterdir())}
     context = bare_repo("context", None)
     with resources.as_file(resources.files("vdept") / "templates" / "department") as template:
@@ -63,7 +72,9 @@ def main(repos: Path, shared_library: str | None, model: str | None) -> None:
     (DEPT / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
     if model:
         for agent_file in DEPT.glob("agents/*.md"):
-            set_model(agent_file, model)
+            set_header(agent_file, lambda _: {"model": model})
+    if manager_skill:
+        add_manager_skill(manager_skill)
     shutil.rmtree(repos)
     print(json.dumps({name: git(remote, "rev-parse", "main") for name, remote in remotes.items()}))
 
@@ -73,5 +84,6 @@ if __name__ == "__main__":
     parser.add_argument("repos", type=Path)
     parser.add_argument("--shared-library")
     parser.add_argument("--model")
+    parser.add_argument("--manager-skill", type=Path)
     args = parser.parse_args()
-    main(args.repos, args.shared_library, args.model)
+    main(args.repos, args.shared_library, args.model, args.manager_skill)

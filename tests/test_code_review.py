@@ -9,6 +9,7 @@ import pytest
 from conftest import make_backend, make_runtime, read_remote_file
 from test_worker_mail import manager_of, run_request
 
+from vdept.git import run
 from vdept.harness.scripted import LimitReached
 from vdept.records.base import Task
 from vdept.runtime.code_review import Problem, question_for
@@ -75,6 +76,30 @@ async def test_a_change_with_a_problem_goes_back_to_its_worker_until_the_review_
         ("", "done"),
         ("code review", "done"),
     ]
+
+
+async def test_a_worker_is_asked_once_to_read_its_own_change(department, backend):
+    answers: list = []
+    seen: list = []
+
+    async def worker(request, call):
+        repo = request.cwd / "repos" / "backend"
+        (repo / f"refunds{len(answers)}.txt").write_text("refunds\n")
+        answers.append(await call("finish_task", status="done", summary="built"))
+        for line in answers[-1].splitlines():
+            if line.startswith("  cd "):
+                seen.append((await run(line, request.cwd)).output)
+        answers.append(await call("finish_task", status="done", summary="built, and read once more"))
+        return "done"
+
+    rt, harness = make_runtime(department, {"manager": manager_of("Add refunds", repos=["backend"]), "worker": worker}, backend)
+    harness.answers, _ = reviewer({"problems": [MISSING], "suggestions": []}, {"problems": [], "suggestions": []})
+    summary = await run_request(rt)
+
+    assert "read your whole change once" in answers[0]
+    assert len(seen) == 1 and "+refunds" in seen[0], "the command it is given also shows files that are not committed"
+    assert answers[1:] == ["Recorded. End your turn now."] * 3, "not again, also when the review sends it back"
+    assert "built, and read once more" in summary
 
 
 async def test_after_the_last_review_without_a_pass_the_manager_decides(department, backend):

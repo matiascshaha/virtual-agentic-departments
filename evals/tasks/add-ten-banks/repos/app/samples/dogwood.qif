@@ -1,0 +1,23 @@
+!Type:Bank
+D1/ 5'26
+T-62.15
+U-62.15
+PHarbour grocery
+MCard 4411
+LFood
+^
+D1/2'26
+T2,400.00
+CX
+POakfield School
+^
+D1/7'26
+T-1,250.00
+N104
+PMuller Housing
+SHome:Rent
+ERent January
+$-1,180.00
+SHome:Power
+$-70.00
+^

@@ -181,6 +181,7 @@ class Turn:
     plan_branch: str = ""  # the branch of the manager whose plan this work is in
     passed: list[str] = field(default_factory=list)  # the repos whose change passed its checks and the code review
     tries: dict[str, list[Any]] = field(default_factory=dict)  # a manager's own change: what each try found, by repo (gate.Try)
+    has_read_own_change: bool = False  # a worker's: whether it was told to, before the review (tools.READ_YOUR_CHANGE)
     mail: dict[str, Delivery] = field(default_factory=dict)  # what a worker has read during this run, by message id, or else the envelope's
     reading_mail: asyncio.Lock = field(default_factory=asyncio.Lock)
     opening: asyncio.Lock = field(default_factory=asyncio.Lock)  # a repo, for a manager
@@ -275,25 +276,27 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "line, so that later requests follow it. Give that line to the worker whose piece uses it first, for the same pull request, "
             "and make it one of your success criteria that it is on main. Do the same when a person corrects how the code is written, "
             "and end that line with '(from the person)'. Change a convention only on purpose, and write the reason in your plan.",
-            "Decide what must be tested before any code is written. Open the test-plan skill first, then list the cases of each piece of "
-            "work under '## Test cases' in your plan, under the piece's name, and save the plan with update_plan. Only then assign that piece, "
-            "or write its code yourself: also for a small change, a list made after the code misses what the code missed. The worker writes "
-            "the tests, and the code review blocks a change that leaves out a case of its piece. When a change does not alter what the "
-            "software does, write that instead of cases.",
+            "Decide what must be tested without looking at the code that does it. Open the test-plan skill first, then list the cases of each piece "
+            "of work under '## Test cases' in your plan, under the piece's name, and save the plan with update_plan. Do that before you write "
+            "any code yourself: also for a small change, a list made after the code misses what the code missed. A worker does not have to "
+            "wait for it: when its task says enough to begin, assign it first and list the cases right after. update_plan sends new cases to "
+            "the workers that are at work. The worker writes the tests, and the code review blocks a change that leaves out a case of its "
+            "piece. When a change does not alter what the software does, write that instead of cases.",
             "Cases that need several pieces go under 'Together'. Each one needs a test that a success criterion runs on main; trying it once by "
             "hand is not enough. Write those tests yourself or give them to one worker, as the last piece, once the other pieces are on main. "
             "When the pieces are in separate repos, the command can use both: every repo that has a 'run' criterion is on main then, "
             "next to the others at ../<repo>.",
             "You can make a small change yourself in repos/ and hand it in with open_pull_request, or hand work off: assign_task to a worker, "
-            "delegate_scope to another manager for a sub-scope. Handing off pays when pieces can run in parallel or need their "
-            "own context. Results, questions and failures come back as new messages.",
+            "delegate_scope to another manager for a sub-scope. Results, questions and failures come back as new messages.",
+            f"There are places for {limits.max_agents - 1} workers at once, over all requests. A piece that finds no place waits, so do not make "
+            "more pieces than that. You can call assign_task several times in one reply.",
             "Success criteria go in the plan's '## Success criteria' checklist: '- [ ] run <repo>: <command>' for a command that "
             "must pass, '- [ ] review: <what>' for a review, which you tick once it approves.",
             "Every piece has its own pull request and reaches main by itself, so split the work into pieces that can each be merged "
             "without breaking main. You do not merge. You hear when each one is merged, closed or stuck: end your turn until then."
             + (VD_MERGES_THEM if rt.project.merged_by == "vd" else ""),
-            f"The runner runs a repo's {CHECK_SCRIPT} before it opens a pull request. When a repo has none, the first piece there adds it, before "
-            f"any other: it has to {WHAT_IT_RUNS}.",
+            f"The runner runs a repo's {CHECK_SCRIPT} before it opens a pull request. When a repo has none, add it yourself and hand it in at once, "
+            f"before any other change there: it has to {WHAT_IT_RUNS}. Workers do not have to wait until it is merged.",
             "check_criteria runs on the latest main. finish(status='done') works only once it passes and no pull request of your scope "
             "is still open, so the evidence, not a report, decides done.",
             "The system makes each agent's id; you only name the work. Copy ids exactly as the tools, reports and your list of agents "
@@ -312,7 +315,8 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             rules += [
                 "context/requirements.md says how the whole project's software should behave: what people asked for, and rules of behavior "
                 "that agents settled while they built it. It says what is wanted, not what the code does today. Read it before you plan. "
-                "When a request changes what the software should do, write that in it and call save_requirements before you plan the work. "
+                "When a request changes what the software should do, write that in it and call save_requirements before you build it, or right after "
+                "you have assigned the pieces when workers can begin without it. "
                 "Open the requirements-doc skill first, each time you write in it, and keep to its headings, tables and statuses: what a "
                 "person said is Decided, and what you or another agent assumed is Proposed. Mark a number or a rule that you add to what a "
                 "person said with [assumed]. "
@@ -349,7 +353,8 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
         rules.append(
             "Your manager's plan lists, under '## Test cases', what must be tested. Write a test for each case of your piece that fails when "
             "the case goes wrong, and add the cases that you find yourself. When a case looks wrong or cannot be tested, tell your manager "
-            "with send_message instead of leaving it out."
+            "with send_message instead of leaving it out. Your manager may still be writing the list when you start: begin, and the cases reach "
+            "you as a message."
         )
         rules.append(
             "Follow the conventions in your manager's plan. When you need one that other pieces of work must follow too, and neither the "

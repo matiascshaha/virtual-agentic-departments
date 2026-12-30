@@ -1,0 +1,440 @@
+# The support mail of this task: number | why the person gave the app up (- when they did not) | name | subject. Lines with > are from support.
+# [list], [error] and [trace] stand for what people paste into their mails (make_files.py).
+
+# 01 | - | Pauline Achard | Export to a spreadsheet?
+Hi, is there any way to get my entries into a spreadsheet? My accountant wants the last two years and I'd rather not copy 900 lines by hand.
+> Not yet, sorry. The data is in money.json, which most spreadsheet programs can open with a small detour. I've put your vote on the list for an export.
+I managed with the detour, took me an evening. An export would be great though. Thanks for the quick answer.
+
+# 02 | - | Tom Keating | removed it, now what
+I deleted the whole thing last night. Second time this month that it refused my Northbank file: "the first line is not date,text,amount". I've been patient but honestly what is the point if it can't read the one bank it says it can read.
+[error]
+> Sorry about that, Tom. Northbank has two downloads on that page, "Statement" and "Transactions". Only the second is the one we read. Could it be that you had the first?
+You're kidding. Yes. It says Statement in big letters so that's the one I clicked. OK, tried the other and it went straight in.
+> Good to hear! I'll put a line about it in the docs.
+All of September and October in now, reinstalled and everything. Please do write that down somewhere, I can't be the only one.
+
+# 03 | - | Ingrid Solberg | Wrong category for my gym
+My gym is called "Market Street Fitness" and it ends up under Food. Funny, but it's 45 a month so it does make a difference.
+> Ha. That's because "market" is one of the words for Food. You can change the words in money/categories.py, they're in a list at the top.
+Found it, I put "fitness" in a new Sport line above Food. Works.
+
+# 04 | bank | Marek Dudek | Re: Your question about PDF statements
+Hello, I wrote in spring about PDF statements. Is there any news?
+> Hello Marek, no news I'm afraid. PDFs differ so much that we've decided not to read them for now. Does your bank really have nothing else?
+I went to the branch and asked. They have forty customers under sixty, the lady said, and nobody ever wanted another format. She offered to print it larger.
+> That made me laugh, and I'm sorry. The only thing left would be to type the entries into a CSV file yourself.
+I did that from January to April, and I didn't mind it so much, but then I made a mistake with the rent and looked for it for two evenings. A thing that I type in myself is a notebook, and I have a notebook. So the notebook it is again since May. If you ever do read PDFs please write to me, I liked the month report very much and so did my wife.
+
+# 05 | - | Yusuf Demir | Where is the file kept
+Quick one: which file do I need to copy when I get a new laptop?
+> money.json, in the folder that you run the app from. If you set MONEY_FILE it's wherever that points to.
+Perfect, copied and running on the new one.
+
+# 06 | partner | Hannah Brandt | Two people, one file
+We are two people with one household. Is there a way for both of us to use it, each on our own computer?
+> Not at the same time, no. You could put money.json in a shared folder, as long as you never both have it open.
+We've been trying that for a few weeks. Last Sunday we both imported and Philipp's half was gone. I got mine back from the backup, his he had to do again.
+> Oh no. I'm sorry. The app reads the file at the start and writes it at the end, so whoever is last wins.
+That's what I figured. He did it again without a word, and you'd have to know him to know what that means. The next Sunday he said that he'd rather go for a swim. I kept going until the end of the month, but half of our spending goes through his card, and without that the numbers are just wrong. We've gone back to the big envelope on the fridge. No hard feelings, it does what it says, it's just made for one.
+
+# 07 | - | Dimitri Vasilakis | Negative numbers on the left?
+Why does `list` show the minus so far from the number on short amounts? E.g. "     -4.05". Reads strange.
+[list]
+> The amounts are lined up on the right, so the minus sits directly in front of the number. Could it be your terminal's font?
+Oh! It was the font, it's not a fixed width one. Changed it and it's all neat now. Sorry for the noise.
+
+# 08 | - | Ruth Oyelaran | Thank you
+I just wanted to say that I found out with your app that we'd paid for two streaming services that nobody watches. 31 euros a month, for three years. My husband is still not speaking about it.
+> This is the nicest mail of the week. Thank you, Ruth!
+
+# 09 | time | Sebastian Wolf | feedback, since you asked
+Hi Lea, you wrote to everybody asking how it's going. Short version: it went well until about March.
+> Hi Sebastian, thanks for answering! What happened in March?
+Our second one happened. Before that I had a routine, Friday after work, four accounts, download, import, look through it, maybe forty minutes. Never had a single error by the way, whatever I threw at it.
+> Congratulations! Would it help if you only did it once a month?
+That's what I told myself too. In April I did March. In May I didn't do April. Then you look at two months of backlog and you know that it's going to be an hour and a half, and there's always something that's more urgent, or I'm just asleep. It's October now and I took the shortcut off the desktop last week because it made me feel bad. Maybe when they're in school!
+
+# 10 | - | Nadia Benali | Date format
+Could the dates be shown like 05/01/2026? I always have to think.
+> At the moment they're always year first, so that they sort well. We've no plan to change it.
+Fair enough, I'll get used to it.
+
+# 11 | privacy | Colin Farrow | password
+Is there a way to put a password on it?
+> No, the app keeps everything in a plain file. If you want it locked, the usual way is to encrypt your home folder, or to have a user account of your own on the computer.
+It's the computer in the hall. Everyone has one account because nobody remembers passwords, that's how it's always been here. My stepson was looking for his homework in the search box and typed "clinic" for some reason, and up came your file with the name of my clinic, the dates and what I paid. He asked me about it at dinner. He's eleven, he was worried, he meant well.
+> I'm really sorry, that must have been a horrible moment. A separate user account would keep the search from finding it.
+I know you're right and it would take ten minutes. But I've lost the feeling that it's a safe place, and I can't get that back with a setting. I deleted the file and emptied the bin. The import was always quick and I had it down to a few minutes a week, so that was never the problem.
+
+# 12 | - | Beatriz Nunes | Two coffees
+I bought two coffees on the same day at the same place for the same price and both show up. Just checking that this is right and not a double import?
+[list: 2026-10-06|-2.80|Kiosk Coffee; 2026-10-06|-2.80|Kiosk Coffee]
+> If your bank's file has both then both are real. The app adds what's in the file, no more and no less.
+Checked, both are in the file. I drink too much coffee.
+
+# 13 | bank | Aleksandra Nowicka | Amounts are off
+Since the bank's new website the amounts are off. My salary shows as 2.40.
+[list: 2026-03-02|2.40|Salary]
+> Hi Aleksandra, could you send me the first few lines of the file, with the numbers changed?
+Here: 2026-03-02,Salary,"2,400.00"
+> Thanks. They've started to put a comma between the thousands, and we don't expect one. It'll need a change on our side, I can't promise when.
+OK. I'll take the commas out by hand until then.
+> How is it going with the commas?
+I did it for March and for April, with search and replace, and in April I also replaced the ones between the columns, so that was a fun night. My sister uses the app with another bank and has no trouble at all, so I kept hoping. Is there a date?
+> Not yet, sorry. We're two people here, and there's a queue.
+I understand. Then I'll leave it at that, I've been doing it in the bank's own overview since the summer and it's good enough. Good luck with the queue.
+
+# 14 | - | Jonas Lindqvist | python version
+It says "invalid syntax" when I start it. Python 3.8.
+[trace]
+> It needs 3.12 or newer. On your system there may be a python3.12 next to the old one.
+Yes there is. Runs now.
+
+# 15 | - | Michelle Tran | Friend's problem
+A friend of mine gave up on your app because it couldn't deal with her credit union, and now she tells everyone that it's rubbish. I keep telling her that it's the credit union. Do you have a list of the banks that work, so I can win this?
+> There's only one that works out of the box, Northbank. `python -m money banks` shows the list. So your friend has a point.
+Damn. Well I'm with Northbank and mine's been perfect since last winter, so I'll just enjoy being right about that.
+
+# 16 | - | Oskar Rehn | "Largest" picks the rent every month
+The largest expense is always my rent. That's not news to me. Could it leave out the rent?
+> You're not the first to say so. We're thinking about showing the three largest instead.
+That would do it, then I'd get two new facts a month.
+
+# 17 | - | Grace Mbeki | Import a second time
+What happens if I import the same file twice by accident?
+> Then everything's in there twice, I'm afraid. The app doesn't check for that. The easiest way back is a copy of money.json from before.
+Ah. I have a copy, good. Would be nice if it warned me.
+> Noted, it's on the list!
+
+# 18 | partner | Lucas Ferreira | Closing my account?
+Do I need to do anything to close my account?
+> Hi Lucas, there is no account, the app only lives on your computer. Delete the folder and it's gone. May I ask what made you stop?
+Nothing bad. I run the house with my dad, he's 81. I showed him the month report and I was so proud of it, and he said that he'd kept that house for fifty years without a computer telling him what butter costs. Then he started to hide receipts. Really hide them, I found one in the piano.
+> Oh, the piano! Did he ever warm to it?
+I tried printing it, larger letters, the lot. It isn't the letters. For him it means that I'm taking over. So now we sit down on the first of the month with his ledger and I hold the pencil. I'm a programmer, I could've used your thing in my sleep.
+
+# 19 | - | Elif Kaya | Umlauts
+Names with ü and ş look broken in the list on Windows, in the old console window.
+> In the newer Windows Terminal it should be right. In the old one, `chcp 65001` before you start the app helps.
+chcp did it, thank you!
+
+# 20 | - | Peter Osei | I give up!!
+I GIVE UP. An hour and a half. ONE month. I have thirty years of accountancy behind me and I'm sitting here trying to find 12.40.
+[list]
+> Oh dear. If it helps: is there a pending payment in the bank's balance? Those aren't in the download.
+...it's the parking. It's 12.40. It's pending.
+> :)
+I'd like to withdraw my first mail. Same time next month then.
+
+# 21 | - | Vera Kowalczyk | Month in another language
+"January 2026" - could it say "styczeń 2026"? For my mother.
+> It's only in English for now. Translations are a bigger job for us, so I can't promise anything.
+OK, she says she'll learn the twelve words.
+
+# 22 | time | Andrea Rossi | Automatic download from the bank?
+Can it fetch the files from the bank by itself? I have three banks and a credit card.
+> No. It never goes online, that's on purpose, so nobody can get at your bank through it.
+I get it and in principle I'm all for it. In practice it's me who's the robot: log in, code on the phone, find the download, pick the dates, four times over. Then rename the files because they're all called export.csv.
+> Would a script help that takes all files in a folder? I could send you one.
+That's kind, and the importing was never the slow part, it's everything that comes before it. I thought about it over the holidays and I'm out, I run a restaurant and I get home at one in the morning. What I need has to happen without me. Until then I'll live with a rough idea.
+
+# 23 | - | Samuel Adjei | Feature idea: budget
+It would be nice to set a budget for each category and see how much is left.
+> Thanks, that's been asked a few times. We don't have a date for it.
+No rush. I put mine on a sticky note on the screen.
+
+# 24 | - | Katarina Horvat | MONEY_FILE
+Can I have two separate households in it? I do the books for my aunt too.
+> Yes: set MONEY_FILE to another file for hers. MONEY_FILE=aunt.json python -m money list
+Brilliant, that's exactly it.
+
+# 25 | privacy | Wendy Applegate | How to wipe everything
+What do I have to delete so that nothing's left on the machine?
+> The folder with the app, and money.json if you keep it elsewhere. And the bank's files in your downloads, if they're still there. Is something wrong?
+It's a work laptop, I don't have another one. IT sent round a notice that they're going to look at what's stored on them, because of some audit. I'm in the middle of a separation and the lawyer's payments are all in there with her name.
+> Of course. Then I'd also empty the bin. You could keep the file on a USB stick instead.
+I thought about the stick, but I'd still have it open on their computer, wouldn't I. No, it's wiped, app and all. A pity, I'd just got the hang of it and it only took me ten minutes a week. My husband never knew that I had it, which tells you something.
+
+# 26 | - | Henrik Dahl | Sorting
+Is `list` always oldest first? I'd like the newest at the top.
+> It is. On Linux and Mac you can turn it round with `python -m money list | tac`, or `tail -r` on a Mac.
+tail -r it is. Merci.
+
+# 27 | bank | Farida Haidari | Refunds
+My bank writes refunds with a minus and a letter R behind it, and your app reads them as if I'd spent the money again. Every return from the online shops counts double against me.
+[list: 2026-05-11|-59.90|SHOES ONLINE GMBH R; 2026-05-11|-59.90|SHOES ONLINE GMBH; 2026-05-19|-34.95|SHOES ONLINE GMBH R]
+> Thanks for the examples. That's a peculiarity of that bank's file, it isn't really Northbank's format although it looks like it. I'm afraid that we can't support it soon.
+It does look exactly like it! OK so what should I do?
+> You could correct the refunds in the file before you import it, there shouldn't be many.
+I've got two teenagers who order five pairs of shoes and send back four. There are many. I did it for a while and I didn't even mind, it's like knitting, but then the report said 340 for clothes and I knew that it was 80, and I couldn't find the ones that I'd missed. If I can't believe the number I don't want to see the number. That was in June and I haven't started it since.
+
+# 28 | - | Stefan Gruber | Which category is a kebab
+Restaurant, yes, but your app says Other. "Ali Baba Kebap Haus".
+> There's no word for it in the list yet. You could add "kebap" to Food in money/categories.py.
+Added kebap, döner, pizza and, for honesty, "bier".
+
+# 29 | - | Chloé Lambert | Stopping the subscription
+Hello, I'd like to stop my subscription, how do I do that?
+> Hello Chloé, we don't have subscriptions, the app is free. Could it be another service?
+Ah yes, sorry! It was the one on my phone that I had before yours, "Pocket Budget". It wanted my bank password and I didn't like that at all, so I stopped using it, but it still charges me. I wrote to the wrong address. Yours I'm keeping, of course, I did last week's this morning.
+> No harm done. Good luck with them!
+
+# 30 | - | Daniel Okoro | Percentages
+Would be nice to see what share each category has.
+> We've got that on the list, probably as a whole percent behind the amount.
+Whole percent is fine.
+
+# 31 | partner | Miriam Adler | Printed report
+Is there a nicer way to print the month? With lines, a bit of colour?
+> Only the text as you see it. You could paste it into a document.
+I've done that. It's for my girlfriend. I send her the report each month and I'd hoped that she'd have a look at it if it was prettier.
+> Did it work?
+She said it was very pretty. That was it. She doesn't want to talk about money with a table in front of her, she says that it feels like an appraisal. We had a proper talk about it in the car, the longest one we've ever had about money, and it went fine, without any report.
+> That sounds like a good talk, though!
+It was. And after it I asked myself who I'm making these for. I know what I spend, I always did, it was meant for the two of us. So August was the last one. Thank you for your help with the printing anyway.
+
+# 32 | - | Igor Petrov | Where are the samples
+README says there are example files. I can't find them.
+> In the folder `samples`, next to the README. If you've only copied the `money` folder then they're missing.
+Yes, that's what I did. Got them.
+
+# 33 | - | Laura Whitfield | My wife hates it
+This is not really a support question. My wife hates your app. She says that I've become a customs officer. How do other couples do it?
+> I'm not sure that I'm the right person to ask! Some people tell me that they only look at the total together, and not at the single entries.
+We had a big row on Saturday and I said fine, then I'll throw it out. She said good. I had my finger on the button.
+> And?
+And then she asked what we'd spent on the garden, and I was the only one who could say. So we've agreed on your version: she gets the total, and I keep the rest to myself. I've just done the import for this week, with the door closed.
+
+# 34 | - | Emeka Nwosu | Update
+How do I update to the newest version without losing my entries?
+> Replace the `money` folder and leave money.json where it is. To be safe, copy money.json somewhere first.
+Done, everything's still there.
+
+# 35 | time | Joanna Pike | Categories by hand
+Is there a way to give an entry a category by hand? About a third of mine are under Other.
+[list]
+> Not for a single entry. You can add words to the list in money/categories.py, then all entries with that word go there.
+I've got 64 words in there now. It's become a bit of a hobby, or it was. Every month there are new shops and new abbreviations, "SumUp *MKT 0032", what is that, and then I go through my calendar to find out where I was that day.
+> Ha, I know those. Most people leave the small ones under Other.
+I can't, I'm not built like that. I want Other to be zero. I was at it until two in the morning on a Tuesday for a thing of 6 euros. My partner turned the light off on me. So I've done the sensible thing and quit, cold turkey, after the September one. You've made a good app for people who can leave things alone.
+
+# 36 | - | Tobias Frank | Interest
+Interest from my savings counts under In. Is that right? It isn't really income.
+> The app only looks at the sign. Money that comes in is In.
+OK, it's 1.20, I'll survive.
+
+# 37 | - | Amina Yusuf | Typo in the docs
+In docs/banks/northbank.md it says "with a minus sign for money spent". Should there be a hyphen or a real minus? My bank's got a long dash.
+> A plain hyphen. If yours has a long dash, then it isn't Northbank's own file. Did it pass through a word processor?
+Yes, I'd opened it in one, and it "corrected" it. Straight from the download it works.
+
+# 38 | bank | Gerard Doyle | After the merger
+My bank was bought by another bank in the spring, you may have read about it. Since then the download has nine columns and your app says that the first line isn't right.
+[error]
+> I've read about it, yes. You're the third to write. We'd need to add the new bank as a bank of its own.
+Would it help if I sent you a file?
+> Very much, thank you. I can't say when we'll get to it, though.
+Sent. Any news? It's been two months.
+> Sorry Gerard, not yet.
+No bother. I did try to keep it up, I even wrote the entries down from the screen for a while, my neighbour thinks I'm mad. I'm retired, I've all the time in the world, but copying numbers off one screen to type them in on the same screen is no way to spend it. I've let it go since midsummer. I'll look at your website now and then to see if the new bank's in.
+
+# 39 | - | Sofia Marchetti | Month of March is empty
+`python -m money month 2026-3` gives me an error.
+[trace]
+> It needs two digits: 2026-03.
+Of course it does. Thanks.
+
+# 40 | - | Bram de Vries | Data on a stick
+I share my computer with the whole flat and I'm not happy that anyone can open my file. I was about to throw the app out over it.
+> You could keep money.json on a USB stick and point MONEY_FILE to it. Then it's only there when the stick is.
+Good idea. Trying that this weekend.
+> How did it go?
+Works well. The stick lives on my key ring, and as a side effect I now lock my bike more carefully. Been doing it like that for six weeks.
+
+# 41 | - | Lena Fischer | Can it read my credit card?
+Can it read credit card statements too?
+> If you can download them as CSV with the three columns date, text and amount, then yes, as if it was Northbank.
+Mine has the columns in another order. I'll shuffle them in a spreadsheet, that's quick.
+
+# 42 | privacy | Rosalind Hart | A few questions about safety
+Before I go on with it: who can see the data? Does anything go to you?
+> Nothing. The app never connects to the internet. The data's in one file on your computer, and whoever can open that computer can open the file.
+So if the computer's stolen, then they have it.
+> Unless the disk is encrypted, yes. Many computers can do that, it's a setting.
+It's a very old one and it can't, my nephew looked. We had a break-in two streets away in the summer. They took computers. I know that it's silly, nobody wants to read what I spend on my cats.
+> It isn't silly at all. What have you decided?
+I've had him take it off. I slept well that night, and that's worth more to me than the report, much as I enjoyed it. He says I should buy a new computer, but he would say that, he's fourteen.
+
+# 43 | - | Patrick Sweeney | Amount with three decimals
+My fuel station books 45.905?? My bank shows three decimals for the price per litre in the text and the app is fine with it, just wanted to tell you that it works :)
+> The best kind of bug report. Thank you!
+
+# 44 | - | Milena Jovanović | Speed
+With 11 years of entries the start takes about a second. Is that normal?
+> It reads the whole file each time, so yes. 11 years, respect!
+I can live with a second. I typed in the first eight by hand.
+
+# 45 | - | Victor Hugo Salas | When I stopped
+Hi, how do I see the total for a whole year? I need it since I stopped working in April.
+> Only months for now. You could add up the twelve reports.
+With what I have now I've got time to add up twelve reports! Before, I never got around to any of this, my wife did it all and I had no idea. Now I do it every Monday and she checks my work.
+
+# 46 | - | Birgit Holm | Font size
+The letters are too small for me. Can the app make them larger?
+> That's a setting of your terminal window. Often Ctrl and + works.
+Ctrl and + works. Oh that's lovely. I can read everything now.
+
+# 47 | partner | Kwame Asante | Shared flat
+Hi! We're five in a flat and we share food, power and internet. Can everyone enter what they paid?
+> It's made for bank files, so somebody would've to collect everyone's. And there's no "who paid" in it.
+I volunteered to collect. I've been doing it since February, each on the first of the month.
+> Wow. How's it going?
+In February I got five files. In March three. In May one, mine. Tiago sends screenshots. Screenshots, Lea. I've got nothing against the app, I could do my part in five minutes flat, and I'd told everybody how easy it was. But I can't force four grown people. We've switched to a list on the kitchen wall in June, everyone writes on it when they come in the door, and it's always up to date.
+
+# 48 | - | Agnes Lund | Rent twice
+My rent shows up twice in October. Bug?
+[list: 2026-10-01|-815.00|Rent October; 2026-10-30|-815.00|Rent November]
+> One is on the 1st and one is on the 30th. Could the second one be November's, paid early?
+It is! The 1st was a Sunday. Thank you, I nearly called my landlord.
+
+# 49 | - | Rafael Cohen | Command to undo
+I imported the wrong file. Is there an undo?
+> No, but if you have a copy of money.json you can put it back. If not, the entries of that file can be deleted in money.json with a text editor.
+Did it with the editor, went fine. An undo would still be good.
+
+# 50 | time | Deborah Quinn | Re: We miss you!
+You wrote "we miss you", that's sweet, I miss me too.
+> Ha! That was our autumn mail to people who hadn't downloaded the last version. What are you up to?
+Two jobs, since August. I had a good thing going with your app over the winter, I knew where every euro went. Of course that was when I'd evenings.
+> Two jobs, that's a lot. Is there anything that we could do to make it easier?
+I don't think so, it's easy enough. It's only that it wants me to sit down with it, and when I sit down I fall asleep. The last thing that I put in was the electricity in July. My ex kept asking for the numbers for the kids and I told him that there aren't any more, he can count himself for once. Don't take me off the list though, I like your mails.
+
+# 51 | - | Noor van Dijk | Two decimals
+Why does it say 100.00 and not just 100?
+> So that the amounts line up, and because money has cents.
+Makes sense.
+
+# 52 | - | Francesca Bianchi | Only the current account
+I've stopped importing my savings account, because that bank's file never worked properly, half of the entries had the wrong sign. Is it a problem if I only have the current account in there?
+> Not at all. The report's only about what you've imported, so the savings just won't show up.
+Good, then I'll stay with the current account. Nothing happens on the other one anyway except the interest. I do mine on Thursdays, when my son has football.
+
+# 53 | - | Kofi Mensah | Import from a folder
+Is there a way to import several files at once?
+> Not with one command. In a terminal: for f in *.csv; do python -m money import northbank "$f"; done
+Copied that into a little script. 24 files in two seconds, amazing.
+
+# 54 | - | Ursula Meier | Bakery
+The app knows that "Bäckerei" is food? It says Other.
+> It only knows the English "bakery". You can add "bäckerei" to the list in money/categories.py.
+My grandson has added it, and "konditorei" too, he knows me.
+
+# 55 | privacy | Theo Lambrecht | Search shows my entries
+When I type something in the search of my computer, it finds things inside money.json. My tenant uses the same computer for his invoices. Can that be turned off?
+> That's the search of your system. You can exclude a folder from it in the settings, under Privacy or Indexing.
+Found it, excluded. Now I've been thinking about it, though. He can still just open the folder.
+> He can, if he uses the same account. A separate account for him would solve it.
+He's a nice man and I don't want to say to him, here, you get your own account because I don't trust you. It's easier to take the thing away than to have that talk. So I've put the last report in a drawer and deleted the rest. It's a bit of a shame, my daughter had set it all up for me and it ran like clockwork.
+
+# 56 | - | Malik Johnson | What is "Other"
+What is in Other? It's 212 this month.
+[list]
+> Everything without a known word in its text. In your list that's the cinema, the pharmacy and the two transfers.
+Got it. The transfers are to my brother, so "Other" is about right.
+
+# 57 | - | Sanne Bakker | Mac
+Does it run on a Mac?
+> Yes, with Python 3.12 or newer.
+Yes it does!
+
+# 58 | - | Ewa Zielińska | No entries for July and August
+I've got nothing for July and August. Can I add them now or does the order matter?
+> The order doesn't matter, the app sorts by date. Just import the two files.
+Good. We were at my parents' in the mountains, there's no internet and I'd decided that I wouldn't do any accounts in the summer, never again in fact, I was fed up with it. It takes me a whole evening every time.
+> And now you're back?
+Now it's raining and I'm back. Both months are in. It took a whole evening.
+
+# 59 | - | Lorenzo Conti | The month before
+Could the report say if it's more or less than the month before? I always open two windows.
+> Good idea, it's on the list. Something like (+118.65) behind the amount.
+Yes, exactly like that.
+
+# 60 | - | Helen Matsuda | Is it still maintained?
+Last release was in June, is the project alive?
+> Alive and slow. There are two of us, and we do it in our free time.
+Good to know. Take your time, it does what I need.
+
+# 61 | bank | Anton Berg | Every date is wrong
+All of my dates are wrong. 5 January is 1 May.
+[list: 2026-05-01|-6.40|Kiosk; 2026-09-01|-41.00|Fuel; 2026-11-01|-12.10|Kiosk]
+> Your bank writes the day first, and Northbank writes the year first. How did it get past the import at all?
+I'd changed the columns myself so that it would go in, a friend showed me a trick with the spreadsheet. It worked until the twelfth of the month, so to speak.
+> Ah, and the spreadsheet turned the dates around. If you format the column as text before you open it, it'll leave them alone.
+Tried that. Then it was the amounts that came out as text. My friend's trick has eleven steps by now, he wrote them on a card for me, and he's since moved to Malmö. I asked my bank for another kind of file and they sent me a brochure. So I've called it a day, from this month on I'm just watching the balance, as I did before. If you add my bank one day, it's the savings bank of Ystad, I'd be glad to come back.
+
+# 62 | - | Priyanka Rao | Colours
+Can negative amounts be red?
+> Not at the moment. Everything's plain text, so that it can be piped into other programs.
+OK, plain is fine.
+
+# 63 | - | Martin Schulte | Next year
+Hello, I wanted to ask in good time: from January we'll have a joint account with my mother-in-law, and she won't use anything with a keyboard. How would we do that?
+> You could go on importing the joint account yourself, then she doesn't need to do anything.
+I don't think that she'd like that. We'll probably stop with it then and go over to her system, which is a tin.
+> A tin is a system. When would that be?
+Not before the new year. Until then everything stays as it is, I've got October in and November's next. I only wanted to know if there was a trick.
+
+# 64 | privacy | Imogen Clarke | Backup in the cloud
+I found my money.json in the cloud backup of our family account. Did your app upload it?
+> No, the app never goes online. Your computer probably backs up the whole documents folder by itself.
+Right, it does. The family account is six people, my brothers and their wives. They can all see it, going back to March. I lent one of them money and it says so, with his name on it.
+> Ouch. You can move the file out of the documents folder, and delete it from the backup, versions included.
+I've deleted it everywhere, it took me until midnight, and there's a chance that somebody's seen it, I'll never know. I'm aware that it's not your fault, and I know that I could simply put it in another folder. I just don't want there to be such a file any more. So no app for me, thanks for being so quick with your answers.
+
+# 65 | - | Gustavo Lima | Old statements
+How far back can I go?
+> As far as your bank lets you download.
+Seven years. Here we go.
+
+# 66 | time | Fiona MacLeod | Unsubscribe
+Please take me off the mailing list.
+> Done. If you've got a minute, I'd love to know why, just for us.
+It isn't the mails, they're nice. It's that each one reminds me that I haven't done it. I thought it would be a tidy little thing on Sundays, and in a way it was. But there's the bank's website that logs you out, and it's always in the middle of it, and there's the washing, and my mum's papers, which I also do.
+> That sounds like a lot of paperwork for one person.
+It is, and something had to go. Her papers can't, and the washing can't. I took it off the computer two weeks ago, and Sunday is a day again. My husband offered to do it instead, bless him, and he lasted for one Sunday.
+
+# 67 | - | Nikolai Orlov | Negative income
+I had to pay back part of my salary, and it shows up in Out and not as less In. OK?
+> Yes, the app only looks at the sign.
+Fine by me.
+
+# 68 | - | Celeste Moreau | Taking over from my husband
+My husband used to do this and he's stopped, he says that it takes too long. I'd like to take it over, on my own computer. What do I need?
+> His money.json and the app. Copy both, and you've got everything he had.
+It took a while to find it, he'd named the folder "stuff". It's all here. I did the two months that he'd missed, and I don't see what takes so long, but I haven't told him that.
+
+# 69 | - | Rui Carvalho | Wrong total
+The total for Out is 0.01 more than what I get with my calculator.
+[list]
+> I get the same as the app when I add up your list: the bus is 2.45 and not 2.44.
+You're right. My eyes. Sorry!
+
+# 70 | partner | Zoe Papadopoulos | Turning it into an app for the phone
+Will there be a version for the phone?
+> There's no plan for one, sorry. Is it for you?
+For my husband. He's a lorry driver, he's home two days a week, and he has a phone and nothing else. Whatever I do on the computer at home he never sees, and then he's standing at a petrol station in Austria and asks if we can afford new tyres.
+> Could you send him the month report as a message?
+I did, every week for half a year. He'd write back, OK. He needs to be able to look for himself, and to put in what he pays in cash on the road, otherwise it's always me who knows and him who asks, and we've had enough of that. We moved to one of those apps for couples three weeks ago. It isn't half as clear as yours and it wants money, but he's in it. Should there ever be one for the phone, let me know.
+
+# 71 | - | Annika Virtanen | Salary in the middle of the month
+I get paid on the 15th. Can the month begin there?
+> Not yet, it's always the calendar month.
+OK then. I think in halves of a month anyway.
+
+# 72 | - | Leon Baumann | Lost everything
+The disk died and with it four years of entries. No backup, I know, I know. I'm done with this, I'm not going to start from nothing.
+> I'm so sorry, Leon. If your bank still has the old statements for download, you could at least import those again. It might be less work than it sounds.
+I was too angry to answer, sorry. They go back three years. I did it yesterday with a glass of wine, and it's all back except for the first year, and nobody needs to know what I spent in that year.
+> I'm glad! And now a backup?
+Two of them. One's at my mother's.

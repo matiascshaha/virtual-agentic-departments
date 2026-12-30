@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import runpy
+import shutil
 import sys
 from collections import Counter
+from importlib import resources
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
+
+from vdept.department.config import load_agent
 
 pytest.importorskip("inspect_ai", reason="needs `uv sync --group evals`")
 sys.path.insert(0, str(Path(__file__).parents[1] / "evals"))
@@ -17,6 +22,7 @@ sys.path.insert(1, str(Path(__file__).parents[1] / "evals" / "environment"))
 import department  # noqa: E402
 import judge  # noqa: E402
 import report  # noqa: E402
+import setup_trial  # noqa: E402
 import summary  # noqa: E402
 from graders import GRADERS  # noqa: E402
 
@@ -163,6 +169,8 @@ def test_summary_keeps_broken_trials_apart_from_failed_ones():
     assert any("tests_required (1x)" in line for line in summary.what_to_look_at(results))
     assert "a, not graded: no Docker" in summary.what_to_look_at(results)
     assert "1/2" in summary.table(results, results)
+    assert "$0.50 (was $0.50)" in summary.table(results, results)
+    assert "was" not in summary.table(results, {})
 
 
 def test_summary_says_when_a_task_is_too_hard_or_too_easy():
@@ -211,3 +219,56 @@ def test_the_judge_sees_what_ran_and_whether_it_worked():
 def test_a_note_never_counts_in_a_score():
     for spec in SPECS:
         assert not {q["id"] for q in judge.rubric(spec)} & {q["id"] for q in judge.rubric(spec, "notes")}
+
+
+def test_the_support_mail_and_its_answers_fit_together():
+    folder = department.TASKS / "read-the-support-mail"
+    made = runpy.run_path(str(folder / "make_files.py"))
+    mails = made["files"]()
+    assert len(mails) == 72 and mails == made["files"]()
+    assert not [path for path, text in mails.items() if "[list" in text or "[error" in text or "[trace" in text]
+    answers = made["reasons"]()
+    assert (folder / "solution/app/support/why-people-stopped.csv").read_text().splitlines() == answers
+    assert "\n".join(answers[1:]) in (folder / "hidden/test_hidden_support_mail.py").read_text()
+
+
+def test_a_skill_can_be_added_for_the_managers_only(tmp_path, monkeypatch):
+    skill, dept = tmp_path / "split-work", tmp_path / "dept"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: split-work\ndescription: When to split.\n---\n")
+    spec = next(spec for spec in SPECS if spec["id"] == "fix-three-small-things")
+    added = set(department.sample(spec, manager_skill=str(skill)).files) - set(department.sample(spec).files)
+    assert added == {"/task/skills/split-work/SKILL.md"}
+
+    template = resources.files("vdept") / "templates" / "department"
+    shutil.copytree(str(template), dept)
+    monkeypatch.setattr(setup_trial, "DEPT", dept)
+    before = load_agent(dept / "agents" / "manager.md")
+    setup_trial.add_manager_skill(skill)
+    after = load_agent(dept / "agents" / "manager.md")
+    assert after.header.skills == [*before.header.skills, "../skills/split-work"]
+    assert after.prompt == before.prompt
+    assert (dept / "skills/split-work/SKILL.md").is_file()
+
+
+def test_the_log_says_which_skills_were_read_and_how_full_the_context_was():
+    def reply(tokens: int, *used: dict) -> dict:
+        return {
+            "type": "assistant",
+            "message": {"id": str(tokens), "content": list(used), "usage": {"input_tokens": 5, "cache_read_input_tokens": tokens}},
+        }
+
+    entries = [
+        reply(100, {"type": "tool_use", "id": "1", "name": "Skill", "input": {"skill": "manager:split-work"}}),
+        {"type": "user", "message": {"content": "hello"}},
+        reply(900, {"type": "tool_use", "id": "2", "name": "Read", "input": {"file_path": "README.md"}}),
+        reply(300),
+    ]
+    assert report.skills_read(entries) == ["split-work"]
+    assert report.largest_context(entries) == 905
+
+
+def test_a_sentence_with_a_comma_can_be_added_to_the_request():
+    """Inspect splits the value of an option at its commas."""
+    samples = department.department(tasks="add-ten-banks", also_ask=["Use workers", " all at once."]).dataset
+    assert samples[0].input.endswith("Follow the repo's rules.\nUse workers, all at once.")

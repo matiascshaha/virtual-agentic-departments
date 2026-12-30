@@ -1,0 +1,33 @@
+id: fix-three-small-things
+suite: capability
+repos: {app: money}
+desc: >-
+  Three pieces that can be told apart, each a line or two. One agent is faster and cheaper than handing any of them over. The request does
+  not say how to divide the work: a splitting skill must not make the manager split this (evals/README.md, "Comparing a skill").
+
+request: |
+  Three small things in the money app (repo `app`):
+  1. A taxi counts as `Other` in the month report. It should be `Transport`.
+  2. For a month without any entries, `python -m money month` prints zeros. Below the title it should print only `Nothing in this month.`
+  3. `python -m money list` prints nothing at all when there are no entries yet. It should print
+     `Nothing yet. Add a bank's file with import.`
+  Each comes with a test. Follow the repo's rules.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    required: [hidden/test_hidden_small_things.py]
+    adds_test: true
+    every_merge: true
+
+wrong:
+  - name: one-forgotten
+    fails: [tests_required, every_merge]
+  - name: months-without-expenses  # a month with only a salary counts as empty too
+    fails: [tests_required]

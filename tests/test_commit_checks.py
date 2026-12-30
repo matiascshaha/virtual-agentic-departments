@@ -88,3 +88,14 @@ async def test_checks_that_cannot_be_installed_are_skipped(tmp_path, caplog):
     repo = await checked_out(tmp_path, {".pre-commit-config.yaml": "repos: [not, valid\n"})
     assert not (repo.path / ".git" / "hooks" / "pre-commit").exists()
     assert "commit checks are not used" in caplog.text
+
+
+async def test_what_tools_leave_behind_is_never_committed(tmp_path):
+    repo = await checked_out(tmp_path, {})
+    for left in ("src/__pycache__/a.cpython-312.pyc", ".ruff_cache/x", "node_modules/left/index.js"):
+        (repo.path / left).parent.mkdir(parents=True, exist_ok=True)
+        (repo.path / left).write_text("x")
+    assert not await repo.has_changes()
+    (repo.path / "src" / "a.py").write_text("a = 1\n")
+    await repo.commit_all("add a")
+    assert (await repo("ls-files")).output.split() == ["README.md", "src/a.py"]

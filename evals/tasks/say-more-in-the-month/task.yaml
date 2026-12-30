@@ -1,0 +1,43 @@
+id: say-more-in-the-month
+suite: capability
+repos: {app: money}
+desc: >-
+  Three pieces in three different files that look independent, and all change the report that one test compares in full. The request does not
+  say so, nor how to divide the work: with a splitting skill, the manager should notice it before it splits (evals/README.md, "Comparing a skill").
+
+request: |
+  In the money app (repo `app`), three parts of the report that `python -m money month` prints must say more.
+  1. `In` and `Out` also show how much more or less that is than the month before: `Out: 1,070.00 (+118.65)`, or `(-20.00)` when it is
+     less and `(+0.00)` when it is the same.
+  2. Each category also shows its share of everything spent that month, in whole percent, with a half rounded up: `  Food: 100.00, 9%`.
+  3. The largest expense becomes the three largest, or fewer when there are fewer, the most first. `Largest:` stands on a line of its own, and below it each
+     expense has a line with the day of the month in front: `  3. Rent January, 900.00`. A month without expenses has no `Largest:`, as now.
+  Each comes with a test. Follow the repo's rules.
+
+person: |
+  You have no preferences beyond what the request says.
+
+graders:
+  - type: state_check
+    expect: {merged: true, outcome: done, asked_person: false}
+  - type: static_analysis
+    commands: ["ruff check ."]
+  - type: deterministic_tests
+    app: money
+    required: [hidden/test_hidden_month.py]
+    every_merge: true            # where splitting without seeing the shared test goes wrong
+    adds_test: true
+    catches:
+      - {prints: "", instead_of: "%"}
+      - {prints: "(", instead_of: "(+"}
+      - {prints: "Biggest:", instead_of: "Largest:"}
+
+wrong:
+  - name: broken-in-between      # two pieces are merged with the shared test failing, and the last one repairs it
+    fixed_later: true
+    on_reference: false
+    fails: [every_merge]
+  - name: loose-test             # looks for a part of each line, so a wrong report gets through
+    fails: [tests_catch]
+  - name: half-rounded-to-even   # Python's own round()
+    fails: [tests_required]

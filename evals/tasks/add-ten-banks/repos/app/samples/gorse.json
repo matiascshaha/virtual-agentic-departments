@@ -1,0 +1,21 @@
+{
+  "bank": "gorse",
+  "accounts": [
+    {
+      "id": "main",
+      "transactions": [
+        {"at": 1767607200000, "minor": -1250, "digits": 2, "title": "Harbour grocery", "state": "settled", "roundup": 50},
+        {"at": 1767344400000, "minor": 240000, "title": "Salary\nOakfield School", "state": "settled"},
+        {"at": 1767693600000, "minor": -10000, "title": "To savings", "state": "settled", "transfer": "savings"},
+        {"at": 1767700800000, "minor": -999, "title": "Cinema", "state": "declined"}
+      ]
+    },
+    {
+      "id": "savings",
+      "transactions": [
+        {"at": 1767693600000, "minor": 10000, "title": "From main", "state": "settled", "transfer": "main"},
+        {"at": 1767398400000, "minor": 1204, "digits": 3, "title": "Interest", "state": "settled"}
+      ]
+    }
+  ]
+}

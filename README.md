@@ -370,6 +370,17 @@ A new department's manager also starts with two more skills: `requirements-doc`,
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/test-plan/skills/test-plan
 ```
 
+A new department's manager and worker also start with Anthropic's
+[`frontend-design`](https://github.com/anthropics/skills/tree/main/skills/frontend-design) skill, for pages and screens that do not
+look like a template. The manager decides the look once, in its plan, and the workers keep to it. The skill says to confirm the subject
+with the client; the agents' files tell them to choose instead, and to say what they chose. An older department adds the link to
+both files, and copies "When people will see the result" from the [new manager's file](src/vdept/templates/department/agents/manager.md)
+and "Design what people will see" from the [new worker's file](src/vdept/templates/department/agents/worker.md):
+
+```yaml
+  - https://github.com/anthropics/skills/tree/main/skills/frontend-design
+```
+
 The first `vd` command that sees a link records its exact commit in `vd.lock`. Keep that file in git:
 everyone gets the same files until you run `vd upgrade`, which moves every link to the newest commit of
 its branch or tag. Private repos work with your own git login.

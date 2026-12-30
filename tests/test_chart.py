@@ -53,7 +53,7 @@ def test_managers_stay_on_and_workers_scale_from_zero(department):
     _, values, _ = generate(department)
     manager, worker = values["agents"]["manager"], values["agents"]["worker"]
     assert (manager["kind"], manager["minReplicas"], manager["maxReplicas"]) == ("manager", 1, 1)
-    assert (worker["kind"], worker["minReplicas"], worker["maxReplicas"]) == ("worker", 0, 3)
+    assert (worker["kind"], worker["minReplicas"], worker["maxReplicas"]) == ("worker", 0, 5), "as many as limits.max_agents lets work"
     assert worker["queues"] == [{"stream": "VD_DEMO_WORK", "consumer": "role-worker"}]
     assert [q["consumer"] for q in manager["queues"]] == ["requests-manager", "role-manager", "mail-manager"]
     assert worker["cooldownSeconds"] == worker["terminationGracePeriodSeconds"] == 30 * 60
@@ -81,7 +81,7 @@ def test_an_agents_file_decides_whether_it_is_always_on(department):
     edit_header(department, "worker", "always_on: true")
     _, values, _ = generate(department)
     copies = {name: (a["minReplicas"], a["maxReplicas"]) for name, a in values["agents"].items()}
-    assert copies == {"manager": (0, 1), "worker": (1, 3)}
+    assert copies == {"manager": (0, 1), "worker": (1, 5)}
 
 
 def test_users_min_copies_are_kept_until_the_agents_file_changes(department):

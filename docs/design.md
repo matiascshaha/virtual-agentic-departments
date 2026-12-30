@@ -457,14 +457,15 @@ lifted before its time. Then each goes on in the same session and folder, and no
 the work on the agent's branch. The person gets one message for each limit, and `vd status` shows the pause. A limit of one model
 pauses all agents.
 
-**What breaks first when there are more agents.** Measured on Dec 23, with stand-ins for Claude, on 4 cores:
+**What breaks first when there are more agents.** Measured on Dec 23 and 30, with stand-ins for Claude, on 4 cores:
 
 | What | What was seen |
 | --- | --- |
 | The usage limit of the Claude plan | The first to break. Before the pause was built, one limit made 11 of 12 workers fail for good. Now none fail |
 | The number itself | `--copies 3` did not limit managers: 12 requests had 14 agents at work at once. Now the number holds |
 | Memory | 24 Claude Code processes with small sessions took 3 GB, about 125 MB each. Sessions grow with the work |
-| NATS and Postgres | No trouble with 19 scripted agents at once: 16 requests with 48 tasks took 15 seconds |
+| NATS and Postgres | No trouble with 19 scripted agents at once: 16 requests with 48 tasks took 15 seconds. The same with 24 and 48 workers at once, for one, two and four requests: each of the pull requests, on a stand-in for GitHub, was merged once |
+| Agents of one manager | `limits.max_reports` is 10, so one request alone cannot keep 20 workers busy until it is raised |
 | Repos that are not on GitHub | Agents that finish together all merge into main themselves, and get in each other's way. They now try 10 times |
 | What agents run, such as test suites | Not measured. It depends on the repo, and is probably what fills the processor first |
 

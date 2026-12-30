@@ -70,7 +70,7 @@ def default_values(dept: Department, version: str, registry: str | None) -> dict
             "kind": spec.header.kind,
             "alwaysOn": spec.is_always_on,
             "minReplicas": 1 if spec.is_always_on else 0,
-            "maxReplicas": 3 if spec.header.kind == "worker" else 1,
+            "maxReplicas": dept.project.limits.max_agents - 1 if spec.header.kind == "worker" else 1,  # one place is a manager's (R64)
             "cooldownSeconds": seconds,
             "terminationGracePeriodSeconds": seconds,
             "resources": {},

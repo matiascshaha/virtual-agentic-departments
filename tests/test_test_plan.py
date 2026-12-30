@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from conftest import make_runtime
 from test_code_review import PASS, reviewer
 from test_flow import TIMEOUT, collect_until_final
@@ -78,8 +79,9 @@ async def test_a_worker_that_started_before_the_cases_were_listed_gets_them(depa
     assert ["Sent what changed for them to worker-" in answer for answer in saved] == [False, True, False]
 
 
-async def test_a_convention_added_later_reaches_every_worker_at_work(department):
-    """A manager that passes it on by hand can leave out a worker that needs it (R38)."""
+@pytest.mark.parametrize("way", ["update_plan", "save_requirements", "end of turn"])
+async def test_a_convention_added_later_reaches_every_worker_at_work(department, way):
+    """A manager that passes it on by hand can leave out a worker that needs it (R38). It also edits the plan as a file."""
     at_work, started, rule = asyncio.Event(), [], "- An entry that does not count is left out without checking its date"
     plan = "# Plan\n\n## Conventions\n\n- Amounts are in cents\n"
 
@@ -89,7 +91,13 @@ async def test_a_convention_added_later_reaches_every_worker_at_work(department)
             for name in ("one", "two"):
                 await call("assign_task", role="worker", task=f"Add {name}", repos=["backend"], files=[f"backend/{name}.py"])
             await asyncio.wait_for(at_work.wait(), TIMEOUT)
-            await call("update_plan", markdown=f"{plan}{rule}\n")
+            if way == "update_plan":
+                await call("update_plan", markdown=f"{plan}{rule}\n")
+            else:
+                next((request.cwd / "context").rglob("plan.md")).write_text(f"{plan}{rule}\n")
+            if way == "save_requirements":
+                (request.cwd / "context" / "requirements.md").write_text("# Requirements\n")
+                await call("save_requirements")
         elif len(got) == 2:
             await call("finish", status="blocked", summary="seen")
         return "ok"

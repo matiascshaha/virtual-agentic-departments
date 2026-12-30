@@ -419,7 +419,8 @@ cannot write to the department, so an agent cannot edit the standard.
 **The manager decides what several pieces of work do the same way (R38).** It writes each convention
 under `## Conventions` in its plan before it hands out the work. `update_plan` pushes the plan at
 once, so a worker that starts right after reads it, and sends the conventions and the test cases to the workers at work when these changed.
-Before, the manager passed a new convention on by hand: in an eval run it told three of five workers, and the other two were sent back over it. The code review reads the newest plan and
+Before, the manager passed a new convention on by hand: in an eval run it told three of five workers, and the other two were sent back over it. It happens at every push of the plan, whichever tool it comes from, because a manager also edits the plan as a file
+and shares it with `save_requirements`, or by ending its turn. The code review reads the newest plan and
 holds the change to it. A worker that misses a convention asks its manager and waits for the answer.
 The worker whose piece uses a convention first adds it to the repo's own instructions in the same
 pull request, so later requests follow it. A person's correction goes there too, on a line that ends

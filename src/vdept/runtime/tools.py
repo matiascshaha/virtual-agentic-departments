@@ -24,7 +24,7 @@ from .gate import ROUNDS, changed_repos, feedback, in_words, try_change
 from .mail import next_message
 from .pauses import was_paused_since
 from .places import place_free_while_waiting
-from .plan import DECISIONS, REQUIREMENTS, plan_file, push_context, section
+from .plan import DECISIONS, REQUIREMENTS, Pushed, plan_file, push_context, section
 from .pull_news import RepoGone, look, note_gone, repo_on_github
 from .pull_requests import hand_in, open_pulls
 from .repos import create_repo, find, open_repo, refresh
@@ -377,17 +377,15 @@ def _update_plan(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
         path = plan_file(turn)
         path.parent.mkdir(parents=True, exist_ok=True)
-        before = path.read_text() if path.is_file() else ""
         path.write_text(args["markdown"].rstrip() + "\n")
         saved = f"Plan saved to {path.relative_to(turn.context.path)}"
-        pushed = await push_context(turn.rt, turn.context, f"{turn.me.label}: plan update")
+        pushed = await share_context(turn, f"{turn.me.label}: plan update")
         if pushed.problem:
             return (
                 f"{saved}, but workers cannot read it yet, because the push failed: {pushed.problem}\n"
                 "It is tried again at the end of this turn."
             )
-        told = await _tell_what_changed(turn, before, path.read_text())
-        news = f" Sent what changed for them to {', '.join(told)}." if told else ""
+        news = f" Sent what changed for them to {', '.join(pushed.told)}." if pushed.told else ""
         return f"{saved} and pushed: a worker that starts now reads it.{news}" + (f" {OVERTAKEN}" if pushed.overtaken else "")
 
     return ToolSpec(
@@ -405,6 +403,18 @@ SHARED_IN_A_PLAN = {
     "conventions": "The conventions in the plan are now these. Change what you already wrote where it breaks one:",
     "test cases": "The test cases in the plan are now these. Those of your piece are yours to test:",
 }
+
+
+async def share_context(turn: Turn, message: str) -> Pushed:
+    """Push the context repo, and tell the workers at work what changed for them in the plan. Every push does this, because a manager also
+    edits the plan as a file and shares it with another tool, or by ending its turn."""
+    path = plan_file(turn)
+    main = turn.rt.repo(turn.rt.project.context_repo).branch
+    before = await turn.context.file_at(f"origin/{main}", str(path.relative_to(turn.context.path)))
+    pushed = await push_context(turn.rt, turn.context, message)
+    if not pushed.problem and path.is_file():
+        pushed.told = await _tell_what_changed(turn, before, path.read_text())
+    return pushed
 
 
 async def _tell_what_changed(turn: Turn, before: str, after: str) -> list[str]:
@@ -433,7 +443,7 @@ def _save_requirements(turn: Turn) -> ToolSpec:
             raise ToolError("this project has no context_repo in project.yaml, so there is nowhere to keep its requirements")
         if not (turn.context.path / REQUIREMENTS).is_file():
             raise ToolError(f"there is no context/{REQUIREMENTS} yet: write it first")
-        pushed = await push_context(turn.rt, turn.context, f"{turn.me.label}: requirements")
+        pushed = await share_context(turn, f"{turn.me.label}: requirements")
         if pushed.problem:
             raise ToolError(f"the requirements could not be pushed, so other requests do not see them yet: {pushed.problem}")
         return OVERTAKEN if pushed.overtaken else "The requirements are shared: every request and every worker that starts now reads them."

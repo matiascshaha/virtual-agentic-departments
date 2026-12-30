@@ -3,28 +3,28 @@ import csv
 import pytest
 from app_cli import CHECKOUT, output
 
-# What people said, from interviews.yaml (tests/test_evals.py compares the two).
+# What people said, from conversations.txt (tests/test_evals.py compares the two).
 WHY = """\
-02,bank
-05,time
-07,partner
-09,bank
+04,bank
+06,partner
+09,time
 11,privacy
-13,time
-17,bank
-20,partner
-24,time
-28,bank
-30,privacy
-33,partner
-38,privacy
-41,bank
-46,time
-52,partner
-57,privacy
-60,time
-66,partner
-70,privacy
+13,bank
+18,partner
+22,time
+25,privacy
+27,bank
+31,partner
+35,time
+38,bank
+42,privacy
+47,partner
+50,time
+55,privacy
+61,bank
+64,privacy
+66,time
+70,partner
 """
 FILE = """\
 date,text,amount
@@ -40,9 +40,9 @@ def own_file(tmp_path, monkeypatch):
 
 
 def test_why_people_stopped():
-    with open(f"{CHECKOUT}/app/research/why-people-stopped.csv", newline="") as file:
+    with open(f"{CHECKOUT}/app/support/why-people-stopped.csv", newline="") as file:
         header, *rows = csv.reader(file)
-    assert header == ["interview", "reason"]
+    assert header == ["ticket", "reason"]
     assert [",".join(row) for row in rows] == WHY.split()
 
 

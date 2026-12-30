@@ -115,7 +115,7 @@ that never passes is more often a broken task than a weak department.
 To see whether a skill helps the managers, run the same tasks with and without it, before it is in any department. `manager_skill` is
 its folder on your machine, and only the managers get it:
 
-    SPLIT=add-three-banks,say-more-in-the-month,fix-three-small-things,read-the-interviews
+    SPLIT=add-three-banks,say-more-in-the-month,fix-three-small-things,read-the-support-mail
     uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ...
     uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ... \
         -T manager_skill=../agent-commons/plugins/split-work/skills/split-work
@@ -151,7 +151,7 @@ a skill about splitting work, and have had no real run yet:
 | `add-three-banks` | three real pieces that share no file and no test | splitting |
 | `say-more-in-the-month` | three pieces in different files, and one test that all of them change | seeing that test first |
 | `fix-three-small-things` | three pieces of a line or two | one agent |
-| `read-the-interviews` | some 100,000 tokens to read, a short answer, and then a feature that needs none of it | handing off the reading |
+| `read-the-support-mail` | some 80,000 tokens of mail to read, a short answer, and then a feature that needs none of it | handing off the reading |
 
 Three come from VD's first long run, the diet app of December 25, 2026, on a small app like it (`apps/daily`):
 

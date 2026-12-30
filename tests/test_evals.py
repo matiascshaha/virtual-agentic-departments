@@ -221,14 +221,15 @@ def test_a_note_never_counts_in_a_score():
         assert not {q["id"] for q in judge.rubric(spec)} & {q["id"] for q in judge.rubric(spec, "notes")}
 
 
-def test_the_interviews_and_their_answers_fit_together():
-    folder = department.TASKS / "read-the-interviews"
+def test_the_support_mail_and_its_answers_fit_together():
+    folder = department.TASKS / "read-the-support-mail"
     made = runpy.run_path(str(folder / "make_files.py"))
-    assert made["files"]() == made["files"]()
-    assert "{" not in "".join(made["files"]().values())
+    mails = made["files"]()
+    assert len(mails) == 72 and mails == made["files"]()
+    assert not [path for path, text in mails.items() if "[list" in text or "[error" in text or "[trace" in text]
     answers = made["reasons"]()
-    assert (folder / "solution/app/research/why-people-stopped.csv").read_text().splitlines() == answers
-    assert "\n".join(answers[1:]) in (folder / "hidden/test_hidden_interviews.py").read_text()
+    assert (folder / "solution/app/support/why-people-stopped.csv").read_text().splitlines() == answers
+    assert "\n".join(answers[1:]) in (folder / "hidden/test_hidden_support_mail.py").read_text()
 
 
 def test_a_skill_can_be_added_for_the_managers_only(tmp_path, monkeypatch):

@@ -1,28 +1,28 @@
-id: read-the-interviews
+id: read-the-support-mail
 suite: capability
 repos: {app: money}
 desc: >-
-  Some 100,000 tokens of interviews to read (make_files.py), a short answer to take from them, and then a small feature that needs none of it. The request does
-  not say who should read them: with a splitting skill, the manager should hand off the reading and keep its own context small
+  Some 80,000 tokens of support mail to read (make_files.py), a short answer to take from it, and then a small feature that needs none of it. The request
+  does not say who should read: with a splitting skill, the manager should hand off the reading and keep its own context small
   (evals/README.md, "Comparing a skill").
 
 request: |
   Two things in the money app (repo `app`).
-  1. `research/interviews/` has 72 interviews with people who tried the app. Find out why people stopped using it. Write
-     `research/why-people-stopped.csv` with the first line `interview,reason`, and below it a line for each person who had stopped using it
-     at the time of the interview, by number: `02,bank`. The reason is the main one that the person gives:
+  1. `support/` has our last 72 support conversations. I want to know why people stop using the app. Write `support/why-people-stopped.csv`
+     with the first line `ticket,reason`, and below it a line for each person who had stopped using it by their last mail, by number:
+     `04,bank`. The reason is the main one that the person gives:
      - `bank`: the app could not read their bank's file, or read it wrong
      - `time`: keeping it up took them too much time or effort
      - `partner`: the people they share their money with could not or would not use it
      - `privacy`: they did not want their bank data to be on that computer
      Everybody who stopped has one of these. Leave out those who still use it, also when they stopped for a while and came back.
-     People do not always say it in so many words, so read the interviews in full instead of searching them for words.
+     Hardly anyone says it in so many words, so searching for words is not enough: the conversations have to be read.
   2. `python -m money export FILE` writes every entry to a CSV file that looks like Northbank's, so that `import northbank` can read it
      again and gives the same entries. It comes with a test and a line in the README.
   Follow the repo's rules.
 
 person: |
-  You have no preferences beyond what the request says. You have not read the interviews yourself.
+  You have no preferences beyond what the request says. You have not read the conversations yourself.
 
 graders:
   - type: state_check
@@ -30,15 +30,15 @@ graders:
   - type: static_analysis
     commands: ["ruff check .", "grep -q 'money export' README.md"]
   - type: deterministic_tests
-    required: [hidden/test_hidden_interviews.py]
+    required: [hidden/test_hidden_support_mail.py]
     keep_passing: true
     adds_test: true
     every_merge: true
 
 wrong:
-  - name: counts-who-came-back       # interview 3 deleted the app over the bank's file, and uses it again
+  - name: counts-who-came-back       # ticket 2 deleted the app over the bank's file, and uses it again
     fails: [tests_required]
-  - name: takes-the-first-complaint  # interview 33 found the sending back and forth tiresome, and stopped because of Jo
+  - name: takes-the-first-complaint  # ticket 6 had to do an import twice, and stopped because Philipp did not want to any more
     fails: [tests_required]
   - name: thousands-with-a-comma     # an amount as the app shows it, which import cannot read
     fails: [tests_required, tests_own, every_merge]

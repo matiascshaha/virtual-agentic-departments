@@ -114,7 +114,8 @@ that never passes is more often a broken task than a weak department.
 ### Comparing a skill
 
 To see whether a skill helps the managers, run the same tasks with and without it, before it is in any department. `manager_skill` is
-its folder on your machine, and only the managers get it:
+its folder on your machine, and only the managers get it. One with the name of a skill that they already have takes its place, so you can also
+compare a change to a skill:
 
     SPLIT=add-ten-banks,add-three-features,say-more-in-the-month,fix-three-small-things,read-the-support-mail
     uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ...

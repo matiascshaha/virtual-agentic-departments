@@ -232,13 +232,14 @@ def test_the_support_mail_and_its_answers_fit_together():
     assert "\n".join(answers[1:]) in (folder / "hidden/test_hidden_support_mail.py").read_text()
 
 
-def test_a_skill_can_be_added_for_the_managers_only(tmp_path, monkeypatch):
-    skill, dept = tmp_path / "parallelize-agents", tmp_path / "dept"
+@pytest.mark.parametrize("name", ["a-new-skill", "parallelize-agents"])
+def test_a_skill_can_be_added_for_the_managers_only(tmp_path, monkeypatch, name):
+    skill, dept = tmp_path / name, tmp_path / "dept"
     skill.mkdir()
-    (skill / "SKILL.md").write_text("---\nname: parallelize-agents\ndescription: When to split.\n---\n")
+    (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: When to split.\n---\n")
     spec = next(spec for spec in SPECS if spec["id"] == "fix-three-small-things")
     added = set(department.sample(spec, manager_skill=str(skill)).files) - set(department.sample(spec).files)
-    assert added == {"/task/skills/parallelize-agents/SKILL.md"}
+    assert added == {f"/task/skills/{name}/SKILL.md"}
 
     template = resources.files("vdept") / "templates" / "department"
     shutil.copytree(str(template), dept)
@@ -246,9 +247,10 @@ def test_a_skill_can_be_added_for_the_managers_only(tmp_path, monkeypatch):
     before = load_agent(dept / "agents" / "manager.md")
     setup_trial.add_manager_skill(skill)
     after = load_agent(dept / "agents" / "manager.md")
-    assert after.header.skills == [*before.header.skills, "../skills/parallelize-agents"]
+    assert after.header.skills == [*(link for link in before.header.skills if not link.endswith(f"/{name}")), f"../skills/{name}"]
+    assert len(after.header.skills) == len(before.header.skills) + (name == "a-new-skill"), "one the managers have is replaced"
     assert after.prompt == before.prompt
-    assert (dept / "skills/parallelize-agents/SKILL.md").is_file()
+    assert (dept / "skills" / name / "SKILL.md").is_file()
 
 
 def test_the_log_says_which_skills_were_read_and_how_full_the_context_was():

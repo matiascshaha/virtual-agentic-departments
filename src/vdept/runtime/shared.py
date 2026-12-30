@@ -296,7 +296,7 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "without breaking main. You do not merge. You hear when each one is merged, closed or stuck: end your turn until then."
             + (VD_MERGES_THEM if rt.project.merged_by == "vd" else ""),
             f"The runner runs a repo's {CHECK_SCRIPT} before it opens a pull request. When a repo has none, add it yourself and hand it in at once, "
-            f"before any other change there: it has to {WHAT_IT_RUNS}. Workers do not have to wait until it is merged.",
+            f"before any other change there: it has to {WHAT_IT_RUNS}. It is code too, so open the code-standard skill first when you have it. Workers do not have to wait until it is merged.",
             "check_criteria runs on the latest main. finish(status='done') works only once it passes and no pull request of your scope "
             "is still open, so the evidence, not a report, decides done.",
             "The system makes each agent's id; you only name the work. Copy ids exactly as the tools, reports and your list of agents "

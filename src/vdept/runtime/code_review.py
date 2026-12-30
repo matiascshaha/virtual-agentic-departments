@@ -51,7 +51,8 @@ Report only what this change brings in or leaves unfinished. A problem in code t
 unless the change depends on it. The repo's own checks already passed; do not report what they check.
 
 Give evidence for each: the line of the task or plan that is not done, or the file and line of the code. If you are not
-sure it is a problem, it is not one. Report each kind of problem once, with every place where it happens.
+sure it is a problem, it is not one. That includes what you cannot see from here, such as an error that only some versions of a
+language or a library have: find out which one is installed, and when it does not happen there or you cannot tell, make it a suggestion. Report each kind of problem once, with every place where it happens.
 
 Anything smaller that no rule covers, such as a cleaner way to write something, is a suggestion: it never blocks. Do not comment on
 formatting; the repo's own checks do that. Whether the change is safe to merge is decided later, by another review.

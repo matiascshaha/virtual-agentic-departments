@@ -24,7 +24,7 @@ from .gate import ROUNDS, feedback, in_words, try_change
 from .mail import next_message
 from .pauses import was_paused_since
 from .places import place_free_while_waiting
-from .plan import DECISIONS, REQUIREMENTS, plan_file, push_context
+from .plan import DECISIONS, REQUIREMENTS, plan_file, push_context, section
 from .pull_news import RepoGone, look, note_gone, repo_on_github
 from .pull_requests import hand_in, open_pulls
 from .repos import create_repo, find, open_repo, refresh
@@ -308,6 +308,8 @@ def _files(turn: Turn, role: str, repos: list[str], paths: list[str]) -> list[st
         if "*" in path:
             raise ToolError(f"{path!r} is a pattern. Name the folder instead, or each file")
         parts = PurePosixPath(path.strip().removeprefix("/").removeprefix("repos/")).parts
+        if parts and len(set(known)) == 1 and parts[0] not in (known[0], "context"):
+            parts = (known[0], *parts)  # there is only one repo that it can be in
         if not parts or parts[0] not in known or ".." in parts:
             raise ToolError(
                 f"{path!r} is not in a repo of this task. Start each path with one of: {', '.join(known) or '(none, give repos)'}"
@@ -356,6 +358,7 @@ def _update_plan(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
         path = plan_file(turn)
         path.parent.mkdir(parents=True, exist_ok=True)
+        before = path.read_text() if path.is_file() else ""
         path.write_text(args["markdown"].rstrip() + "\n")
         saved = f"Plan saved to {path.relative_to(turn.context.path)}"
         pushed = await push_context(turn.rt, turn.context, f"{turn.me.label}: plan update")
@@ -364,16 +367,31 @@ def _update_plan(turn: Turn) -> ToolSpec:
                 f"{saved}, but workers cannot read it yet, because the push failed: {pushed.problem}\n"
                 "It is tried again at the end of this turn."
             )
-        return f"{saved} and pushed: a worker that starts now reads it." + (f" {OVERTAKEN}" if pushed.overtaken else "")
+        told = await _tell_the_cases(turn, before, path.read_text())
+        news = f" Sent the new test cases to {', '.join(told)}." if told else ""
+        return f"{saved} and pushed: a worker that starts now reads it.{news}" + (f" {OVERTAKEN}" if pushed.overtaken else "")
 
     return ToolSpec(
         "update_plan",
         "Replace your plan file with this markdown. Keep the '## Conventions', the '## Test cases' and the '## Success criteria' "
-        "checklist in it. A worker reads the plan when it starts, so save it before you assign the work. "
+        "checklist in it. A worker reads the plan when it starts, so save the pieces and the conventions before you assign the work. Workers "
+        "at work get the test cases as a message when they change. "
         f"It also shares your changes to context/{DECISIONS}, so edit that first.",
         schema({"markdown": {"type": "string"}}),
         handler,
     )
+
+
+async def _tell_the_cases(turn: Turn, before: str, after: str) -> list[str]:
+    """Send the plan's test cases to the workers at work when they changed: these read the plan before (R59)."""
+    cases = section(after, "test cases")
+    if not cases or cases == section(before, "test cases"):
+        return []
+    team = await turn.rt.records.team(turn.me.id)
+    at_work = [m.agent for m in team if m.is_open and m.agent.status == "working" and not turn.rt.registry.is_manager(m.agent.role)]
+    for agent in at_work:
+        await _send(turn, agent.id, f"The test cases in the plan are now these. Those of your piece are yours to test:\n\n{cases}")
+    return [agent.id for agent in at_work]
 
 
 OVERTAKEN = (
@@ -397,7 +415,7 @@ def _save_requirements(turn: Turn) -> ToolSpec:
     return ToolSpec(
         "save_requirements",
         f"Share your changes to context/{REQUIREMENTS}, the project's requirements, with every other request. Edit the file first, then call "
-        "this at once, before you plan the work.",
+        "this at once.",
         schema({}),
         handler,
     )

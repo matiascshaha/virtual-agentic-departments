@@ -217,6 +217,17 @@ def test_the_files_of_a_task_have_one_form(department):
         _files(turn, "worker", ["backend"], ["backend/app/*.py"])
 
 
+def test_a_path_can_leave_out_the_repo_when_there_is_only_one(department):
+    rt, _ = make_runtime(department, {})
+    rt.project.shared_library = None
+    turn = type("Turn", (), {"rt": rt})
+    paths = ["app/x.py", "backend/app/y.py", "repos/backend/a.py"]
+    assert _files(turn, "worker", ["backend"], paths) == ["backend/app/x.py", "backend/app/y.py", "backend/a.py"]
+    for wrong in ("", "../shared", "context/plan.md"):
+        with pytest.raises(ToolError, match="Start each path with one of: backend"):
+            _files(turn, "worker", ["backend"], [wrong])
+
+
 async def test_the_plans_limit_pauses_the_work_and_fails_nothing(department, backend, remotes):
     """It hits runs of managers and workers, and code reviews, in several requests at the same time."""
     limit_ends, refused, runs, is_reached = 0.0, [], [], asyncio.Event()

@@ -609,7 +609,7 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    How the software does it goes in `design-decisions.md` next to it: each design choice that matters beyond one piece of work, with
    why, and what else was considered (R66).
    Then it writes its plan to `context/<request>/main/plan.md` in the same repo,
-   with the cases that must be tested, decided before any code is written (R59), and a `## Success criteria` checklist:
+   with the cases that must be tested (R59), and a `## Success criteria` checklist:
    ```
    - [ ] run backend: pytest -q
    - [ ] review: a worker who did not write it approves the API

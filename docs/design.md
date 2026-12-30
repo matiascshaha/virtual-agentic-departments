@@ -502,6 +502,13 @@ repo it listens only to people who can write there, and to bots that were instal
 had finished goes on with its memory. After 3 fixes in a row that did not help, the manager is told that it is stuck;
 a person's comment starts the count again. The manager also hears when it is merged or closed.
 
+**A manager splits work when that is faster (R22).** What a split saves is the time of all pieces together, minus the
+longest one. What it costs is a brief, a worker that reads the repo from the start, and a review for each piece: about 3 minutes. So
+small pieces are put together until there are no more than places for workers. The numbers are in the manager's prompt, and are estimates
+from two eval runs on Dec 30, 2026, in which ten workers with one small piece each were slower than one manager. There, the first worker started after 4
+minutes. So now a manager saves a short plan, assigns the pieces, and writes the requirements and the test cases while the workers build.
+That has not been measured yet.
+
 **Managers split large work into sub-scopes.** `delegate_scope` sends a scope to the manager role,
 and any free manager copy takes it as a new manager one level down. By default a request goes at most 3
 levels deep, and each manager has at most 10 agents that have not reported back (R3). A sub-scope is done once all of it is on main.
@@ -546,8 +553,9 @@ and adds its choices before it saves the plan; `update_plan` shares both files. 
 choices they make, and the manager adds them. Two managers that write at once are handled as above,
 and nothing checks this either.
 
-**What must be tested is decided before the code is written (R59).** The manager lists the cases in
-plain words under `## Test cases` in its plan, grouped by piece of work, before it assigns a piece or builds it.
+**What must be tested is decided without looking at the code (R59).** The manager lists the cases in
+plain words under `## Test cases` in its plan, grouped by piece of work, before it builds a piece itself. A worker can start
+before its cases are listed: `update_plan` sends them to the workers at work when they change.
 It uses the `test-plan` skill, which a new department's manager has. The worker that builds a piece
 writes its tests and adds the cases it finds. The code review gets the newest plan and blocks a
 change that leaves out a case of its piece. Cases that need several pieces are under "Together". Their
@@ -855,7 +863,7 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d26"></a>D26 | [R5](requirements.md#r5), [R10](requirements.md#r10) | Copy skill folders and install pinned MCP packages during the image build. Read secrets from environment variables and run packaged servers inside the agent container. | Skills work across providers without contacting GitHub or needing a download token at task start. An agent's local servers share only its access. | Fetch skills at every task start in the cluster (replaced)<br>Claude Code plugin seed (CLAUDE_CODE_PLUGIN_SEED_DIR) for skills in images (not needed) |
 | <a name="d27"></a>D27 | [R10](requirements.md#r10) | Expose the SDK's WebFetch and WebSearch through `web: true` (Dec 11). | The SDK already supplies both operations. | A web MCP server (an MCP fetch server) (removed) |
 | <a name="d28"></a>D28 | [R10](requirements.md#r10) | Keep skills in the image. Defer per-user delivery over MCP. | The department shares skills. At the time of the decision the SDK could not load them from MCP. | Skills served over MCP (deferred) |
-| <a name="d29"></a>D29 | [R9](requirements.md#r9), [R12](requirements.md#r12), [R59](requirements.md#r59) | Managers list the test cases in the plan with the `test-plan` skill before assignment. The author writes tests and adds missing cases (Dec 22). | A separate tester would need the manager's context. Having a second perspective on cases helps catch omissions shared by the code and its tests. | A tester agent writes the test plan (rejected)<br>The worker alone decides what to test (replaced) |
+| <a name="d29"></a>D29 | [R9](requirements.md#r9), [R12](requirements.md#r12), [R59](requirements.md#r59) | Managers list the test cases in the plan with the `test-plan` skill before they write code themselves, and for workers at the latest while these build (Dec 30). The author writes tests and adds missing cases (Dec 22). | A separate tester would need the manager's context. Having a second perspective on cases helps catch omissions shared by the code and its tests. | A tester agent writes the test plan (rejected)<br>The worker alone decides what to test (replaced)<br>Always before assignment (replaced Dec 30: workers waited for it) |
 | <a name="d30"></a>D30 | [R33](requirements.md#r33), [R50](requirements.md#r50) | Trigger review in the runner for every change, including a manager's own work (Dec 19). | Review should happen even when the author forgets to request it. A change whose review cannot run, also after a second try, goes to the manager and opens no pull request by itself (Dec 23). | A review only where the manager thinks it is worth its cost (replaced) |
 | <a name="d31"></a>D31 | [R22](requirements.md#r22), [R50](requirements.md#r50) | Start a fresh read-only reviewer beside the author, with the task, plan and diff. Exclude the author's reasoning. | A manager reviewing its own plan can miss mistakes and delay workers. Local review avoids another machine and handoff. See [Claude Code review](https://claude.dev/blog/solving-code-review-at-anthropic/) (Oct 2026). | The manager reviews every change (rejected)<br>The code reviewer runs as its own role, on its own machine (rejected) |
 | <a name="d32"></a>D32 | [R40](requirements.md#r40), [R51](requirements.md#r51) | Reserve GitHub merges for a separate PR bot (Dec 19). A person merges until it is ready (Dec 21). | The same risk and approval rules apply regardless of who opened the PR. The old internal reviewer was removed Dec 21. Its [last version](https://github.com/matiascshaha/virtual-agentic-departments/tree/85d5ce1) remains available. | Managers merge to main (replaced) |

@@ -181,6 +181,9 @@ Then `add-ten-banks` ran once as it is, and once with `also_ask` for a separate 
   has been no real run since.
 - **It says nothing about large pieces.** `add-three-features` is there for that. It has had no real run yet.
 
+After these runs the manager's instructions changed: it decides by the time that a split saves, puts small pieces together, and assigns the work
+before it writes the requirements and the test cases. No real run has been made with that yet.
+
 Three come from VD's first long run, the diet app of December 25, 2026, on a small app like it (`apps/daily`):
 
 | task | what happened in that run | what it proves |

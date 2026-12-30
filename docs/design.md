@@ -416,7 +416,8 @@ cannot write to the department, so an agent cannot edit the standard.
 
 **The manager decides what several pieces of work do the same way (R38).** It writes each convention
 under `## Conventions` in its plan before it hands out the work. `update_plan` pushes the plan at
-once, so a worker that starts right after reads it, and the code review reads the newest plan and
+once, so a worker that starts right after reads it, and sends the conventions and the test cases to the workers at work when these changed.
+Before, the manager passed a new convention on by hand: in an eval run it told three of five workers, and the other two were sent back over it. The code review reads the newest plan and
 holds the change to it. A worker that misses a convention asks its manager and waits for the answer.
 The worker whose piece uses a convention first adds it to the repo's own instructions in the same
 pull request, so later requests follow it. A person's correction goes there too, on a line that ends
@@ -510,10 +511,10 @@ a person's comment starts the count again. The manager also hears when it is mer
 
 **A manager splits work when that is faster (R22).** What a split saves is the time of all pieces together, minus the
 longest one. What it costs is a brief, a worker that reads the repo from the start, and a review for each piece: about 3 minutes. So
-small pieces are put together until there are no more than places for workers. The numbers are in the manager's prompt, and are estimates
-from two eval runs on Dec 30, 2026, in which ten workers with one small piece each were slower than one manager. There, the first worker started after 4
+small pieces are put together until there are no more than places for workers. How to decide it is in the `parallelize-agents` skill, so that agents outside
+VD can use it too. The manager's prompt tells it to open that skill first, and has only what is VD's own. The numbers are estimates from eval runs on Dec 30, 2026, in which ten workers with one small piece each were slower than one manager. There, the first worker started after 4
 minutes. So now a manager saves a short plan, assigns the pieces, and writes the requirements and the test cases while the workers build.
-That has not been measured yet.
+The times of all runs are in [evals/README.md](../evals/README.md#comparing-a-skill).
 
 **Managers split large work into sub-scopes.** `delegate_scope` sends a scope to the manager role,
 and any free manager copy takes it as a new manager one level down. By default a request goes at most 3

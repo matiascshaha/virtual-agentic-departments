@@ -1,0 +1,21 @@
+# SAMPLE: what differs on this machine from values.yaml in the department's deploy/chart. Everything else is as in the cloud.
+# Copy it, and change it to your agents and to the memory you have: `vd ship --values` takes any number of such files.
+image:
+  registry: localhost:5001 # what up.sh starts
+
+postgres:
+  enabled: true
+  storage: 5Gi
+
+# A copy that goes over its limit is stopped and its task goes on in a new one. The others do not notice. `requests` is what is set
+# aside for each copy, so the cluster starts no more than fit.
+agents:
+  manager:
+    resources:
+      requests: {cpu: 100m, memory: 512Mi}
+      limits: {memory: 3Gi}
+  worker:
+    maxReplicas: 3 # copies, each with one task at a time. limits.max_agents in project.yaml has to allow them
+    resources:
+      requests: {cpu: 100m, memory: 512Mi}
+      limits: {memory: 2Gi}

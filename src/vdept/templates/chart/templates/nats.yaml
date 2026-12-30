@@ -34,16 +34,27 @@ spec:
         {{- include "vd.labels" . | nindent 8 }}
         app.kubernetes.io/name: {{ .Values.project }}-nats
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: nats
           image: {{ .Values.nats.image | quote }}
-          args: ["-js", "-m", "8222", "-sd", "/data"]
+          args: ["-js", "-m", "8222", "-sd", "/data", "--user", "vd", "--pass", "$(NATS_PASSWORD)"]
+          env:
+            - name: NATS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.project }}-passwords
+                  key: nats
           ports:
             - containerPort: 4222
             - containerPort: 8222
           volumeMounts:
             - name: data
               mountPath: /data
+          {{- with .Values.nats.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: data

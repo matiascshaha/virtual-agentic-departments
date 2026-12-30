@@ -356,10 +356,12 @@ Related decisions include [D58](design.md#d58).
 the official Docker image. This Postgres has no password, answers only on that machine, and uses port
 5442 so that it does not collide with one you already run.
 
+On a cluster, also one on your own machine, Postgres has a password, which agents cannot read ([D77](design.md#d77)). The chart runs Postgres itself with
+`postgres.enabled: true`, or uses yours. Its disk outlives the pod, so a restart loses nothing.
+
 ## 9. Not decided yet
 
-- **The password.** Agents run shell commands as the same user as VD's code, so they could read it.
-  On hold. It must be settled before this runs in the cloud with real data.
+- **Backups** of the Postgres that the chart runs. For work you cannot lose, use a managed one for now.
 - **How long to keep things:** finished requests, sessions and the history (R44).
 - **Work that waits for other work (R49).** It needs a way to say "start this after that", most
   likely one more column on `tasks`.

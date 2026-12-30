@@ -20,12 +20,8 @@ spec:
             {{- include "vd.labels" $ | nindent 12 }}
         spec:
           restartPolicy: OnFailure
-          {{- with $.Values.image.pullSecrets }}
-          imagePullSecrets:
-            {{- range . }}
-            - name: {{ . }}
-            {{- end }}
-          {{- end }}
+          automountServiceAccountToken: false
+          {{- include "vd.pullSecrets" $ | nindent 10 }}
           containers:
             - name: schedule
               image: {{ include "vd.image" (list $ $s.target) | quote }}
@@ -33,20 +29,26 @@ spec:
               command: ["vd", "start-due", "--path", "/dept"]
               env:
                 {{- include "vd.env" $ | nindent 16 }}
-                - name: VD_DATABASE
-                  valueFrom:
-                    secretKeyRef:
-                      name: {{ $.Values.secrets.name }}
-                      key: VD_DATABASE
-                {{- if $s.asksGitHub }}
+                {{- include "vd.database" $ | nindent 16 }}
+                {{- if and $s.asksGitHub $.Values.githubApp.secret }}
+                {{- include "vd.githubTokenFile" $ | nindent 16 }}
+                {{- else if $s.asksGitHub }}
                 - name: GH_TOKEN
                   valueFrom:
                     secretKeyRef:
                       name: {{ $.Values.secrets.name }}
                       key: GH_TOKEN
                 {{- end }}
+              {{- if and $s.asksGitHub $.Values.githubApp.secret }}
+              volumeMounts:
+                {{- include "vd.githubTokenMount" $ | nindent 16 }}
+              {{- end }}
               {{- with $s.resources }}
               resources:
                 {{- toYaml . | nindent 16 }}
               {{- end }}
+          {{- if and $s.asksGitHub $.Values.githubApp.secret }}
+          volumes:
+            {{- include "vd.githubTokenVolume" $ | nindent 12 }}
+          {{- end }}
 {{- end }}

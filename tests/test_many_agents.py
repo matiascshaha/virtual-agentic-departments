@@ -422,3 +422,31 @@ async def test_after_a_pause_an_agent_hears_what_was_not_pushed(department, back
     assert "Build it" not in prompts[1] and "you go on now, in the same workspace" in prompts[1]
     assert "In repos/backend you were in the middle of a merge. Fix git's conflict marks first in: README.md." in prompts[1]
     assert "Your work in repos/shared is not on " in prompts[1]
+
+
+async def test_a_worker_that_is_told_to_stop_finishes_its_task_and_starts_no_other(department, backend):
+    """A cluster with less to do stops any copy, also one at work (R18)."""
+    started, is_at_work, may_finish = [], asyncio.Event(), asyncio.Event()
+
+    async def worker(request, call):
+        started.append(request.prompt)
+        is_at_work.set()
+        await may_finish.wait()
+        return await call("finish_task", status="done", summary="ok")
+
+    plan = a_manager({"task": "part 1", "name": "w1"}, {"task": "part 2", "name": "w2"})
+    rt, _ = make_runtime(department, {"manager": plan, "worker": worker}, backend)
+    stop, stop_worker = asyncio.Event(), asyncio.Event()
+    manager, [copy] = start(rt, stop, ["manager"]), start(rt, stop_worker, ["worker"])
+    try:
+        await send_request(backend, rt.names, "manager", "x")
+        await asyncio.wait_for(is_at_work.wait(), TIMEOUT)
+        stop_worker.set()
+        assert not (await asyncio.wait([copy], timeout=0.5))[0], "it is still at work"
+        may_finish.set()
+        await asyncio.wait_for(copy, TIMEOUT)
+        assert len(started) == 1
+    finally:
+        for task in [*manager, copy]:
+            task.cancel()
+        await asyncio.gather(*manager, copy, return_exceptions=True)

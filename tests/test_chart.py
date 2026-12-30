@@ -10,6 +10,7 @@ import asyncio
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import nats
 import pytest
@@ -35,7 +36,11 @@ def test_generate_writes_one_chart_for_the_department(department):
         "_helpers.tpl",
         "agents.yaml",
         "channels.yaml",
+        "desk.yaml",
+        "github-token.yaml",
         "nats.yaml",
+        "passwords.yaml",
+        "postgres.yaml",
         "schedules.yaml",
         "secrets.yaml",
         "setup-job.yaml",
@@ -223,6 +228,63 @@ def test_setup_creates_the_role_queues(department, nats_url, database):
     assert again.exit_code == 0, again.output
 
 
+def render(out, *args: str) -> dict[tuple[str, str], dict]:
+    subprocess.run(["helm", "lint", str(out), *args], check=True)
+    rendered = subprocess.run(["helm", "template", "demo", str(out), *args], check=True, capture_output=True, text=True).stdout
+    return {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered) if d}
+
+
+def pod_of(docs: dict, kind: str, name: str) -> dict:
+    return docs[kind, name]["spec"]["template"]["spec"]
+
+
+@pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
+def test_helm_makes_up_the_passwords_and_gives_them_only_as_secrets(department):
+    out, _, _ = generate(department)
+    docs = render(out, "--set", "postgres.enabled=true")
+    made = docs["Secret", "demo-passwords"]
+    nats_password, database_password = made["stringData"]["nats"], made["stringData"]["postgres"]
+    assert len(nats_password) == len(database_password) == 32 and nats_password != database_password
+    assert made["stringData"]["VD_NATS"] == f"nats://vd:{nats_password}@demo-nats:4222"
+    assert made["stringData"]["VD_DATABASE"] == f"postgresql://vd:{database_password}@demo-postgres:5432/vd"
+    assert made["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"}
+    others = yaml.safe_dump([doc for key, doc in docs.items() if key != ("Secret", "demo-passwords")])
+    assert nats_password not in others and database_password not in others
+    for name in ("demo-manager", "demo-worker", "demo-desk"):
+        pod = pod_of(docs, "Deployment", name)
+        assert pod["automountServiceAccountToken"] is False
+        [database] = [e["valueFrom"]["secretKeyRef"] for e in pod["containers"][0]["env"] if e["name"] == "VD_DATABASE"]
+        assert database == {"name": "demo-passwords", "key": "VD_DATABASE"}
+    assert ("StatefulSet", "demo-postgres") not in render(out), "off by default: it would hide the database of an older department"
+
+
+@pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
+def test_helm_keeps_the_key_of_the_github_app_from_the_agents(department):
+    with_event(department)
+    out, _, _ = generate(department)
+    assert "github" not in yaml.safe_dump(list(render(out).values())).replace("asksGitHub", "").lower().replace("github.com", "")
+    docs = render(out, "--set", "githubApp.secret=my-app")
+    assert docs["Role", "demo-github-token"]["rules"] == [
+        {"apiGroups": [""], "resources": ["secrets"], "resourceNames": ["demo-github-token"], "verbs": ["patch"]}
+    ]
+    assert [key[1] for key, doc in docs.items() if "my-app" in yaml.safe_dump(doc)] == ["demo-github-token"]
+    cron_job = docs["CronJob", "demo-schedule-often"]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    for pod in (pod_of(docs, "Deployment", "demo-manager"), pod_of(docs, "Deployment", "demo-worker"), cron_job):
+        [container] = pod["containers"]
+        assert {"name": "VD_GITHUB_TOKEN_FILE", "value": "/run/github/token"} in container["env"]
+        assert "GH_TOKEN" not in [e["name"] for e in container["env"]]
+        assert container["volumeMounts"] == [{"name": "github-token", "mountPath": "/run/github", "readOnly": True}]
+        assert pod["volumes"] == [{"name": "github-token", "secret": {"secretName": "demo-github-token"}}]
+
+
+@pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
+def test_helm_renders_the_sample_for_a_local_cluster(department):
+    out, _, _ = generate(department)
+    docs = render(out, "--values", str(Path(__file__).parent.parent / "samples" / "local-cluster" / "values.yaml"))
+    assert pod_of(docs, "Deployment", "demo-worker")["containers"][0]["image"] == "localhost:5001/demo-worker:v1"
+    assert docs["ScaledObject", "demo-worker"]["spec"]["maxReplicaCount"] == 3
+
+
 @pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
 def test_helm_renders_the_chart(department):
     out, _, _ = generate(department, "--registry", "ghcr.io/me")
@@ -233,8 +295,8 @@ def test_helm_renders_the_chart(department):
     assert ("ScaledObject", "demo-worker") in kinds and ("ScaledObject", "demo-manager") not in kinds
     assert ("Deployment", "demo-manager") in kinds and ("StatefulSet", "demo-nats") in kinds
     manager = next(d for d in docs if (d["kind"], d["metadata"]["name"]) == ("Deployment", "demo-manager"))
-    env = {e["name"]: e["value"] for e in manager["spec"]["template"]["spec"]["containers"][0]["env"]}
-    assert env == {"VD_NATS": "nats://demo-nats:4222", "VD_NATS_WAIT": "300"}
+    env = {e["name"]: e.get("value") or e["valueFrom"]["secretKeyRef"] for e in manager["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env == {"VD_NATS": {"name": "demo-passwords", "key": "VD_NATS"}, "VD_NATS_WAIT": "300", "VD_STOP_WAIT": "1770"}
     secrets = [source["secretRef"]["name"] for source in manager["spec"]["template"]["spec"]["containers"][0]["envFrom"]]
     assert secrets == ["demo-secrets", "demo-manager-secrets"], "its own keys come last, so they win"
 

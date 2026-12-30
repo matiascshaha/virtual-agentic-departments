@@ -25,20 +25,25 @@ spec:
         vdept/agent: {{ $name }}
         vdept/kind: {{ $a.kind }}
     spec:
-      # A copy that is asked to stop cancels its work at once, and the unfinished task is retried. This is only the upper limit.
+      # Kubernetes picks which copy to stop when there is less to do, and it can be one at work. A worker then finishes its task first,
+      # in at most this time. What it does not finish is cancelled 30 seconds before the end, saved, and tried again by another copy.
       terminationGracePeriodSeconds: {{ $a.terminationGracePeriodSeconds }}
-      {{- with $.Values.image.pullSecrets }}
-      imagePullSecrets:
-        {{- range . }}
-        - name: {{ . }}
-        {{- end }}
-      {{- end }}
+      automountServiceAccountToken: false
+      {{- include "vd.pullSecrets" $ | nindent 6 }}
       containers:
         - name: agent
           image: {{ include "vd.image" (list $ $name) | quote }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "vd.env" $ | nindent 12 }}
+            - name: VD_STOP_WAIT
+              value: {{ max 0 (sub (int $a.terminationGracePeriodSeconds) 30) | quote }}
+            {{- if $.Values.postgres.enabled }}
+            {{- include "vd.database" $ | nindent 12 }}
+            {{- end }}
+            {{- if $.Values.githubApp.secret }}
+            {{- include "vd.githubTokenFile" $ | nindent 12 }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ $.Values.secrets.name }}
@@ -47,10 +52,18 @@ spec:
             - secretRef:
                 name: {{ $.Values.project }}-{{ $name }}-secrets
                 optional: true
+          {{- if $.Values.githubApp.secret }}
+          volumeMounts:
+            {{- include "vd.githubTokenMount" $ | nindent 12 }}
+          {{- end }}
           {{- with $a.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+      {{- if $.Values.githubApp.secret }}
+      volumes:
+        {{- include "vd.githubTokenVolume" $ | nindent 8 }}
+      {{- end }}
 {{- if $scaled }}
 ---
 # Copies of {{ $name }} follow the tasks waiting in its queue (R18, R20). Needs KEDA in the cluster.

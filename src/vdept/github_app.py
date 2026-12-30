@@ -1,7 +1,8 @@
 """Working as a GitHub App (R54): one-hour tokens for the project's repos or organization, made from the App's private key.
 
-`vd github-token` runs outside the agents' containers and holds the key. It keeps a fresh token in a file. The containers
-get the file's folder read-only, and `gh` in the images reads the file at every call, so work longer than an hour goes on.
+`vd github-token` runs outside the agents' containers and holds the key. It keeps a fresh token in a file, or in a cluster in a secret
+that the agents' pods mount as a file. The containers get it read-only, and `gh` in the images reads the file at every call, so work
+longer than an hour goes on.
 For an organization it also creates the repos that managers ask for (R52).
 """
 
@@ -19,6 +20,7 @@ from typing import Any
 import aiohttp
 import jwt
 
+from .cluster import ClusterSecret
 from .files import replace_file
 
 log = logging.getLogger(__name__)
@@ -26,6 +28,7 @@ log = logging.getLogger(__name__)
 API = "https://api.github.com"
 APP_ID, APP_KEY = "VD_GITHUB_APP_ID", "VD_GITHUB_APP_KEY"
 TOKEN_FILE = "VD_GITHUB_TOKEN_FILE"  # where the images' gh finds the token
+TOKEN_KEY = "token"  # its name in a cluster's secret, and so of the file in the pods
 # A token gets these and nothing else, however much the App may do.
 PERMISSIONS = {
     "contents": "write",
@@ -143,32 +146,36 @@ async def _ask(session: aiohttp.ClientSession, method: str, url: str, body: dict
     raise GitHubAppError(f"GitHub answered {response.status} to {method} {url}: {problem}{hint}")
 
 
-async def answer_new_repo(asked: bytes, app: App, org: str, file: Path, api: str = API) -> bytes:
-    """What a manager gets when it asks for a repo: nothing, or the problem. The token in the file is renewed, so it covers the new repo."""
+async def answer_new_repo(asked: bytes, app: App, org: str, to: Path | ClusterSecret, api: str = API) -> bytes:
+    """What a manager gets when it asks for a repo: nothing, or the problem. The token is renewed, so it covers the new repo."""
     try:
         wanted = json.loads(asked)
         await create_repo(app, org, wanted["name"], wanted["description"], api)
         log.info("created github.com/%s/%s", org, wanted["name"])
-        await write_token(app, [], file, api, org)
+        await write_token(app, [], to, api, org)
     except (GitHubAppError, OSError, ValueError, KeyError, TypeError) as e:
         log.warning("could not create a repo: %s", e)
         return str(e or type(e).__name__).encode()
     return b""
 
 
-async def write_token(app: App, repos: Sequence[str], file: Path, api: str = API, org: str | None = None) -> None:
-    replace_file(file, await make_token(app, repos, api, org), mode=0o600)
+async def write_token(app: App, repos: Sequence[str], to: Path | ClusterSecret, api: str = API, org: str | None = None) -> None:
+    token = await make_token(app, repos, api, org)
+    if isinstance(to, Path):
+        replace_file(to, token, mode=0o600)
+    else:
+        await to.write(TOKEN_KEY, token)
 
 
-async def renew_forever(app: App, repos: Sequence[str], file: Path, api: str = API, org: str | None = None) -> None:
-    """Replace the token in the file before it ends. A failed try is logged and repeated."""
+async def renew_forever(app: App, repos: Sequence[str], to: Path | ClusterSecret, api: str = API, org: str | None = None) -> None:
+    """Replace the token before it ends. A failed try is logged and repeated."""
     due = time.time() + RENEW_AFTER
     while True:
         await asyncio.sleep(LOOK_EVERY)
         if time.time() < due:
             continue
         try:
-            await write_token(app, repos, file, api, org)
+            await write_token(app, repos, to, api, org)
             due = time.time() + RENEW_AFTER
         except (GitHubAppError, OSError) as e:
             log.warning("no new GitHub token, trying again in %s seconds: %s", RETRY_AFTER, e)

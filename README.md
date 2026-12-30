@@ -624,6 +624,7 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    writes it in its plan. It is then added to the repo's own instructions, so later requests follow it too (R38).
    Before a change is reported done, the runner merges the latest main into it and runs each changed repo's `scripts/check.sh`
    itself, as it is on main (R53), and the code standard's checks (R38).
+   A worker is asked to read its own change once before that. Files that tools leave behind, such as `__pycache__`, are never committed.
    Then a fresh Claude, which cannot edit anything, reviews the change against
    the task and the plan (R50). What fails goes back to the same agent to fix; after 3 tries without a pass,
    the manager decides. A change whose review cannot run also goes to the manager, and not to a pull request. A repo without that

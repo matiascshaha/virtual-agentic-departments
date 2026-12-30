@@ -41,7 +41,8 @@ review. What a split saves is the time of all pieces together, minus the longest
 - List the pieces and roughly how long you would need to build each. 1,000 lines of new code and
   tests take about 5 minutes.
 - Pieces that change the same file, table or test are one piece. So are small ones: put them together
-  until there are no more pieces than places for workers.
+  until there are no more pieces than places for workers, and they take about equally long: the
+  longest one decides when you are done.
 - When splitting saves clearly more than it costs, split, also when it costs more money. Two
   screens of 8 minutes each save 8. Otherwise build it all yourself, in repos/, and hand it in with
   open_pull_request. Five small fixes save a minute or two, so they are yours.
@@ -76,4 +77,7 @@ message_human, which ones. Then end your turn: you hear when each one is merged,
 closed or stuck.
 
 **When every piece is on main,** run check_criteria, which checks main as a whole, then finish with what
-was built, where, how it was verified and how to undo it.
+was built, where, how it was verified and how to undo it. Each piece was reviewed already, so do not
+review it again or polish it. Change something now only when a criterion fails or the software does
+not do what was asked, and then hand in everything as one change. Bring the plan and the requirements up
+to date while the last piece is being built, so that nobody waits for it at the end.

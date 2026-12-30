@@ -20,7 +20,7 @@ from ..messages.envelope import new_id
 from ..messages.naming import token
 from ..records.base import PERSON, Agent, LockLost, Message, Pull, Task, TooManyOpen
 from .criteria import check_criteria
-from .gate import ROUNDS, feedback, in_words, try_change
+from .gate import ROUNDS, changed_repos, feedback, in_words, try_change
 from .mail import next_message
 from .pauses import was_paused_since
 from .places import place_free_while_waiting
@@ -198,10 +198,29 @@ def _message_human(turn: Turn) -> ToolSpec:
 # --- workers -----------------------------------------------------------------------------
 
 
+READ_YOUR_CHANGE = """Recorded. Before you end your turn, read your whole change once, the way its reviewer will:
+{commands}
+A change that is sent back costs minutes, and this costs seconds. Look for:
+
+- A case of your piece in the plan, or a sentence of your task or its page, that no test would catch if it went wrong.
+- A test that checks only a part of the result, such as the last line or the number of lines, where all of it can be compared.
+- A line that breaks the repo's instructions or your code standard, such as a comment where they allow none. Open both again now.
+  That the older code around it breaks a rule too does not excuse a new line.
+- Input that is wrong in a way you did not think of, and is accepted or ends in a crash.
+- Files, options and code that nobody asked for.
+
+Fix what you find, run the tests again, and end your turn. Call finish_task again only if your summary changes."""
+
+
 def _finish_task(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
         turn.outcome = Outcome(args["status"], args["summary"], args.get("title") or "")
-        return "Recorded. End your turn now."
+        repos = [] if turn.has_read_own_change or args["status"] != "done" else await changed_repos(turn)
+        if not repos:
+            return "Recorded. End your turn now."
+        turn.has_read_own_change = True
+        commands = [f"  cd {turn.repos[r].path} && git add -N . && git diff --merge-base origin/{turn.rt.repo(r).branch}" for r in repos]
+        return READ_YOUR_CHANGE.format(commands="\n".join(commands))
 
     return ToolSpec(
         "finish_task",

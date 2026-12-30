@@ -374,6 +374,12 @@ command does not always count as opening a file, so the prompt also tells the ag
 files first. Only instructions are read: a repo's hooks, permissions, MCP servers and skills stay
 off.
 
+**A worker reads its own change first (R50).** The first time a worker with changed files calls `finish_task` with done, the answer
+asks it to read the whole diff once and says what to look for (`READ_YOUR_CHANGE` in `runtime/tools.py`), while it still has its session. In
+the first timed runs, 12 reviews blocked a change, and none over a wrong result: they found tests that compared a part of the output, comments the
+standard forbids, and compiled files. Each cost a fix and a second review, one to two and a half minutes. What tools leave behind,
+such as `__pycache__`, is kept out of every change by the clone's own `.git/info/exclude` (`git.py`), whatever the repo's `.gitignore` says.
+
 **A change is checked before it is reported done (R53).** When the run ends with the task done and
 files changed since it started, the runner itself commits the work, merges the latest main into it, and runs `scripts/check.sh` in each changed repo
 (`runtime/gate.py`), whatever the model provider and whether or not the agent ran anything. The script
@@ -909,3 +915,4 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d72"></a>D72 | [R65](requirements.md#r65) | Wake a manager with a message in its own mailbox, at most three times in a row (Dec 24). The manager checks the criteria, not the runner. | It uses the same queue, limits and saved session as any other message. The criteria can take half an hour to run, and `finish` runs them anyway. | A timer that looks at every open scope (rejected: the end of a turn is the only moment it can happen) |
 | <a name="d73"></a>D73 | [R53](requirements.md#r53), [R40](requirements.md#r40) | With `merged_by: vd`, a repo without `scripts/check.sh` fails the checks (Dec 25). | In the first long run, two workers reported a failing test, and VD merged both changes, because nothing had run the tests. A new repo has no checks on GitHub either. | Let VD guess the command from package.json or the like (rejected in D36); only tell the managers to add the script (done too, but nothing enforces it) |
 | <a name="d74"></a>D74 | [R66](requirements.md#r66), [R60](requirements.md#r60), [R38](requirements.md#r38) | Keep one `design-decisions.md` next to `requirements.md` in each project's context repo, written by managers (Dec 26). Share it with `update_plan`. | Design needs a place of its own to stay out of the requirements. A table is short enough to read before every plan. Saving the plan already pushes the context repo, so no new tool is needed. | A section in `requirements.md` (rejected: it mixes design into it again)<br>A full design document per project (still deferred, [D23](#d23))<br>Only in each request's plan (rejected: later requests do not read it) |
+| <a name="d75"></a>D75 | [R50](requirements.md#r50) | Ask a worker to read its own change once, in the answer to `finish_task` (Dec 30). | Instructions read before the code was written are far away by the end. The answer to a call reaches the agent at the right moment, with its session warm, and costs seconds. A review that blocks costs minutes. | A line in the worker's prompt (it was there: "Follow the code standard")<br>Review less strictly (rejected: what it finds is right) |

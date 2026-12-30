@@ -181,6 +181,7 @@ class Turn:
     plan_branch: str = ""  # the branch of the manager whose plan this work is in
     passed: list[str] = field(default_factory=list)  # the repos whose change passed its checks and the code review
     tries: dict[str, list[Any]] = field(default_factory=dict)  # a manager's own change: what each try found, by repo (gate.Try)
+    has_read_own_change: bool = False  # a worker's: whether it was told to, before the review (tools.READ_YOUR_CHANGE)
     mail: dict[str, Delivery] = field(default_factory=dict)  # what a worker has read during this run, by message id, or else the envelope's
     reading_mail: asyncio.Lock = field(default_factory=asyncio.Lock)
     opening: asyncio.Lock = field(default_factory=asyncio.Lock)  # a repo, for a manager

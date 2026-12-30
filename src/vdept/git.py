@@ -25,6 +25,19 @@ log = logging.getLogger(__name__)
 OUTPUT_TAIL = 3000
 MERGE_TRIES = 10
 
+# What tools leave behind while an agent works, and never part of a change. A repo's own .gitignore often lacks some of it.
+LEFT_BY_TOOLS = (
+    "__pycache__/",
+    "*.pyc",
+    ".pytest_cache/",
+    ".ruff_cache/",
+    ".mypy_cache/",
+    ".coverage",
+    "*.egg-info/",
+    ".DS_Store",
+    "node_modules/",
+)
+
 
 # Git sets these while it runs a hook. Passed on, they would point our commands at the caller's repo.
 HOOK_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX")
@@ -269,4 +282,6 @@ async def clone(repo: Repo, dest: Path, agent: str) -> Git:
     git = Git(dest, agent)
     await git("config", "user.name", agent)
     await git("config", "user.email", f"{agent}@vdept.local")
+    with (dest / ".git" / "info" / "exclude").open("a") as exclude:
+        exclude.write("".join(f"{name}\n" for name in LEFT_BY_TOOLS))
     return git

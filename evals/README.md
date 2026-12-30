@@ -176,8 +176,9 @@ Then the two large goals ran on each version of the managers' instructions, on t
 | 7a59c60, workers | the skill `parallelize-agents` | 7:22, $6.27 | 9:02, $10.51 |
 | d766498, workers | reviews block only what can happen in the repo | 9:39, $7.41 | 8:31, $11.14 |
 | 69332c0 and 3a0b951, workers | the first review reports everything, new rules reach all workers | 7:06, $6.20 and 8:51, $6.54 | 7:06, $9.92 and 7:48, $9.85 |
+| 3a0b951, alone | | | 16:08, $5.39 |
 
-- **Workers are about twice as fast, not at least twice.** On the newest version that is 1.8 and 2.2 times for the features, and 2.0 and 2.2 for the
+- **Workers are about twice as fast, not at least twice.** On the newest version that is 1.8 and 2.2 times for the features, and 2.1 and 2.3 for the
   banks, for 1.2 and 1.8 times the price. One agent alone varies by minutes too, so take these as rough numbers.
 - **Every run passed all checks, but for the first two of `add-ten-banks`.** Their hidden tests used things that the banks' pages did not mention, such
   as an entry without a payee. The pages say them now, and the tests are as they were.

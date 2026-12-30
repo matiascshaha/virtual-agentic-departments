@@ -362,8 +362,10 @@ skills:
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/code-standard/skills/code-standard
 ```
 
-A new department's manager also starts with two more skills: `requirements-doc`, for the project's `requirements.md` (R60), and
-`test-plan`, for the cases that must be tested (R59). An older department adds these links to its manager's file:
+A new department's manager also starts with three more skills: `requirements-doc`, for the project's `requirements.md` (R60),
+`test-plan`, for the cases that must be tested (R59), and `parallelize-agents`, for when to split work between workers and how (R22). An
+older department adds these links to its manager's file. For the last one it also copies the part "Aim to finish sooner" from the
+[new manager's file](src/vdept/templates/department/agents/manager.md), which says when to open it:
 
 ```yaml
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/requirements-doc/skills/requirements-doc

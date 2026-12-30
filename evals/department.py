@@ -65,17 +65,20 @@ def department(
     plan: bool = False,
     judge_model: str = JUDGE,
     manager_skill: str | None = None,
+    also_ask: str = "",
 ) -> Task:
     """trials: attempts per task. tasks: comma-separated task ids. suite: regression or capability.
     minutes, max_usd: what the department may take per trial. claude_model: the model every agent uses,
     instead of the one in its file. agent_models, plan: see run_department and run_on_plan. judge_model: answers the
     questions of `llm_rubric`, unless no model runs at all. manager_skill: the folder of one more skill for the managers, to
-    compare them with and without it."""
+    compare them with and without it. also_ask: a sentence that is added to every request, to compare with one that asks for more."""
     if plan and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         raise ValueError("plan=true needs CLAUDE_CODE_OAUTH_TOKEN; `claude setup-token` creates one (evals/README.md)")
     limits = Limits(minutes, max_usd)
     return Task(
-        dataset=MemoryDataset([sample(spec, manager_skill=manager_skill) for spec in load_specs(tasks, suite)]),
+        dataset=MemoryDataset(
+            [sample(spec | {"request": f"{spec['request']}{also_ask}"}, manager_skill=manager_skill) for spec in load_specs(tasks, suite)]
+        ),
         solver=[
             setup(claude_model, manager_skill),
             run_on_plan(limits, claude_model or PLAN_PERSON) if plan else run_department(limits, agent_models),

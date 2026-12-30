@@ -1,0 +1,11 @@
+<html><head><meta charset="utf-8"><title>Export</title></head><body>
+<table><tr><td>Account</td><td>4411</td><td>Holder</td><td>D. Reyes</td></tr></table>
+<table id="movements" border="1">
+<tr><th>Date</th><th>Description</th><th>Amount</th><th>Currency</th></tr>
+<tr><td>8 Jan 2026</td><td>Caf&eacute; Zo&euml;<br>Table&nbsp;4</td><td>14,80 DR</td><td>EUR</td></tr>
+<tr class="odd reversed"><td>7 Jan 2026</td><td>Cinema</td><td>12,00 DR</td><td>EUR</td></tr>
+<tr><td>05 January 2026<td><b>Rent</b> January<td>1&nbsp;250,00 DR<td>EUR
+<tr><td>4 Jan 2026</td><td>Book shop</td><td>10,00 DR</td><td>GBP</td></tr>
+<tr><td>2 Jan 2026</td><td>Oakfield &amp; Sons</td><td>2 400,00 CR</td><td>EUR</td></tr>
+<tr><td colspan="3">Sum</td><td>1 135,20 CR</td></tr>
+</table></body></html>

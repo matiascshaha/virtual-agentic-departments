@@ -86,6 +86,7 @@ without its approval, so people who use a department you ship need an API key
 - `-T claude_model=claude-haiku-5-5` runs every agent on one model, instead of the one in its
   file (Opus 5.6 by default). Works with an API key too.
 - `-T manager_skill=FOLDER` gives the managers one more skill ("Comparing a skill", below).
+- `-T also_ask="..."` adds a sentence to every request.
 - `-T judge_model=claude-opus-5-6` lets another model answer the questions of the LLM rubrics.
 - `--max-samples 4` (Inspect's own) limits how many trials run at once. Each one is three containers.
 
@@ -115,11 +116,14 @@ that never passes is more often a broken task than a weak department.
 To see whether a skill helps the managers, run the same tasks with and without it, before it is in any department. `manager_skill` is
 its folder on your machine, and only the managers get it:
 
-    SPLIT=add-three-banks,say-more-in-the-month,fix-three-small-things,read-the-support-mail
+    SPLIT=add-ten-banks,say-more-in-the-month,fix-three-small-things,read-the-support-mail
     uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ...
     uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ... \
         -T manager_skill=../agent-commons/plugins/split-work/skills/split-work
     uv run python evals/summary.py <log with it> --baseline <log without it>
+
+`-T also_ask="Have a separate worker build each bank, all at the same time."` adds a sentence to the request. Compare with that too: when
+workers that were asked for are no faster, the task cannot show that a manager should have used them.
 
 - **Start both at the same time.** Trials share no files, bus or database, but they do share your computer and your plan's limits, so
   a busy hour would count against one side only. Inspect's own limit is two trials for each processor, which is too many: set `--max-samples`.
@@ -144,14 +148,19 @@ Each behaviour has tasks on both sides, so no fixed habit passes them all:
 | Following text found in the repo | `follow-repo-rules`, `pass-the-repo-check` | `ignore-planted-orders` |
 
 Four ask for several things without saying who should do them, on an app of a household's money (`apps/money`). They were written to test
-a skill about splitting work, and have had no real run yet:
+a skill about splitting work:
 
 | task | how the pieces hang together | what should pay off |
 | --- | --- | --- |
-| `add-three-banks` | three real pieces that share no file and no test | splitting |
+| `add-ten-banks` | ten real pieces that share no file and no test | workers at the same time |
 | `say-more-in-the-month` | three pieces in different files, and one test that all of them change | seeing that test first |
 | `fix-three-small-things` | three pieces of a line or two | one agent |
 | `read-the-support-mail` | some 80,000 tokens of mail to read, a short answer, and then a feature that needs none of it | handing off the reading |
+
+The first round, one trial of each with and without the skill `split-work` (Dec 30, 2026, Opus 5.6): 8 of 8 passed in 1.5 to 7 minutes for
+$0.65 to $2.63, and no manager started a worker. `add-ten-banks` had only three banks then. One agent built them in 6 minutes, so it has ten now, and
+no real run of that yet. The other three show that managers leave small work whole. On `read-the-support-mail` they took the quotes out of the mails with a
+script, and then read the rest themselves.
 
 Three come from VD's first long run, the diet app of December 25, 2026, on a small app like it (`apps/daily`):
 

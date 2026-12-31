@@ -239,7 +239,9 @@ class MemoryRecords:
         ids = {r.id for r in requests}
         members = [await self._member(agent) for agent in self._agents.values() if agent.request_id in ids]
         open_pulls = [p for r in requests for p in await self.pulls(r.id) if p.status == "open"]
-        return Overview([replace(r) for r in reversed(requests)], members, open_pulls, max(await self.pause_ends_in() or 0.0, 0.0))
+        reviews = [r for r in self._runs.values() if request_id is None and r.agent_id is None and r.started_at > since]
+        paused_for = max(await self.pause_ends_in() or 0.0, 0.0)
+        return Overview([replace(r) for r in reversed(requests)], members, open_pulls, reviews, paused_for)
 
     async def unfinished(self, role: str) -> list[str]:
         return [a.id for a in self._agents.values() if a.role == role and a.status != "done" and not self._is_locked(a.id)]
@@ -496,6 +498,9 @@ class MemoryRecords:
         run = self._runs[run_id]
         run.seconds = (datetime.now(UTC) - run.started_at).total_seconds()
         run.result, run.cost_usd, run.error = result, cost_usd, error
+
+    async def add_review(self, run: Run) -> None:
+        self._runs[run.id] = replace(run, seconds=(datetime.now(UTC) - run.started_at).total_seconds())
 
     async def save_session(self, lock: Lock, part: str, entries: list[dict[str, Any]]) -> None:
         self._check(lock)

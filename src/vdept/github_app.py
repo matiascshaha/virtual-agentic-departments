@@ -62,7 +62,9 @@ class App:
         try:
             return jwt.encode({"iss": self.id, "iat": now - 60, "exp": now + 9 * 60}, self.key, algorithm="RS256")
         except (ValueError, TypeError, jwt.PyJWTError) as e:
-            raise GitHubAppError(f"{APP_KEY} is not a private key. It must hold the whole .pem file, with its first and last line.") from e
+            raise GitHubAppError(
+                "The GitHub App's key is not a private key. It must hold the whole .pem file, with its first and last line."
+            ) from e
 
 
 async def make_token(app: App, repos: Sequence[str], api: str = API, org: str | None = None) -> str:

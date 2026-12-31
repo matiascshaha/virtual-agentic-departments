@@ -1,4 +1,4 @@
-"""VD merges its own pull requests, until the PR bot does (R40)."""
+"""VD merges its own pull requests (R40)."""
 
 from __future__ import annotations
 

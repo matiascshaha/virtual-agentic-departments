@@ -16,6 +16,7 @@ from ..backends.base import Backend, Delivery
 from ..department.config import AgentSpec, FoundRepo, Project, Repo
 from ..department.registry import Registry
 from ..git import Git, GitError
+from ..github_app import App
 from ..harness.base import Harness, HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, Event, EventType
 from ..messages.naming import Names
@@ -45,6 +46,7 @@ class Runtime:
     backend: Backend
     harness: Harness
     workdir: Path
+    reviewer_app: App | None = None  # the reviewer's own GitHub App (R40)
     skills_dir: Path | None = None  # each agent's skills, in <agent>/skills/<name>/ (R10)
     copy_id: str = field(default_factory=new_copy_id)
     renew_every: float = RENEW_SECONDS
@@ -230,7 +232,7 @@ UNWATCHED = (
 )
 
 
-VD_MERGES_THEM = (  # until the PR bot does (merging.py)
+VD_MERGES_THEM = (  # merging.py
     " VD itself merges each one, some minutes after its checks on GitHub pass, so do not ask the person to merge, except one that you are "
     "told is for them."
 )

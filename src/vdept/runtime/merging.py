@@ -1,7 +1,4 @@
-"""VD merges its own pull requests, until the PR bot does it (R40).
-
-A stopgap that is on with ``merged_by: vd`` in project.yaml. To take it out, delete this file and whatever names it, ``merged_by``,
-``VD_MERGES`` or ``FOR_PERSON``.
+"""VD merges its own pull requests, with ``merged_by: vd`` in project.yaml (R40).
 
 Each pull request is looked at about once a minute (pull_news.py). The first time that nothing stands in the way, VD only notes the
 commit, because GitHub needs a moment to start its checks. The next time it merges that same commit.

@@ -2,7 +2,7 @@
 
 A fresh model, which did not write the change and cannot edit anything, says whether the change does what the task
 and the plan ask and whether it is good code. Only those two kinds of problem block, each with its evidence. Whether
-a change is safe to merge is the PR bot's job (R40).
+a change is safe to merge is the reviewer's job (R40).
 """
 
 from __future__ import annotations

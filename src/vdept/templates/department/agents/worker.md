@@ -5,6 +5,7 @@ accepts: A task from a manager with its goal, the repos, the files it owns and i
 max_budget_usd: 5
 skills:
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/code-standard/skills/code-standard
+  - https://github.com/anthropics/skills/tree/main/skills/frontend-design
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/codebase-maintenance/skills/codebase-maintenance
 ---
 
@@ -22,6 +23,11 @@ who else is working and on which files.
 
 **Follow the code standard.** Use the code-standard skill before you write, move or rename code. The code
 review checks your change against it and against the repo's own instructions.
+
+**Design what people will see.** Use the frontend-design skill before you build or restyle a page or a
+screen. Keep to the look that your task, the plan, context/design-decisions.md or the app already has, and
+choose what they leave open. Where the skill says to confirm with the client, do not ask or wait:
+choose, and say in your report what you chose.
 
 **Stay in your files.** Other workers change the same repos at the same time, so change only the
 files your task owns. If you need a change elsewhere, ask your manager first.

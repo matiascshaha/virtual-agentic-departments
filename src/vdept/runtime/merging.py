@@ -72,17 +72,16 @@ def _heed_reviewer(pull: Pull, activity: PullActivity) -> Step | None:
         return Step(for_person="the reviewer could not finish its review")
     if review and approval and review.state == "success" and approval.state != "failure":
         return None if approval.state == "success" else Step(for_person=f"its risk asks for a person ({approval.title})")
-    if review and review.title.startswith(WAITING):  # for the plan's limit, as everyone does
-        return Step()
-    since = f"waits:{pull.commit}:{review.state if review else 'unseen'}:"
-    seen = [float(key.removeprefix(since)) for key in pull.told if key.startswith(since)]
-    if not seen:
-        return Step(note=f"{since}{time.time():.0f}")
-    if time.time() - seen[0] < LONGEST_WAIT:
+    says = "" if review is None else approval.title if approval and review.state == "success" else review.title
+    waits_for = f"{pull.commit}:{says}"
+    last_wait = next((key for key in reversed(pull.told) if key.startswith("waits:")), "waits:0:")
+    _, since, waited_for = last_wait.split(":", 2)
+    if waited_for != waits_for:  # each time that the check says something else, the wait starts again
+        return Step(note=f"waits:{time.time():.0f}:{waits_for}")
+    if says.startswith(WAITING) or time.time() - float(since) < LONGEST_WAIT:  # everyone waits for the plan's limit
         return Step()
     if review is None:
         return Step(for_person="the reviewer did not start on it. Its GitHub App may not be installed on this repo")
-    says = approval.title if approval and review.state == "success" else review.title
     return Step(for_person=f"the reviewer has not passed it for too long. Its check says: {says}")
 
 

@@ -182,8 +182,10 @@ class ReviewerRunner:
         if now < tries.next_at or tries.count > self.agent.header.retries:
             return None
         if now < self.limited_until or (await self.rt.records.pause_ends_in() or 0) > 0:  # or another agent reached the plan's limit
-            if REVIEW not in shown:  # so that nobody thinks the reviewer is gone
-                await self._show(github, pull, shown, {REVIEW: Check("pending", f"{WAITING} for the usage limit of the Claude plan")}, None)
+            says = shown.get(REVIEW, Check("pending", ""))
+            if says.state == "pending" and not says.title.startswith(WAITING):  # so that nobody thinks the reviewer is gone
+                waits = Check("pending", f"{WAITING} for the usage limit of the Claude plan")
+                await self._show(github, pull, shown, {REVIEW: waits}, unposted)
             return None
         async with self.free_reviewers:
             if (await read_pull(github, pull.repo, pull.number)).head != pull.head:

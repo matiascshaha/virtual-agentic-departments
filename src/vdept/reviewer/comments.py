@@ -58,7 +58,6 @@ def summary(review: ChangeReview, still_open: int, round_number: int, commit: st
         parts.append(STEP_BACK)
     parts.append(f"**Risk: {risk.tier}**, {people_needed(risk.people)}. {risk.reason}")
     parts.append(f"<sub>Round {round_number} · {commit[:7]} · about ${spent_usd:.2f} at API prices</sub>")
-    parts.append(FROM_REVIEWER)
     return "\n\n".join(parts)
 
 

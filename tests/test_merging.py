@@ -239,15 +239,21 @@ async def test_what_the_reviewer_did_not_pass_alone_is_for_the_person(
 
 
 async def test_it_waits_as_long_as_the_claude_plan_is_at_its_limit(department, remotes, reviewed, monkeypatch):
-    monkeypatch.setattr(merging, "LONGEST_WAIT", 0.2)
-    turns = []
-    reviewed.reviewer_says((None, "Waiting for the usage limit of the Claude plan"))
-    rt = department_of(department, a_manager(turns, "a"), a_worker, None)
+    monkeypatch.setattr(merging, "LONGEST_WAIT", 2)
+    rt = department_of(department, a_manager([], "a"), a_worker, None)
     async with running(rt):
         request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
         await until(lambda: reviewed.pulls)
-        await asyncio.sleep(2)
+        reviewed.reviewer_says((None, "Reviewing the newest commit"))
+        await asyncio.sleep(0.5)
+        reviewed.reviewer_says((None, "Waiting for the usage limit of the Claude plan"))
+        await asyncio.sleep(2.5)
         assert not reviewed.merge_tries and not await left_to_person(rt, request_id)
+        reviewed.reviewer_says((None, "Reviewing the newest commit"))
+        await asyncio.sleep(0.8)
+        assert not await left_to_person(rt, request_id), "the time at the limit does not count"
+        reviewed.reviewer_says(PASSED, APPROVED)
+        await reports(rt, request_id, 1)
 
 
 async def test_what_another_bot_says_is_told_at_once_also_where_the_reviewer_never_looks(department, remotes, reviewed):

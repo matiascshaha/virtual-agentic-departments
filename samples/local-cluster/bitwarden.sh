@@ -38,3 +38,4 @@ spec:
       projectID: $2
 END
 $KUBECTL wait --for=condition=Ready clustersecretstore/bitwarden --timeout=60s
+echo "Connected. A wrong token or id shows only when a secret is read: kubectl --context kind-$CLUSTER get externalsecrets --all-namespaces"

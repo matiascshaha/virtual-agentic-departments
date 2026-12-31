@@ -83,6 +83,11 @@ def test_who_counts_as_a_person():
     assert approved(1, DEPARTMENT, opinion("ana"))
     assert approved(1, "ana"), "the person who wrote the change counts as one"
     assert not approved(1, "ana", authors=(DEPARTMENT, "ana")), "but not when someone else wrote part of it"
+    assert approved(1, "ana", authors=("claude",)) and approved(1, "ana", authors=("claude", "ana")), "also when Claude wrote it for them"
+    assert not approved(1, "ana", authors=("claude", "luis")) and not approved(1, "ana", authors=("claude", ""))
+    assert not approved(1, "luis", authors=("claude",)), "only for a person the department trusts"
+    assert not approved(1, DEPARTMENT, authors=("claude",)), "an App is no person, whoever wrote its commits"
+    assert not approved(2, "ana", authors=("claude",)), "it is one approval, not two"
     assert not approved(2, "ana", opinion("ana")) and approved(2, "ana", opinion("luis"))
     assert not approved(0, "luis"), "an author who is not trusted always needs a second person"
     assert approved(0, "luis", opinion("ana"))
@@ -95,6 +100,7 @@ def test_a_commit_by_someone_else_takes_away_the_lighter_path():
     assert approved(0, DEPARTMENT, authors=("", "ana")), "agents commit with an email GitHub does not know"
     assert not approved(0, DEPARTMENT, authors=("luis", ""))
     assert not approved(0, "ana", authors=("",)), "a person has no such excuse"
+    assert approved(0, "ana", authors=("claude",)), "Claude working for a person is known"
 
 
 def test_what_it_remembers_survives_any_text_and_not_too_much_of_it():

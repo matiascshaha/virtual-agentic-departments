@@ -60,6 +60,7 @@ cannot hide code: the diff is taken before the checkout. Text of the pull reques
 
 **Risk.** One question puts the change in a tier from `.github/RISK.md`. On a Low change a second one can still ask for a person. `trusted_authors` and
 `most_people` in project.yaml set whose changes can pass without a person, and the most people that a change needs.
+Commits by GitHub's account `claude`, which Claude Code uses, count as those of the person who opened the pull request ([D87](../design.md#d87)).
 
 **The two checks.** `vd/review` says whether the review passed, and `vd/approval` whether enough people approved.
 

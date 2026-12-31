@@ -15,7 +15,7 @@ from pathlib import Path
 from ..backends.base import Backend, Bus
 from ..messages.envelope import Envelope, new_id
 from ..messages.naming import Names, token
-from ..records.base import PERSON, Agent, Message, Task
+from ..records.base import PERSON, Agent, Message, Task, note_id
 from ..runtime.sending import send_saved
 
 
@@ -59,11 +59,14 @@ async def send_reply(
     """Send what the person writes to an agent, or to a request's manager. Returns the agent, and whether it
     had finished and now goes on."""
     records = backend.records
+    message_id = message_id or new_id("msg")
     agent = await records.first_manager(to) or await records.get_agent(to)
     if agent is None:
         raise NoSuchAgent(f"There is no agent or request {to!r}. Copy the id as it was shown.")
-    saved = await records.add_message(Message(agent.request_id, PERSON, agent.id, text, expects_reply=True, id=message_id or new_id("msg")))
+    saved = await records.add_message(Message(agent.request_id, PERSON, agent.id, text, expects_reply=True, id=message_id))
     await send_saved(backend, names, managers, saved)
+    if note := await records.get_message(note_id(message_id)):  # a stopped request goes on, and its manager may not be running
+        await send_saved(backend, names, managers, note)
     return agent, isinstance(saved, Task)
 
 

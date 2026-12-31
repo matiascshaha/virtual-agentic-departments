@@ -912,6 +912,21 @@ async def test_a_database_from_before_the_backlog_gets_what_it_lacks(database):
     await records.aclose()
 
 
+async def test_who_wrote_last_is_who_wrote_on_or_started_the_newest_thread(records):
+    async def start(name: str, person: str) -> None:
+        boss = replace(BOSS, id=f"boss-{name}", request_id=f"req-{name}")
+        await records.create_request("x", boss, Task(boss.id, "x"), f"slack:T1:C1:{name}")
+        await records.save_thread(boss.request_id, {"person": person})
+
+    assert await records.last_writer("slack:T1:") is None
+    await start("a", "U1")
+    await records.add_message(Message("req-a", PERSON, "boss-a", "and this"))
+    await start("b", "U2")
+    assert await records.last_writer("slack:T1:") == "U2"
+    await records.add_message(Message("req-a", PERSON, "boss-a", "and that"))
+    assert await records.last_writer("slack:T1:") == "U1"
+
+
 async def test_a_task_that_a_stop_has_ended_does_not_start(records):
     await records.start(await records.take(BOSS.id, "a"), worker(), Task("worker-1", "one", id="task-1"))
     lock = await records.take("worker-1", "b")

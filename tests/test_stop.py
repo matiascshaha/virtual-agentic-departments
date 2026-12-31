@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import make_backend, make_runtime, read_remote_file
@@ -226,6 +227,34 @@ async def test_a_manager_that_takes_its_mail_just_as_the_person_stops_keeps_it(d
     assert "Build a shop" in prompts[0] and "Go on" in prompts[0] and "did not finish" not in prompts[0]
 
 
+async def test_a_code_review_that_a_stop_cut_off_did_not_crash(department, remotes, backend, monkeypatch):
+    started = asyncio.Event()
+
+    async def manager(request, call):
+        return await call("assign_task", role="worker", task="Build it", name="the builder", repos=["backend"])
+
+    async def worker(request, call):
+        (request.cwd / "repos" / "backend" / "a.txt").write_text("a\n")
+        return await call("finish_task", status="done", summary="Built it")
+
+    async def ask(question):
+        started.set()
+        await forever()
+
+    rt, harness = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend, **FAST)
+    monkeypatch.setattr(harness, "ask", ask)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Build a shop")
+        await asyncio.wait_for(started.wait(), TIMEOUT)
+        await stop(rt, request_id)
+
+        async def results():
+            worker = next(m for m in (await rt.records.overview(request_id)).members if m.agent.role == "worker")
+            return worker.agent.machine is None and [(run.about, run.result) for run in worker.runs]
+
+        assert await until(results) == [("", "done"), ("code review", "stopped")]
+
+
 async def test_a_lower_manager_that_only_waited_goes_on_when_its_manager_writes_to_it(department, backend):
     started, prompts = asyncio.Event(), []
 
@@ -266,7 +295,7 @@ async def test_a_lower_manager_that_only_waited_goes_on_when_its_manager_writes_
     assert [is_below for is_below, _ in prompts] == [False, True, False, True, False]
 
 
-async def test_the_manager_hears_that_the_person_wrote_to_another_agent(department, backend):
+async def test_the_manager_hears_that_the_person_wrote_to_another_agent(department, backend, monkeypatch):
     started, prompts = asyncio.Event(), []
 
     async def manager(request, call):
@@ -282,6 +311,7 @@ async def test_the_manager_hears_that_the_person_wrote_to_another_agent(departme
         await asyncio.wait_for(started.wait(), TIMEOUT)
         await stop(rt, request_id)
         worker = next(m.agent for m in (await rt.records.overview(request_id)).members if m.agent.role == "worker")
+        monkeypatch.setattr("vdept.runtime.manager.send_unsent", AsyncMock())  # no manager may be running that would send it later
         await write(rt, worker.id, "Euros, please")
 
         async def is_done():

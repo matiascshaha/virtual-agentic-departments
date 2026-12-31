@@ -67,6 +67,7 @@ class MemoryRecords:
         self._last_goal = 0
         self._sources: set[str] = set()  # the messages that added a goal or to one
         self._asked: dict[str, datetime] = {}  # request id to when the person last wrote to it
+        self._started: dict[str, datetime] = {}  # request id to when it was made
         self._resend: dict[str, datetime] = {}  # the tasks on hold, and when each is due
         self._unpushed: dict[str, dict[str, bytes]] = {}  # task id and repo to bundle
         self._stops: dict[str, Stop] = {}  # by request id
@@ -103,6 +104,7 @@ class MemoryRecords:
         if manager.request_id in self._requests:
             return False
         self._requests[manager.request_id] = Request(manager.request_id, text, "working", by_itself)
+        self._started[manager.request_id] = datetime.now(UTC)
         if conversation:
             await self.set_conversation(manager.request_id, conversation)
         self._add(manager, task)
@@ -155,9 +157,7 @@ class MemoryRecords:
 
     async def last_writer(self, prefix: str) -> str | None:
         found = [id_ for id_ in self._in(prefix) if self._threads.get(id_, {}).get("person")]
-        return (
-            self._threads[max(found, key=lambda id_: self._asked.get(id_, datetime.min.replace(tzinfo=UTC)))]["person"] if found else None
-        )
+        return self._threads[max(found, key=lambda id_: self._asked.get(id_, self._started[id_]))]["person"] if found else None
 
     async def save_files(self, conversation: str, files: Sequence[File]) -> None:
         for file in files:
@@ -340,7 +340,7 @@ class MemoryRecords:
                 stop = self._stops[message.request_id]
                 stop.is_stopped, stop.resumed_by = False, message.id
                 boss = await self.first_manager(message.request_id)
-                if message.recipient != boss.id:  # a running manager sends it within seconds
+                if message.recipient != boss.id:
                     self._save(note_for_manager(message, boss.id))
         return self._deliver(message)
 

@@ -188,7 +188,7 @@ class Turn:
     has_read_own_change: bool = False  # a worker's: whether it was told to, before the review (tools.READ_YOUR_CHANGE)
     mail: dict[str, Delivery] = field(default_factory=dict)  # what a worker has read during this run, by message id, or else the envelope's
     reading_mail: asyncio.Lock = field(default_factory=asyncio.Lock)
-    run: Run | None = None  # the one that is going
+    runs: list[Run] = field(default_factory=list)  # those that are going: the agent's own, and a code review
     opening: asyncio.Lock = field(default_factory=asyncio.Lock)  # a repo, for a manager
 
 
@@ -198,9 +198,9 @@ async def run_agent(turn: Turn, request: HarnessRequest, task_id: str | None) ->
     limits = {"max_usd": request.max_budget_usd, "max_seconds": request.timeout_s}
     run = Run(turn.agent.name, turn.agent.version, rt.copy_id, turn.me.id, task_id, **limits)
     await rt.records.start_run(run, turn.lock)
-    turn.run = run
+    turn.runs.append(run)
     result = await rt.harness.run(request)
-    turn.run = None
+    turn.runs.remove(run)
     if result.is_error:
         await rt.end_run(run, "failed", result.cost_usd, result.error or "unknown error", lock=turn.lock)
     else:

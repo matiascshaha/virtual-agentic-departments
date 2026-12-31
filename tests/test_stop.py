@@ -226,6 +226,107 @@ async def test_a_manager_that_takes_its_mail_just_as_the_person_stops_keeps_it(d
     assert "Build a shop" in prompts[0] and "Go on" in prompts[0] and "did not finish" not in prompts[0]
 
 
+async def test_a_lower_manager_that_only_waited_goes_on_when_its_manager_writes_to_it(department, backend):
+    started, prompts = asyncio.Event(), []
+
+    async def manager(request, call):
+        is_below = "Parent: manager-" in request.prompt
+        prompts.append((is_below, request.prompt))
+        if "A person sent" in request.prompt:
+            return await call("delegate_scope", name="payments", task="Build payments")
+        if "gave you the scope" in request.prompt:
+            return await call("assign_task", role="worker", task="Build it", name="the builder", repos=["backend"])
+        if is_below:
+            await call("update_plan", markdown=DONE)
+            return await call("finish", status="done", summary="payments are there")
+        if "The person wrote" in request.prompt:
+            below = re.search(r"manager-[0-9a-f]{10}", request.prompt.split("Agents you started")[1])[0]
+            return await call("send_message", to=below, text="Go on without refunds")
+        await call("update_plan", markdown=DONE)
+        return await call("finish", status="done", summary="It is there")
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": writes_and_never_ends(started)}, backend=backend, **FAST)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Build a shop")
+        await asyncio.wait_for(started.wait(), TIMEOUT)
+
+        async def is_idle():
+            return all(m.runs[-1].result for m in (await rt.records.overview(request_id)).members if m.agent.role == "manager")
+
+        await until(is_idle)
+        await stop(rt, request_id)
+        below = next(m for m in (await rt.records.overview(request_id)).members if m.agent.role == "manager" and m.agent.manager_id)
+        assert (below.agent.status, below.task.result, below.is_open) == ("blocked", STOPPED, True)
+        await write(rt, request_id, "Go on, without refunds")
+
+        async def is_done():
+            return await rt.records.request_status(request_id) == "done"
+
+        await until(is_done)
+    assert [is_below for is_below, _ in prompts] == [False, True, False, True, False]
+
+
+async def test_the_manager_hears_that_the_person_wrote_to_another_agent(department, backend):
+    started, prompts = asyncio.Event(), []
+
+    async def manager(request, call):
+        prompts.append(request.prompt)
+        if "A person sent" in request.prompt:
+            return await call("assign_task", role="worker", task="Build it", name="the builder", repos=["backend"])
+        await call("update_plan", markdown=DONE)
+        return await call("finish", status="done", summary="It is there")
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": writes_and_never_ends(started)}, backend=backend, **FAST)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Build a shop")
+        await asyncio.wait_for(started.wait(), TIMEOUT)
+        await stop(rt, request_id)
+        worker = next(m.agent for m in (await rt.records.overview(request_id)).members if m.agent.role == "worker")
+        await write(rt, worker.id, "Euros, please")
+
+        async def is_done():
+            return await rt.records.request_status(request_id) == "done"
+
+        await until(is_done)
+    assert "had stopped all work" in prompts[1] and f"They wrote this to agent {worker.id}" in prompts[1] and "Euros, please" in prompts[1]
+
+
+async def test_a_stop_just_before_the_second_try_of_a_lower_manager_loses_nothing(department, backend, monkeypatch):
+    tries = []
+
+    async def manager(request, call):
+        if "A person sent" in request.prompt:
+            return await call("delegate_scope", name="payments", task="Build payments")
+        if "Parent: manager-" not in request.prompt:
+            return "noted"
+        tries.append(request.prompt)
+        if len(tries) == 1:
+            raise RuntimeError("overloaded")
+        return "read"
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend=backend, retry_base=0.05, **FAST)
+    pull, stops = rt.backend.bus.pull, []
+
+    async def pull_and_stop(subject, *args):
+        delivery = await pull(subject, *args)
+        if delivery and delivery.num_delivered > 1 and b"task.assigned" in delivery.data and not stops:
+            stops.append(await stop(rt, request_id))
+        return delivery
+
+    monkeypatch.setattr(rt.backend.bus, "pull", pull_and_stop)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Build a shop")
+        await asyncio.sleep(1.5)
+        assert stops == [True] and len(tries) == 1
+        await write(rt, request_id, "Go on")
+
+        async def is_back():
+            return len(tries) >= 2
+
+        await until(is_back)
+    assert "gave you the scope" in tries[1] and "did not finish" in tries[1]
+
+
 async def test_a_task_given_out_just_before_the_stop_never_starts(department, backend):
     worked = []
 

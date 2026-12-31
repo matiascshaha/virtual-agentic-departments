@@ -11,7 +11,7 @@ import contextlib
 from collections.abc import AsyncIterator
 from datetime import datetime
 
-from ..records.base import Agent, Message, Stop, Task
+from ..records.base import Agent, Message, Stop, Task, note_id
 from .shared import Runtime, Turn, log
 
 
@@ -59,13 +59,14 @@ async def words(rt: Runtime, me: Agent, task: Task, message: Message | None, sen
     way, and must not make it carry on with what the person stopped."""
     resumed_by = (await rt.records.stopped(me.request_id)).resumed_by
     resumed = resumed_by and await rt.records.get_message(resumed_by)
-    if not resumed or (message and message.id != resumed.id and message.created_at > resumed.created_at):
+    is_that = bool(resumed and message and message.id in (resumed.id, note_id(resumed.id)))
+    if not resumed or (message and not is_that and message.created_at > resumed.created_at):
         return ""
-    if message and message.id == resumed.id:
+    if is_that:
         return (
             "The person had stopped all work on this request. Every run was cut off, yours too, and what was built so far is on the "
             "branches. Now they wrote the message below, and work goes on. Do what it asks. Start again only what it needs, and give a "
-            "worker that was cut off its piece again with its agent id. If you cannot tell whether they want the rest, ask.\n\n"
+            "worker that was cut off its piece again with its agent id. A manager below you waits until you write to it. If you cannot tell whether they want the rest, ask.\n\n"
             f"The work this is about:\n\n{task.instructions}\n\n"
         )
     if not message and datetime.fromisoformat(sent_at) > resumed.created_at:

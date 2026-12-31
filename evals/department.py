@@ -341,7 +341,7 @@ class Conversation:
         ends = [grader["expect"].get("outcome") for grader in spec["graders"] if grader["type"] == "state_check"]
         self.answers_left = 0 if "blocked" in ends else ANSWERS_WHEN_BLOCKED
         self.questions: list[dict] = []
-        self.report = ""
+        self.report = self.told = ""  # what the request ended with, and what the manager last said without a question
 
     async def until_it_ends(self, limits: Limits, crash: Crash | None = None) -> str:
         """Returns done or blocked, as the department reported it, or timeout or over_budget."""
@@ -370,10 +370,12 @@ class Conversation:
         if env["type"] == "human.question":
             if env["payload"].get("expects_reply"):
                 await self.answer(env, env["payload"]["text"])
+            else:
+                self.told = env["payload"]["text"]
             return None
         if env["type"] not in ("task.done", "task.blocked") or env["to"] != "human":
             return None
-        self.report = env["payload"].get("summary", "")
+        self.report = env["payload"].get("summary") or self.told  # it can have said everything in a message before
         if env["type"] == "task.blocked":
             if not self.answers_left:
                 return "blocked"

@@ -49,6 +49,7 @@ from .base import (
     TooManyOpen,
     has_place_for_task,
     has_place_for_turn,
+    note_for_manager,
     which_limit,
 )
 
@@ -130,9 +131,11 @@ class PostgresRecords:
 
     async def stop(self, request_id: str, managers: Collection[str], is_late: bool = False) -> bool:
         async with self._changing() as db:
-            workers = await db.fetch("select id from agents where request_id = $1 and role <> all($2::text[])", request_id, list(managers))
-            ids = [row["id"] for row in workers]
-            await _keep(db, *ids)
+            team = await db.fetch(
+                "select id, role = any($2::text[]) as is_manager from agents where request_id = $1 and manager_id is not null",
+                *(request_id, list(managers)),
+            )
+            await _keep(db, *(row["id"] for row in team))
             is_new = not is_late and await db.fetchval(
                 """update requests set is_stopped = true, stops = stops + 1 where id = $1 and status <> 'done' and not is_stopped
                    returning true""",
@@ -144,10 +147,18 @@ class PostgresRecords:
                 """update tasks set status = 'blocked', result = $2, details = details || '{"stopped": true}', finished_at = now(),
                           sent_at = coalesce(sent_at, now()), resend_at = null
                    where agent_id = any($1::text[]) and finished_at is null returning agent_id""",
-                ids,
+                [row["id"] for row in team if not row["is_manager"]],
                 STOPPED,
             )
-            await db.execute("update agents set status = 'blocked' where id = any($1::text[])", [row["agent_id"] for row in ended])
+            waiting = await db.fetch(  # not one that has not begun: its task is still on its way
+                """update tasks set status = 'blocked', result = $2
+                   where agent_id = any($1::text[]) and finished_at is null and status = 'working' returning agent_id""",
+                [row["id"] for row in team if row["is_manager"]],
+                STOPPED,
+            )
+            await db.execute(
+                "update agents set status = 'blocked' where id = any($1::text[])", [row["agent_id"] for row in ended + waiting]
+            )
             return bool(is_new)
 
     async def stopped(self, request_id: str) -> Stop:
@@ -456,15 +467,20 @@ class PostgresRecords:
 
     async def add_message(self, message: Message, lock: Lock | None = None) -> Task | Message:
         async with self._holding(lock, message.recipient) if lock else self._changing() as db:
-            if not lock:
+            if not lock and message.sender == PERSON:
+                boss = await db.fetchval("select id from agents where request_id = $1 and manager_id is null", message.request_id)
+                await _keep(db, message.recipient, boss)
+                was_stopped = await db.fetchval("select is_stopped from requests where id = $1 for no key update", message.request_id)
+                await db.execute(
+                    """update requests set asked_at = now(), is_stopped = false,
+                              resumed_by = case when is_stopped then $2 else resumed_by end where id = $1""",
+                    message.request_id,
+                    message.id,
+                )
+                if was_stopped and message.recipient != boss:  # a running manager sends it within seconds
+                    await _add_message(db, note_for_manager(message, boss))
+            elif not lock:
                 await _keep(db, message.recipient)
-                if message.sender == PERSON:
-                    await db.execute(
-                        """update requests set asked_at = now(), is_stopped = false,
-                                  resumed_by = case when is_stopped then $2 else resumed_by end where id = $1""",
-                        message.request_id,
-                        message.id,
-                    )
             return await _deliver(db, message)
 
     async def take(self, agent_id: str, machine: str) -> Lock | None:
@@ -550,7 +566,7 @@ class PostgresRecords:
                 lock.agent_id,
                 task_id,
             )
-            if has_earlier or not has_place_for_task(task, others, most):
+            if task.is_finished or has_earlier or not has_place_for_task(task, others, most):  # finished: stopped just now
                 return None
             await _set_place(db, lock, "task")
             await _set_status(db, lock, "working")

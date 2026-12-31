@@ -913,6 +913,14 @@ async def test_a_database_from_before_the_backlog_gets_what_it_lacks(database):
     await records.aclose()
 
 
+async def test_a_task_that_a_stop_has_ended_does_not_start(records):
+    await records.start(await records.take(BOSS.id, "a"), worker(), Task("worker-1", "one", id="task-1"))
+    lock = await records.take("worker-1", "b")
+    await records.stop("req-1", ["manager"])
+    assert await records.start_task(lock, "task-1", 4) is None
+    assert (await records.get_agent("worker-1")).status == "blocked" and (await records.get_task("task-1")).tries == 0
+
+
 async def test_a_late_stop_never_stops_what_goes_on_again(records):
     boss = await records.take(BOSS.id, "a")
     await records.start(boss, worker(), Task("worker-1", "one", id="task-1"))

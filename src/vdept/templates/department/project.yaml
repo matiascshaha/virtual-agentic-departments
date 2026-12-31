@@ -52,7 +52,9 @@ limits:
 #     credentials: slack-token   # the Kubernetes secret with SLACK_BOT_TOKEN and SLACK_APP_TOKEN
 
 # Requests that start every day (R39). In a cluster `vd generate` makes a CronJob for each; on one machine its own
-# scheduler has to run `vd start-due` (see the README). This one removes unused code, one small pull request per repo.
+# scheduler has to run `vd start-due` (see the README). These are the three jobs of the codebase-maintenance skill: remove
+# unused code, merge duplicated code, and report where the docs and the code disagree. The first two open at most one small pull
+# request per repo. Keep the ones you want, an hour apart, because they share one record.
 # schedules:
 #   - name: dead-code
 #     at: "02:00"                  # with the quotes
@@ -60,6 +62,18 @@ limits:
 #     target: manager
 #     slack_channel: C0123456789   # optional: the Slack channel where it gets a thread
 #     request: Have a worker do the dead-code job of the codebase-maintenance skill on each of our repos. Do not do it yourself.
+#   - name: duplicates
+#     at: "03:00"
+#     time_zone: America/New_York
+#     target: manager
+#     slack_channel: C0123456789
+#     request: Have a worker do the duplicates job of the codebase-maintenance skill on each of our repos. Do not do it yourself.
+#   - name: written-rules
+#     at: "04:00"
+#     time_zone: America/New_York
+#     target: manager
+#     slack_channel: C0123456789
+#     request: Have a worker do the written-rules job of the codebase-maintenance skill on each of our repos. Do not do it yourself.
 
 # What starts a request without anyone asking (R63): a check that fails on the main branch of a GitHub repo.
 # events:

@@ -124,12 +124,11 @@ class PostgresRecords:
             ended = await db.fetch(
                 """update tasks set status = 'blocked', result = $2, details = details || '{"stopped": true}', finished_at = now(),
                           sent_at = coalesce(sent_at, now()), resend_at = null
-                   where agent_id = any($1::text[]) and finished_at is null returning id, agent_id""",
+                   where agent_id = any($1::text[]) and finished_at is null returning agent_id""",
                 ids,
                 STOPPED,
             )
             await db.execute("update agents set status = 'blocked' where id = any($1::text[])", [row["agent_id"] for row in ended])
-            await db.execute("delete from unpushed_work where task_id = any($1::text[])", [row["id"] for row in ended])
             return bool(is_new)
 
     async def stopped(self, request_id: str) -> Stop:
@@ -562,7 +561,7 @@ class PostgresRecords:
                 finished,
             )
             if finished:
-                await db.execute("delete from unpushed_work where task_id = $1", task_id)
+                await db.execute("delete from unpushed_work where task_id in (select id from tasks where agent_id = $1)", lock.agent_id)
             await _set_status(db, lock, agent_status)
             if following:
                 await _add(db, *following)
@@ -737,10 +736,13 @@ class PostgresRecords:
             )
 
     async def unpushed(self, task_id: str) -> dict[str, bytes]:
-        return {
-            row["repo"]: row["bundle"]
-            for row in await self.pool.fetch("select repo, bundle from unpushed_work where task_id = $1", task_id)
-        }
+        rows = await self.pool.fetch(
+            """select distinct on (repo) repo, bundle from unpushed_work join tasks on tasks.id = task_id
+               where task_id = $1 or (details ? 'stopped' and agent_id = (select agent_id from tasks where id = $1))
+               order by repo, task_id = $1 desc, saved_at desc""",
+            task_id,
+        )
+        return {row["repo"]: row["bundle"] for row in rows}
 
     async def session_parts(self, agent_id: str) -> list[str]:
         rows = await self.pool.fetch("select distinct part from session_entries where agent_id = $1 order by part", agent_id)

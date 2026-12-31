@@ -98,6 +98,49 @@ async def test_a_stop_cuts_a_worker_off_keeps_its_work_and_waits_for_the_person(
     assert await rt.records.stopped(request_id) == Stop(False, 1, (await rt.records.stopped(request_id)).resumed_by)
 
 
+async def test_a_stop_between_two_tries_loses_nothing(department, backend):
+    """No machine is at work on the task then, so nobody can push it."""
+    tries, seen = [], []
+
+    async def manager(request, call):
+        if "A person sent" in request.prompt:
+            return await call("assign_task", role="worker", task="Build it", name="the builder", repos=["backend"])
+        if "The person wrote" in request.prompt:
+            worker = re.search(r"worker-[0-9a-f]{10}", request.prompt)[0]
+            return await call("assign_task", role="worker", task="Again", agent=worker, repos=["backend"])
+        await call("update_plan", markdown=DONE)
+        return await call("finish", status="done", summary="It is there")
+
+    async def worker(request, call):
+        file = request.cwd / "repos" / "backend" / "half.txt"
+        if not tries:
+            file.write_text("half\n")
+            tries.append(1)
+            raise RuntimeError("overloaded")
+        seen.append(file.read_text() if file.exists() else None)
+        return await call("finish_task", status="done", summary="Finished it")
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend, retry_base=30, **FAST)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Build a shop")
+
+        async def waits_for_its_next_try():
+            members = (await rt.records.overview(request_id)).members
+            return any(m.agent.role == "worker" and m.runs and m.runs[-1].result == "failed" and not m.agent.machine for m in members)
+
+        await until(waits_for_its_next_try)
+        task_id = next(m.task.id for m in (await rt.records.overview(request_id)).members if m.agent.role == "worker")
+        await stop(rt, request_id)
+        assert await rt.records.unpushed(task_id)
+        await write(rt, request_id, "Go on")
+
+        async def is_done():
+            return await rt.records.request_status(request_id) == "done"
+
+        await until(is_done)
+        assert seen == ["half\n"] and await rt.records.unpushed(task_id) == {}
+
+
 async def test_a_stop_cuts_off_a_manager_also_when_the_person_writes_at_once(department, remotes, backend):
     started, prompts = asyncio.Event(), []
 

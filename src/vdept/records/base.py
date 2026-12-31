@@ -520,7 +520,8 @@ class Records(Protocol):
     # A worker's work that is not pushed yet (R35), by repo: only the last copy. It goes away once the task is finished.
     async def keep_unpushed(self, lock: Lock, task_id: str, repo: str, bundle: bytes) -> None: ...
 
-    async def unpushed(self, task_id: str) -> dict[str, bytes]: ...
+    async def unpushed(self, task_id: str) -> dict[str, bytes]:
+        """Also what the agent left when a person stopped its task before this one (R68)."""
 
     # For the live page (R36).
     async def messages(self, request_ids: list[str]) -> list[Message]:

@@ -238,7 +238,8 @@ The last copy of what a worker has not pushed yet, one row for each repo of its 
 | `bundle` | | A git bundle: the commits that the remote does not have, and one on top with the files that were not committed. At most 50 MB |
 | `saved_at` | | |
 
-Only the machine that holds the agent's lock can write it. It is deleted in the step that finishes the task.
+Only the machine that holds the agent's lock can write it. It is deleted in the step that finishes the task. When a person stops
+the task (R68), it stays until the agent finishes its next one, which starts from it.
 
 ### `files`: what did people attach?
 

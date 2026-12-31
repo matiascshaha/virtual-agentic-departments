@@ -128,7 +128,6 @@ class MemoryRecords:
                     task.status, task.result, task.is_finished, task.is_sent = "blocked", STOPPED, True, True
                     task.details["stopped"], agent.status = True, "blocked"
                     self._resend.pop(task.id, None)
-                    self._unpushed.pop(task.id, None)
         return is_new
 
     async def stopped(self, request_id: str) -> Stop:
@@ -490,7 +489,9 @@ class MemoryRecords:
         task.status, task.result, task.is_finished = status, result, finished
         self._resend.pop(task_id, None)
         if finished:
-            self._unpushed.pop(task_id, None)
+            for other in self._tasks.values():
+                if other.agent_id == lock.agent_id:
+                    self._unpushed.pop(other.id, None)
         task.details = {key: value for key, value in task.details.items() if key != "failure"} | (details or {})
         agent.status = agent_status
         self._set_request(agent, agent_status)
@@ -586,7 +587,11 @@ class MemoryRecords:
         self._unpushed.setdefault(task_id, {})[repo] = bundle
 
     async def unpushed(self, task_id: str) -> dict[str, bytes]:
-        return dict(self._unpushed.get(task_id, {}))
+        task, found = self._tasks.get(task_id), {}
+        for other in self._tasks.values():  # oldest first
+            if task and other.agent_id == task.agent_id and other.details.get("stopped"):
+                found |= self._unpushed.get(other.id, {})
+        return found | self._unpushed.get(task_id, {})
 
     async def session_parts(self, agent_id: str) -> list[str]:
         return sorted(part for owner, part in self._sessions if owner == agent_id)

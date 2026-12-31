@@ -46,7 +46,7 @@ class Autoscaler:
 
     def __init__(self, department, backend, script):
         self.department, self.backend, self.script = department, backend, script
-        self.queues = queues(NAMES, "manager", True)
+        self.queues = queues(NAMES, "manager", "manager")
         self.copies = 0
         self.at_zero = asyncio.Event()
 

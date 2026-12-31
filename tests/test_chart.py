@@ -16,7 +16,7 @@ from pathlib import Path
 import nats
 import pytest
 import yaml
-from conftest import add_agent, edit_header
+from conftest import add_agent, add_reviewer, edit_header
 from typer.testing import CliRunner
 
 from vdept.cli import app
@@ -208,9 +208,29 @@ def test_generate_stops_on_validation_errors(department):
 def test_queues_match_what_runners_pull(department):
     dept, _ = validate(department)
     names = chart.Names("demo")
-    worker = chart.queues(names, "worker", False)
+    worker = chart.queues(names, "worker", "worker")
     assert [(q.subject, q.consumer) for q in worker] == [(names.tasks("worker"), names.role_consumer("worker"))]
     assert dept.agents["manager"].is_manager
+
+
+def test_the_reviewer_has_one_copy_and_no_queue(department):
+    add_reviewer(department)
+    _, values, _ = generate(department)
+    reviewer = values["agents"]["reviewer"]
+    assert (reviewer["queues"], reviewer["minReplicas"], reviewer["maxReplicas"]) == ([], 1, 1)
+
+
+@pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
+def test_helm_never_runs_two_reviewers_and_gives_its_app_to_nobody_else(department):
+    add_reviewer(department)
+    out, _, _ = generate(department)
+    docs = render(
+        out, "--set", "secrets.external.provider.fake=x", "--set", "secrets.external.others.demo-reviewer-secrets.VD_REVIEWER_APP_KEY=k"
+    )
+    assert docs["Deployment", "demo-reviewer"]["spec"]["strategy"] == {"type": "Recreate"}
+    assert "strategy" not in docs["Deployment", "demo-worker"]["spec"] and ("ScaledObject", "demo-reviewer") not in docs
+    pods = [name for kind, name in docs if kind == "Deployment" and "demo-reviewer-secrets" in yaml.safe_dump(docs[kind, name])]
+    assert pods == ["demo-reviewer"]
 
 
 def test_setup_creates_the_role_queues(department, nats_url, database):

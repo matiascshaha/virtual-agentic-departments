@@ -62,10 +62,13 @@ class Queue:
     subject: str
 
 
-def queues(names: Names, agent: str, is_manager: bool) -> list[Queue]:
-    """The pull queues a role reads: its task queue, and for a manager also its requests and the notices of mail for its jobs."""
+def queues(names: Names, agent: str, kind: str) -> list[Queue]:
+    """The pull queues a role reads: its task queue, and for a manager also its requests and the notices of mail for its jobs. The reviewer
+    has none: it looks at GitHub."""
+    if kind == "reviewer":
+        return []
     role = Queue(names.work_stream, names.role_consumer(agent), names.tasks(agent))
-    if not is_manager:
+    if kind == "worker":
         return [role]
     requests = Queue(names.work_stream, names.requests_consumer(agent), names.requests(agent))
     mail = Queue(names.work_stream, names.mail_notices_consumer(agent), names.mail_notices(agent))
@@ -85,7 +88,7 @@ def default_values(dept: Department, version: str, registry: str | None) -> dict
             "cooldownSeconds": seconds,
             "terminationGracePeriodSeconds": seconds,
             "resources": {},
-            "queues": [{"stream": q.stream, "consumer": q.consumer} for q in queues(names, name, spec.is_manager)],
+            "queues": [{"stream": q.stream, "consumer": q.consumer} for q in queues(names, name, spec.header.kind)],
         }
     return {
         "project": dept.project.project,

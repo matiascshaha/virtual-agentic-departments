@@ -63,14 +63,14 @@ class Task:
 
 @dataclass
 class Run:
-    """One time that Claude was started for an agent."""
+    """One time that Claude was started for an agent, or one review of a pull request (R40)."""
 
     role: str
     version: str  # of the role's file
     machine: str
-    agent_id: str
+    agent_id: str | None  # None for the reviewer, which is on no request
     task_id: str | None = None  # None when a manager reads a message or a report
-    about: str = ""  # "code review" when it reviews the agent's change (R50)
+    about: str = ""  # "code review" when it reviews the agent's change (R50), or the pull request that the reviewer looked at
     max_usd: float | None = None  # its limits, to estimate a cost that nobody reported (R62)
     max_seconds: float | None = None
     id: str = field(default_factory=lambda: new_id("run"))
@@ -191,6 +191,7 @@ class Overview:
     requests: list[Request]  # newest first
     members: list[Member]  # every agent on these requests, oldest first
     open_pulls: list[Pull] = field(default_factory=list)  # their pull requests that wait to be merged, oldest first
+    reviews: list[Run] = field(default_factory=list)  # by the reviewer, oldest first; empty when one request was asked for
     paused_for: float = 0.0  # seconds until the department tries again, after it reached the Claude plan's usage limit
 
 
@@ -442,6 +443,9 @@ class Records(Protocol):
     async def start_run(self, run: Run, lock: Lock) -> None: ...
 
     async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", *, lock: Lock) -> None: ...
+
+    async def add_review(self, run: Run) -> None:
+        """A review of a pull request by the reviewer, saved once it has ended. No request has it, so it needs no lock."""
 
     # Sessions (R32): what an agent and Claude said and did, entry by entry. ``part`` is MAIN, or a helper agent that
     # Claude started itself. Saving adds only entries it does not have yet: an entry with a ``uuid`` is saved once.

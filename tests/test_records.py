@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import asyncpg
 import pytest
@@ -897,3 +898,17 @@ async def test_a_database_from_before_the_backlog_gets_what_it_lacks(database):
     records = await open_records(database, "vd_demo")
     assert await records.goals() == [] and await records.spent_today(ZONE) == 0 and not await records.may_wait("req-1", ZONE)
     await records.aclose()
+
+
+async def test_a_review_of_a_pull_request_is_on_no_request_and_counts_for_the_day(records):
+    review = Run("reviewer", "abc123", "a", None, about="https://github.com/acme/api/pull/7", started_at=datetime.now(UTC))
+    review.result, review.cost_usd, review.error = "failed", 1.5, "overloaded"
+    await records.add_review(review)
+    [found] = (await records.overview()).reviews
+    assert (found.id, found.role, found.about, found.result, found.error) == (
+        review.id,
+        *("reviewer", review.about, "failed", "overloaded"),
+    )
+    assert found.cost_usd == 1.5 and 0 <= found.seconds < 5
+    assert (await records.overview("req-1")).reviews == []
+    assert await records.spent_today("UTC") == 1.5

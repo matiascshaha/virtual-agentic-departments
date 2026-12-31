@@ -54,6 +54,15 @@ def test_status_shows_each_agent_and_never_counts_an_unknown_cost_as_zero():
     assert render(Overview([], [])) == "Nothing is open, and nothing finished in the last 7 days."
 
 
+def test_status_shows_the_reviews_of_each_pull_request():
+    url = "https://github.com/acme/api/pull/7"
+    reviews = [a_run("reviewer", "failed", 1.0, about=url, error="overloaded"), a_run("reviewer", "done", 2.0, about=url)]
+    lines = render(Overview(OVERVIEW.requests, [BOSS, API], reviews=reviews)).splitlines()
+    assert re.split(r"  +", lines[3]) == ["acme/api/pull/7", "reviewer", "done", "2", "$3.00"]
+    assert "Cost by request: req-1 $0.85, reviews of pull requests $3.00" in lines
+    assert "acme/api/pull/7" in render(Overview([], [], reviews=reviews))
+
+
 def test_status_of_one_request_shows_every_run():
     text = render_request(Overview(OVERVIEW.requests, [BOSS, API]))
     rows = [re.split(r"  +", line) for line in text.splitlines()]

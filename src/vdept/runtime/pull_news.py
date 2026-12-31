@@ -164,7 +164,7 @@ def _rounds(pull: Pull, activity: PullActivity, news: list[News]) -> int:
         return 0
     if any(item.is_round for item in news):
         return pull.failed_rounds + 1
-    is_clean = activity.passing and not activity.failing and not activity.running and not any(t.is_unanswered for t in activity.threads)
+    is_clean = activity.passing and not activity.failing and not activity.running and not any(t.is_open for t in activity.threads)
     return 0 if is_clean else pull.failed_rounds
 
 

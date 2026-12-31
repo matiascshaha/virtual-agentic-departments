@@ -145,6 +145,8 @@ async def test_a_finding_that_its_reviewer_calls_fixed_does_not_hold_the_merge(d
         vd_merges.checks.clear()
         vd_merges.add_check("test", "SUCCESS")
         await reports(rt, request_id, 1)
+        [known] = await rt.records.pulls(request_id)
+        assert known.failed_rounds == 0, "what was fixed starts the count again"
     assert len(working) == 2 and "A bug" in working[1], "it hears about the finding, and not that it is fixed"
     assert on_main(remotes, "a.txt") == "a\nfixed\n"
 

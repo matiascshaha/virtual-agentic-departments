@@ -33,6 +33,9 @@ spec:
       # Kubernetes picks which copy to stop when there is less to do, and it can be one at work. A worker then finishes its task first,
       # in at most this time. What it does not finish is cancelled 30 seconds before the end, saved, and tried again by another copy.
       terminationGracePeriodSeconds: {{ $a.terminationGracePeriodSeconds }}
+      # Linux drops a stop signal for a container's first process until that handles it: a copy told to stop while it started went on, and
+      # took a task. Here the first process is Kubernetes' own. An init such as tini would keep the passwords where the agents can read them.
+      shareProcessNamespace: true
       automountServiceAccountToken: false
       {{- include "vd.pullSecrets" $ | nindent 6 }}
       containers:

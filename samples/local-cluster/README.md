@@ -10,7 +10,7 @@ breaks there breaks here first. It costs nothing but the machine's memory, and C
 | Images | the cloud's registry | a registry in Docker, at `localhost:5001` |
 | Autoscaler | KEDA | KEDA |
 | Postgres | in the cluster, or a managed one with backups | in the cluster, no backups |
-| Secrets | a secret manager, copied in by External Secrets | a secret manager, copied in by [secrets.sh](secrets.sh) |
+| Secrets | a secret manager, copied in by External Secrets | the same, from [Bitwarden](#where-the-secrets-are-kept) |
 | What differs in the settings | a small file of values | [values.yaml](values.yaml) |
 
 What it does not show: a second machine that takes over when the first one dies, x86 images (on a Mac they are Arm), and a cloud's own
@@ -22,7 +22,7 @@ You need Docker and three tools. On macOS: `brew install kind kubectl helm`. Giv
 (Docker Desktop: Settings, Resources; Colima: `colima start --memory 8`).
 
 ```sh
-samples/local-cluster/up.sh     # a cluster named vd, its registry and KEDA. Also after a restart of the computer
+samples/local-cluster/up.sh     # a cluster named vd, its registry, KEDA and External Secrets. Also after a restart of the computer
 ```
 
 Then give the department its [secrets](#where-the-secrets-are-kept), and ship it from its folder. Ship again after every change. Copy `values.yaml`
@@ -35,29 +35,24 @@ vd ship --context kind-vd --values <path>/values.yaml -n <project> --wait
 
 ## Where the secrets are kept
 
-In a secret manager, as in a cloud. The cluster only has a copy. `secrets.sh` makes it from
-[Bitwarden Secrets Manager](https://bitwarden.com/help/secrets-manager-cli/), and needs its command `bws` and `jq`:
+In a secret manager, as in a cloud, and [External Secrets](https://external-secrets.io) copies them into the cluster the same way. Here the
+manager is [Bitwarden Secrets Manager](https://bitwarden.com/products/secrets-manager/). For another one, such as Google's or Vault, make a `ClusterSecretStore` of your own and
+name it in `values.yaml`.
 
-```sh
-kubectl create namespace <project>
-read -s "BWS_ACCESS_TOKEN?Access token of a Bitwarden machine account: "; echo; export BWS_ACCESS_TOKEN
-samples/local-cluster/secrets.sh <project> \
-  <project>-secrets:CLAUDE_CODE_OAUTH_TOKEN \
-  <project>-github-app:VD_GITHUB_APP_ID=<the App's ID>,VD_GITHUB_APP_KEY \
-  slack-token:SLACK_BOT_TOKEN,SLACK_APP_TOKEN
-unset BWS_ACCESS_TOKEN
-```
+1. In Bitwarden, put the secrets in one project, and make a machine account that can read that project and nothing more.
+2. Tell the cluster about it, once. It asks for the account's access token, the only secret you ever type. `bws project list` shows both ids:
 
-Each line is a secret in the cluster and the names of its values in Bitwarden. They are apart because not every pod may read all of them: agents get the first,
-only the pod that renews the GitHub token gets the second (`githubApp.secret` in the values), and only [Slack's pod](../../README.md#slack) the third. Leave
-out what you do not use. The machine account needs to read that Bitwarden project, and nothing more.
+   ```sh
+   samples/local-cluster/bitwarden.sh <organization id> <project id>
+   ```
+3. In your copy of `values.yaml`, `secrets.external` lists the variables and their names in Bitwarden. `keys` is for all agents. `others` is for what only some pods
+   may read: the GitHub App's key, which only the pod that renews the token gets, and Slack's tokens, which only [Slack's pod](../../README.md#slack) gets.
 
-After you change a value in Bitwarden, run it again, then `kubectl -n <project> rollout restart deployment`.
+After you change a value in Bitwarden, the cluster has it within an hour. Pods read it when they start: `kubectl -n <project> rollout restart deployment`.
+If a pod does not start, `kubectl -n <project> get externalsecrets` says what is missing.
 
-Another place to keep them works too: what counts is the secrets in the cluster, and `kubectl create secret` makes them as well
-([Secrets](../../README.md#secrets)). External Secrets, which a cloud uses, can read Bitwarden, but needs another server with a certificate in the cluster, and a
-copy of the access token. For one machine the script does the same with less. The cluster does not encrypt its copy: whoever can use Docker on this machine can
-read it.
+The cluster does not encrypt its copies: whoever can use Docker on this machine can read them. External Secrets calls its support for Bitwarden
+[alpha](https://external-secrets.io/latest/introduction/stability-support/).
 
 ## Use it
 

@@ -37,7 +37,7 @@ HEADER = """\
 # of this one: `vd ship --values my-cluster.yaml`.
 #
 # postgres.enabled: true runs Postgres in the cluster, with a password that nobody has to type; then leave out VD_DATABASE.
-# githubApp.secret: a secret with VD_GITHUB_APP_ID and VD_GITHUB_APP_KEY, to work as a GitHub App; then leave out GH_TOKEN.
+# githubApp: the App's id, and a secret with its VD_GITHUB_APP_KEY, to work as a GitHub App; then leave out GH_TOKEN.
 #
 # Secrets: the agents read ANTHROPIC_API_KEY, VD_DATABASE (and GH_TOKEN) from the secret secrets.name.
 # Either create it once yourself:
@@ -50,7 +50,8 @@ HEADER = """\
 #     provider: {{gcpsm: {{projectID: my-project}}}}
 #     keys: {{ANTHROPIC_API_KEY: anthropic-api-key, VD_DATABASE: vd-database}}
 # `others` does the same for the secrets that not every agent may read, by their names here, such as githubApp.secret:
-#     others: {{{project}-github-app: {{VD_GITHUB_APP_ID: github-app-id, VD_GITHUB_APP_KEY: github-app-key}}}}
+#     others: {{{project}-github-app: {{VD_GITHUB_APP_KEY: github-app-key}}}}
+# `store` in place of `provider` names a store that the cluster has already: {{kind: ClusterSecretStore, name: bitwarden}}
 """
 
 
@@ -91,7 +92,7 @@ def default_values(dept: Department, version: str, registry: str | None) -> dict
         "image": {"registry": registry or "", "version": version, "pullPolicy": "IfNotPresent", "pullSecrets": []},
         "secrets": {
             "name": f"{dept.project.project}-secrets",
-            "external": {"provider": {}, "keys": {}, "others": {}, "refreshInterval": "1h"},
+            "external": {"provider": {}, "store": {}, "keys": {}, "others": {}, "refreshInterval": "1h"},
         },
         "nats": {
             "enabled": True,
@@ -105,7 +106,7 @@ def default_values(dept: Department, version: str, registry: str | None) -> dict
         },
         # Off by default: a department that has a Postgres already names it in its secret.
         "postgres": {"enabled": False, "image": POSTGRES_IMAGE, "storage": "10Gi", "resources": {}},
-        "githubApp": {"secret": "", "resources": {}},
+        "githubApp": {"id": "", "secret": "", "resources": {}},
         "desk": {"resources": {}},
         "keda": {"enabled": True, "pollingInterval": 15, "lagThreshold": 1},
         "agents": agents,

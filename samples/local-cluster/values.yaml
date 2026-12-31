@@ -3,6 +3,18 @@
 image:
   registry: localhost:5001 # what up.sh starts
 
+# The cluster's copy of the secrets comes from Bitwarden, through the store that bitwarden.sh makes: variable: its name in Bitwarden.
+secrets:
+  external:
+    store: {kind: ClusterSecretStore, name: bitwarden}
+    keys:
+      CLAUDE_CODE_OAUTH_TOKEN: CLAUDE_CODE_OAUTH_TOKEN # or ANTHROPIC_API_KEY
+    # Secrets that not every agent may read:
+    # others:
+    #   github-app: {VD_GITHUB_APP_KEY: VD_GITHUB_APP_KEY}
+    #   slack-token: {SLACK_BOT_TOKEN: SLACK_BOT_TOKEN, SLACK_APP_TOKEN: SLACK_APP_TOKEN}
+# githubApp: {id: "123456", secret: github-app}
+
 postgres:
   enabled: true
   storage: 5Gi

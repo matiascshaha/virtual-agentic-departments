@@ -45,13 +45,14 @@ spec:
             {{- include "vd.githubTokenFile" $ | nindent 12 }}
             {{- end }}
           envFrom:
+            # A secret that External Secrets fills is there a moment later: the pod waits for it.
             - secretRef:
                 name: {{ $.Values.secrets.name }}
-                optional: true
+                optional: {{ not $.Values.secrets.external.keys }}
             # Keys only this agent gets. They win over the shared ones, so one agent can have its own GH_TOKEN.
             - secretRef:
                 name: {{ $.Values.project }}-{{ $name }}-secrets
-                optional: true
+                optional: {{ not (hasKey ($.Values.secrets.external.others | default dict) (printf "%s-%s-secrets" $.Values.project $name)) }}
           {{- if $.Values.githubApp.secret }}
           volumeMounts:
             {{- include "vd.githubTokenMount" $ | nindent 12 }}

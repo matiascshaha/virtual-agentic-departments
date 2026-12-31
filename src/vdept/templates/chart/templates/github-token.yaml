@@ -73,6 +73,10 @@ spec:
           command: ["vd", "github-token", "--path", "/dept", "--to-secret", {{ $name | quote }}]
           env:
             {{- include "vd.env" . | nindent 12 }}
+            {{- with .Values.githubApp.id }}
+            - name: VD_GITHUB_APP_ID
+              value: {{ . | int64 | quote }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ .Values.githubApp.secret }}

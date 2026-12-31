@@ -171,7 +171,7 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
             create = " ".join(_kubectl(target, "create", "secret", "generic", app, namespaced=True))
             warnings.append(
                 f"Secret {app!r} is missing, so the agents have no GitHub token until you create it:\n  {create} "
-                "--from-literal=VD_GITHUB_APP_ID=... --from-file=VD_GITHUB_APP_KEY=<the App's .pem file>"
+                "--from-file=VD_GITHUB_APP_KEY=<the App's .pem file>"
             )
     for name, channel in (values.get("channels") or {}).items():
         if channel["secret"] in others:

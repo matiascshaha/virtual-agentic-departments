@@ -35,16 +35,15 @@ jobs:
         env:
           VD_HELM: "1"
       - run: samples/local-cluster/up.sh
-      - name: Install External Secrets, as samples/terraform/gcp does
-        run: >-
-          helm install external-secrets external-secrets --repo https://charts.external-secrets.io --version 3.0.0
-          --namespace external-secrets --create-namespace --kube-context kind-vd --wait
+      # Without a real token it shows that the store is accepted, not that Bitwarden answers.
+      - run: samples/local-cluster/bitwarden.sh 00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000
+        env:
+          BWS_ACCESS_TOKEN: none
       - run: uv run pytest tests/cluster -s
         env:
           VD_CLUSTER: kind-vd
-          VD_ESO: "1"
           VD_KEEP: "1"
       - if: failure()
         run: |
-          kubectl -n vd-cluster-test get pods,events
+          kubectl -n vd-cluster-test get pods,externalsecrets,events
           for pod in $(kubectl -n vd-cluster-test get pods -o name); do echo "== $pod"; kubectl -n vd-cluster-test logs "$pod" --tail=60 || true; done

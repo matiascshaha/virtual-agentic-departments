@@ -560,12 +560,12 @@ approve them, and agents only ever hold a token that ends within an hour.
    it on that organization, on all repositories; an App that another account owns must allow "Any account" for that. Otherwise
    install it on the department's repos only, which must all belong to one account or organization.
 2. Make a private key on the App's page and keep it in a secret store. Whoever has it can act as the App.
-3. **In a cluster**, put both in a secret of their own and name it in `values.yaml`. The chart then runs one pod that has the key and
+3. **In a cluster**, put the key in a secret of its own, and name it and the App's ID in `values.yaml`. The chart then runs one pod that has the key and
    renews the token, which every agent's pod gets as a file. That is all; skip the rest:
 
    ```sh
-   kubectl create secret generic my-dept-github-app --from-literal=VD_GITHUB_APP_ID=... --from-file=VD_GITHUB_APP_KEY=app.pem
-   # values.yaml:  githubApp: {secret: my-dept-github-app}
+   kubectl create secret generic my-dept-github-app --from-file=VD_GITHUB_APP_KEY=app.pem
+   # values.yaml:  githubApp: {id: "123456", secret: my-dept-github-app}
    ```
 
    **Without one**, run this next to the agents, **outside** their containers, with the App's ID in `VD_GITHUB_APP_ID` and the whole
@@ -643,12 +643,13 @@ secrets:
       ANTHROPIC_API_KEY: anthropic-api-key
       GH_TOKEN: github-token
     others:                                       # secrets that not every agent may read, by their names in the cluster
-      my-dept-github-app: {VD_GITHUB_APP_ID: github-app-id, VD_GITHUB_APP_KEY: github-app-key}
+      my-dept-github-app: {VD_GITHUB_APP_KEY: github-app-key}
       slack-token: {SLACK_BOT_TOKEN: slack-bot-token, SLACK_APP_TOKEN: slack-app-token}
     refreshInterval: 1h
 ```
 
-On a [local cluster](samples/local-cluster/#where-the-secrets-are-kept), a small script does this from Bitwarden.
+In place of `provider`, `store: {kind: ClusterSecretStore, name: ...}` uses a store that the cluster has already. A
+[local cluster](samples/local-cluster/#where-the-secrets-are-kept) does that, to read Bitwarden the same way.
 
 External Secrets must be installed in the cluster, with read access to those secrets; the
 [GCP Terraform sample](samples/terraform/gcp/) does both. `vd deploy` stops if `keys` is set

@@ -367,6 +367,22 @@ def test_helm_keeps_secrets_apart_that_not_every_agent_may_read(department):
 
 
 @pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
+def test_helm_reads_from_a_store_that_the_cluster_has(department):
+    """As on a local cluster: samples/local-cluster/bitwarden.sh makes the store."""
+    out, _, _ = generate(department)
+    values = Path(__file__).parent.parent / "samples" / "local-cluster" / "values.yaml"
+    docs = render(out, "--values", str(values), "--set", "githubApp.id=6255848,githubApp.secret=github-app")
+    assert not [name for kind, name in docs if kind == "SecretStore"]
+    external = docs["ExternalSecret", "demo-secrets"]["spec"]
+    assert external["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "bitwarden"}
+    [shared, own] = [one["secretRef"] for one in pod_of(docs, "Deployment", "demo-worker")["containers"][0]["envFrom"]]
+    assert not shared["optional"], "a pod waits for a secret that is on its way, and does not start without it"
+    assert own["optional"]
+    [app] = pod_of(docs, "Deployment", "demo-github-token")["containers"]
+    assert {"name": "VD_GITHUB_APP_ID", "value": "6255848"} in app["env"]
+
+
+@pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
 def test_helm_gives_a_cron_job_the_github_token_only_for_events(department):
     def variables() -> dict[str, list[str]]:
         out, _, _ = generate(department, "--registry", "ghcr.io/me")

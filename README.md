@@ -17,8 +17,9 @@ talk over a message bus, share work through git, and each runs under a dollar ca
 Design docs: [Requirements](docs/requirements.md) and [Design](docs/design.md). The records: [Database design](docs/database.md).
 
 The full department runs on one machine against a NATS server and a Postgres database (milestone 1), and deploys
-to Kubernetes with Helm and KEDA (milestone 2). [Terraform samples](samples/terraform/) create
-the cloud infrastructure on GCP or AWS. People write to it from a terminal or from [Slack](#slack).
+to Kubernetes with Helm and KEDA (milestone 2). That can be [a small cluster on the same machine](samples/local-cluster/), which
+runs the department as a cloud does, or a cloud: [Terraform samples](samples/terraform/) create
+the infrastructure on GCP or AWS. People write to it from a terminal or from [Slack](#slack).
 
 ## Requirements
 
@@ -458,32 +459,49 @@ pushes only some agents.
 ## Deploy to Kubernetes (generate, deploy, ship)
 
 `vd generate` writes one Helm chart for the whole department to `deploy/chart` (R16). It
-validates first. Kubernetes is the only target; for local runs use kind or minikube.
+validates first. Kubernetes is the only target. To run it on your own machine as in the cloud, use the
+[local cluster](samples/local-cluster/): one script starts it, and the chart is the same.
 
 ```sh
 uv run vd generate --registry ghcr.io/you     # Chart.yaml, templates/ and values.yaml
 kubectl create secret generic my-dept-secrets \
-  --from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=... --from-literal=VD_DATABASE=...
-helm upgrade --install my-dept deploy/chart
+  --from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=...
+helm upgrade --install my-dept deploy/chart --set postgres.enabled=true
 ```
 
 The chart has:
-- a Deployment per agent, running its image as that one role
+- a Deployment per agent, running its image as that one role. Each copy is a pod of its own, with its own memory limit, and does
+  one task at a time, so a copy that dies takes no other with it
 - a KEDA `ScaledObject` for each role whose `maxReplicas` is above `minReplicas`, scaling on
   its NATS queue (install KEDA once per cluster)
 - NATS with JetStream in the cluster (or set `nats.enabled: false` and `nats.url` for your own);
   agents wait up to `nats.waitSeconds` (300) for it at startup instead of crashing
+- Postgres in the cluster, with `postgres.enabled: true`. It has one copy and nobody backs it up. To use your own instead, leave it
+  off, as it is at first, and put the URL in the secret as `VD_DATABASE`
+- passwords for both, made up at the first install and kept in the secret `<project>-passwords`. It and the disks stay after
+  `helm uninstall`
+- a pod named `<project>-desk`, which is where you look and write from (below). No agent runs in it
+- a pod that keeps a one-hour token of your [GitHub App](#secrets), with `githubApp.secret`
 - a pod for each channel in `project.yaml`, such as [Slack](#slack)
 - a CronJob for each [schedule](#schedules) in `project.yaml`, and one that runs every 5 minutes if there are [events](#events),
   a [backlog](#backlog) or a [daily limit](#daily-limit)
 - a setup job that creates the tables, streams and role queues (`vd setup`) on every install and upgrade
 
-It does not have Postgres: bring your own and put its URL in the secret as `VD_DATABASE`.
+Write to the department and watch it from your own machine:
+
+```sh
+kubectl exec -it deploy/my-dept-desk -- vd ask "Add a /health endpoint"   # also vd status, vd reply, vd backlog
+kubectl port-forward deploy/my-dept-desk 4280                             # then open http://localhost:4280, the live page
+```
 
 `values.yaml` holds the deployment settings: the registry, the image version and the copies
 and resources per role. Edit it freely: running `vd generate` again keeps your values and
 refreshes only the agents, their queues and the image version. `vd build` and `vd push` read the registry from
 it too.
+
+**One department on several clusters:** put what differs, such as the registry, the memory or the copies, in a small file for each
+and give it to `vd deploy` or `vd ship` with `--values` (as often as you like, the last one wins). It is used on top of `values.yaml`
+and never written into it. See the one for [your own machine](samples/local-cluster/values.yaml).
 
 **Always on or not** is your choice for each agent, with `always_on` in its file. An always-on agent
 starts at `minReplicas: 1`, any other at 0: KEDA starts a copy when a message arrives, which takes
@@ -496,6 +514,11 @@ More than one copy of a manager helps only when there are separate requests or s
 at a time is a given manager and handles its messages in order. KEDA counts messages, not managers, so
 several messages for one manager can start extra copies that have nothing to do.
 
+**Fewer copies, or an upgrade, does not cut a task short.** A worker that is told to stop takes no new task and finishes the one it
+has, within its `terminationGracePeriodSeconds`. If it does not make that, another copy goes on from its saved
+conversation and files. A manager stops at once, and its next copy goes on from there. So `helm uninstall` and
+`kubectl delete namespace` can take as long as the longest task; `kubectl delete pods --all --force` ends it now.
+
 `vd deploy` and `vd ship` are shortcuts on top of `generate` (R18), using your own kube
 context and Helm:
 
@@ -503,28 +526,33 @@ context and Helm:
 uv run vd deploy                              # regenerate the chart, check the cluster, helm upgrade --install
 uv run vd ship --registry ghcr.io/you         # build, push and deploy, all at the same version
 uv run vd deploy -n agents --context kind-dev --wait   # another namespace or cluster; wait until ready
+uv run vd ship --context kind-vd --values local.yaml   # with what differs on that cluster
 ```
 
 Before installing, `vd deploy` stops if a role can scale but KEDA is not in the cluster
 (and prints the command to install it), or if `keda.enabled` is false and an agent's `minReplicas` is 0,
 because nothing would start it. It warns if the `<project>-secrets` secret is
-missing or lacks one of its three keys. The Helm release is named after the project.
+missing or lacks a key that the agents need. The Helm release is named after the project.
 
 ## Secrets
 
-Every agent reads three keys from its environment. That is all the library asks for: where you
+Every agent reads up to three keys from its environment. That is all the library asks for: where you
 keep them is up to you.
 
-- `ANTHROPIC_API_KEY`, for Claude.
+- `ANTHROPIC_API_KEY`, for Claude. In a cluster, `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` works instead, to use a
+  Claude plan.
 - `GH_TOKEN`, for GitHub, unless you use a GitHub App (below). The images set git up to use it, through `gh`, so agents clone
   private repos, push branches and open pull requests with it (R23). On your own
   machine, `vd run` uses your normal git login instead.
-- `VD_DATABASE`, the Postgres URL, such as `postgresql://user:password@host:5432/vd`. **Not safe with
-  real data yet:** agents run shell commands in the same container, so they can read this password (R48).
+- `VD_DATABASE`, the Postgres URL, such as `postgresql://user:password@host:5432/vd`. Not needed with `postgres.enabled`.
+
+**What agents can read.** They run shell commands in the same container as VD. VD takes the passwords of Postgres and NATS out of
+its environment before it starts an agent (so set them there, not with `--database` or `--nats`), and on Linux no other process of that user can look into VD's (R48). So an agent
+cannot change the records or send messages as another one. It can read its Claude key and its GitHub token, because it works
+with them. On macOS without containers, an agent can read the passwords too.
 
 **As a GitHub App (R54).** Pushes and pull requests then show up as the App instead of a person, who can review and
-approve them, and agents only ever hold a token that ends within an hour. This works on your own machine; the Helm chart
-does not run it yet.
+approve them, and agents only ever hold a token that ends within an hour.
 
 1. [Create a GitHub App](https://github.com/settings/apps/new) with the webhook off and these repository permissions:
    Contents, Issues and Pull requests read and write; Actions, Checks and Commit statuses read-only. With `github_org`, add
@@ -532,7 +560,15 @@ does not run it yet.
    it on that organization, on all repositories; an App that another account owns must allow "Any account" for that. Otherwise
    install it on the department's repos only, which must all belong to one account or organization.
 2. Make a private key on the App's page and keep it in a secret store. Whoever has it can act as the App.
-3. Run this next to the agents, **outside** their containers, with the App's ID in `VD_GITHUB_APP_ID` and the whole
+3. **In a cluster**, put the key in a secret of its own, and name it and the App's ID in `values.yaml`. The chart then runs one pod that has the key and
+   renews the token, which every agent's pod gets as a file. That is all; skip the rest:
+
+   ```sh
+   kubectl create secret generic my-dept-github-app --from-file=VD_GITHUB_APP_KEY=app.pem
+   # values.yaml:  githubApp: {id: "123456", secret: my-dept-github-app}
+   ```
+
+   **Without one**, run this next to the agents, **outside** their containers, with the App's ID in `VD_GITHUB_APP_ID` and the whole
    private key in `VD_GITHUB_APP_KEY`. It keeps a token for the repos in project.yaml, or for `github_org` and nothing else, in a file, and replaces it every
    half hour. With `github_org` it also creates the repos that managers ask for, and needs `--nats` or `VD_NATS` for that, like `vd run`:
 
@@ -606,12 +642,18 @@ secrets:
     keys:                                         # variable: its name in the secret manager
       ANTHROPIC_API_KEY: anthropic-api-key
       GH_TOKEN: github-token
+    others:                                       # secrets that not every agent may read, by their names in the cluster
+      my-dept-github-app: {VD_GITHUB_APP_KEY: github-app-key}
+      slack-token: {SLACK_BOT_TOKEN: slack-bot-token, SLACK_APP_TOKEN: slack-app-token}
     refreshInterval: 1h
 ```
 
+In place of `provider`, `store: {kind: ClusterSecretStore, name: ...}` uses a store that the cluster has already. A
+[local cluster](samples/local-cluster/#where-the-secrets-are-kept) does that, to read Bitwarden the same way.
+
 External Secrets must be installed in the cluster, with read access to those secrets; the
 [GCP Terraform sample](samples/terraform/gcp/) does both. `vd deploy` stops if `keys` is set
-but External Secrets is missing, and warns if `keys` leaves out one of the three. A changed key
+but External Secrets is missing, and warns if `keys` leaves out one that the agents need. A changed key
 is copied in within `refreshInterval`, and the agents pick it up when their pods next start.
 
 ## How a request flows
@@ -681,6 +723,8 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `git.py` | Git workspaces: clone, sync and push |
 | `github.py` | Pull requests on GitHub, through `gh` |
 | `github_app.py` | One-hour tokens from a GitHub App, for `vd github-token` |
+| `passwords.py` | Keeping the passwords of Postgres and NATS from the agents' shells |
+| `cluster.py` | Writing a Kubernetes secret from inside the cluster |
 | `files.py` | Writing a file in one step |
 | `department/` | Load and check a department, its environments, routes and relationships, and compile the agent registry |
 | `messages/` | The message envelope and subject names |
@@ -697,8 +741,14 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 ```sh
 uv run pytest                           # in memory, and on real NATS and Postgres (skipped without Docker or Postgres)
 VD_LIVE=1 uv run pytest tests/test_claude_harness.py   # one real Claude task (costs money)
+VD_HELM=1 uv run pytest tests/test_chart.py             # the chart, with Helm
+VD_CLUSTER=kind-vd uv run pytest tests/cluster -s       # the whole department on a real cluster, 5 minutes, $0
 uv run ruff check src tests && uv run ruff format --check src tests
 ```
+
+The cluster test uses [samples/local-cluster](samples/local-cluster/), with stand-ins for Claude and GitHub only. It ships a department,
+kills a worker in the middle of its task, then the database, the bus and every agent at once, and checks that the
+request is finished anyway, with no finished step repeated. It runs on GitHub when a pull request changes what a cluster gets.
 
 ## Evals
 

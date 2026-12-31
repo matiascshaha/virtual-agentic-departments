@@ -4,6 +4,7 @@
 the infrastructure a virtual department runs on. Copy one, read it, and change it for your
 own account. `vd` never runs Terraform. Terraform builds the infrastructure, which rarely
 changes. `vd ship` puts the department on it with Helm, which you do whenever an agent changes.
+To try the same chart on your own machine first, for free, see [local-cluster](../local-cluster/).
 
 | | [GCP](gcp/) | [AWS](aws/) |
 |---|---|---|
@@ -12,6 +13,7 @@ changes. `vd ship` puts the department on it with Helm, which you do whenever an
 | Autoscaler | KEDA (Helm) | KEDA (Helm) |
 | Agents' keys | Secret Manager, copied in by External Secrets (Helm) | a secret you create with `kubectl` |
 | Message bus | NATS inside the cluster, from the department's chart | the same |
+| Database | Postgres inside the cluster, from the chart, without backups. For work you cannot lose, use Cloud SQL | the same; use RDS |
 
 Neither sample creates a managed message bus yet. The library has only the NATS bus, so both
 use the NATS server the department's chart runs. The Pub/Sub bus (R11) will come later. Agents'
@@ -47,12 +49,11 @@ eval "$(terraform output -raw docker_login)"
 
 **On GCP**, the sample makes an empty Secret Manager secret for each of the agents' keys
 (`secrets` in `terraform.tfvars`) and installs External Secrets with read access to them.
-Add each value once. Then put the `secrets_values` block under `secrets:` in the
-department's `deploy/chart/values.yaml`:
+Add each value once. Then save what differs on this cluster in a file for `vd ship --values`:
 
 ```sh
 terraform output add_secret_values    # one command per key; each asks for the value without echoing it
-terraform output -raw secrets_values  # the block for values.yaml
+terraform output -raw values > <department>/gcp.yaml   # the registry, the secrets and Postgres. No secret is in it
 ```
 
 Terraform never sees the values, so they are not in its state.
@@ -70,9 +71,13 @@ The key is a Kubernetes Secret, which is base64-encoded, not encrypted. GKE encr
 storage at rest by default, and EKS encrypts it with a KMS key managed by AWS. Anyone with
 `kubectl` access to that namespace can still read it.
 
-Ship the department from its folder:
+Ship the department from its folder. On an Arm Mac, build for the cloud's x86 machines first with
+`export DOCKER_DEFAULT_PLATFORM=linux/amd64`:
 
 ```sh
+# GCP
+vd ship --values gcp.yaml --context "$(terraform -chdir=<sample folder> output -raw kube_context)" -n <project> --wait
+# AWS: set postgres.enabled to true in deploy/chart/values.yaml, or put VD_DATABASE in the secret
 vd ship --registry "$(terraform -chdir=<sample folder> output -raw registry)" \
         --context "$(terraform -chdir=<sample folder> output -raw kube_context)" -n <project> --wait
 ```

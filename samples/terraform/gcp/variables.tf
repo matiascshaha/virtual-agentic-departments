@@ -38,5 +38,5 @@ variable "secrets" {
 variable "external_secrets_version" {
   description = "The External Secrets Helm chart version. It copies the secrets into the cluster."
   type        = string
-  default     = "2.15.0"
+  default     = "3.0.0"
 }

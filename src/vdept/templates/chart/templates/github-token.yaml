@@ -1,0 +1,87 @@
+{{- /* The department as a GitHub App (R54): one pod holds the App's private key, and keeps a one-hour token in a secret that the agents'
+       pods mount. It also creates the repos that managers ask for (R52). No agent runs in it. */}}
+{{- if .Values.githubApp.secret }}
+{{- $name := printf "%s-github-token" .Values.project }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "vd.labels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "vd.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "vd.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ $name | quote }}]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "vd.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "vd.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "vd.labels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ $name }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- include "vd.pullSecrets" . | nindent 6 }}
+      containers:
+        - name: github-token
+          image: {{ include "vd.image" (list . (include "vd.manager" .)) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["vd", "github-token", "--path", "/dept", "--to-secret", {{ $name | quote }}]
+          env:
+            {{- include "vd.env" . | nindent 12 }}
+            {{- with .Values.githubApp.id }}
+            - name: VD_GITHUB_APP_ID
+              value: {{ . | int64 | quote }}
+            {{- end }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.githubApp.secret }}
+          {{- with .Values.githubApp.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

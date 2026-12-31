@@ -23,6 +23,7 @@ from .department.config import NAME_RE, NAME_RULE, AgentSpec, ConfigError, load_
 from .git import GitError
 from .messages.envelope import Envelope
 from .messages.naming import Names
+from .passwords import keep_from_agents, without_password
 from .records.local import PORT as DATABASE_PORT
 from .records.local import NoPostgres, local_url, start_postgres, stop_postgres, wait_until_ready
 
@@ -197,20 +198,24 @@ NamespaceOpt = typer.Option(None, "--namespace", "-n", help="Kubernetes namespac
 ContextOpt = typer.Option(None, "--context", help="kube context (the cluster). Default: the current one.")
 WaitOpt = typer.Option(False, "--wait", help="Wait until every agent is ready (helm --wait).")
 TimeoutOpt = typer.Option("5m", "--timeout", help="How long --wait waits, such as 5m.")
+ValuesOpt = typer.Option(
+    None, "--values", "-f", exists=True, dir_okay=False, resolve_path=True,
+    help="A cluster's own settings, on top of the chart's values.yaml (repeatable). Its image.registry is where the images go.",
+)  # fmt: skip
 ChartOpt = typer.Option(None, "--out", "-o", help="Where the chart goes. Default: deploy/chart in the department.")
 
 
-def _deploy(dept, registry: str | None, version: str | None, out: Path | None, target, wait: bool, timeout: str) -> None:
+def _deploy(dept, registry: str | None, version: str | None, out: Path | None, target, wait: bool, timeout: str, files: list[Path]) -> None:
     from .deploy import chart, helm
 
     chart_dir = _write_chart(dept, registry, version, out)
-    values = chart.read_values(chart_dir) or {}
+    values = chart.with_changes(chart.read_values(chart_dir) or {}, chart.read_files(files))
     try:
         for warning in helm.preflight(values, target):
             typer.secho(f"warning  {warning}", fg="yellow")
         release = dept.project.project
         typer.echo(f"Installing {release} with Helm")
-        helm.install(release, chart_dir, target, wait, timeout)
+        helm.install(release, chart_dir, target, wait, timeout, files)
     except helm.DeployError as e:
         _fail(str(e))
     where = " ".join(
@@ -231,13 +236,14 @@ def deploy(
     context: str = ContextOpt,
     wait: bool = WaitOpt,
     timeout: str = TimeoutOpt,
+    values: list[Path] = ValuesOpt,
     out: Path = ChartOpt,
 ) -> None:
     """Regenerate the chart and install it with Helm (R18). A convenience: `vd generate` is the canonical step."""
     from .deploy.helm import Target
 
     dept, _ = _validated(path)
-    _deploy(dept, registry, version, out, Target(namespace, context), wait, timeout)
+    _deploy(dept, registry, version, out, Target(namespace, context), wait, timeout, values or [])
 
 
 @app.command()
@@ -249,16 +255,20 @@ def ship(
     context: str = ContextOpt,
     wait: bool = WaitOpt,
     timeout: str = TimeoutOpt,
+    values: list[Path] = ValuesOpt,
     out: Path = ChartOpt,
 ) -> None:
     """Build, push and deploy in one go (R18), all at the same version."""
     from .deploy import images
-    from .deploy.chart import registry_from_values
+    from .deploy.chart import read_files, registry_from_values, registry_in
     from .deploy.helm import Target
 
     dept, _ = _validated(path)
+    theirs = registry_in(read_files(values or []))
+    if registry and theirs:
+        _fail("Both --registry and image.registry in a --values file say where the images go. Leave one out.")
     try:
-        reg = images.resolve_registry(registry, registry_from_values(dept.root, out.resolve() if out else None))
+        reg = images.resolve_registry(registry or theirs, registry_from_values(dept.root, out.resolve() if out else None))
         if reg is None:
             _fail("No registry set, and the cluster needs one to pull from. Pass --registry (for example ghcr.io/you) or set VD_REGISTRY.")
         ver = images.image_version(dept.root, version)
@@ -267,7 +277,8 @@ def ship(
     except images.ImageError as e:
         _fail(str(e))
     typer.secho(f"Built and pushed {len(dept.agents)} image(s) at version {ver}.", fg="green")
-    _deploy(dept, reg, ver, out, Target(namespace, context), wait, timeout)
+    # A cluster's own registry stays in its file: values.yaml is for all of them.
+    _deploy(dept, None if theirs else reg, ver, out, Target(namespace, context), wait, timeout, values or [])
 
 
 @app.command()
@@ -289,7 +300,7 @@ def setup(path: Path = PathArg, nats_url: str = NatsOpt, database: str = Databas
                 await backend.bus.ensure_consumer(q.subject, q.consumer)
                 count += 1
         await backend.close()
-        typer.secho(f"OK: tables, streams, buckets and {count} role queues ready on {nats_url}.", fg="green")
+        typer.secho(f"OK: tables, streams, buckets and {count} role queues ready on {without_password(nats_url)}.", fg="green")
 
     asyncio.run(main())
 
@@ -320,6 +331,7 @@ async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None
     except ConfigError as e:
         _fail(str(e))
     backend = await _connect(nats_url, database, Names(project.project))
+    keep_from_agents()
     work = workdir or Path(tempfile.mkdtemp(prefix="vdept-"))
     try:
         rt = load_runtime(root, backend, ClaudeHarness(), work)
@@ -355,9 +367,12 @@ async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None
         except GitError as e:  # the agents try again, and report it
             typer.secho(f"warning  {e}", fg="yellow")
     typer.echo(
-        f"Running {', '.join(roles or rt.agents)}, at most {most} agents at once, on {nats_url}. Workspaces in {work}. Ctrl-C to stop."
+        f"Running {', '.join(roles or rt.agents)}, at most {most} agents at once, on {without_password(nats_url)}. Workspaces in {work}. Ctrl-C to stop."
     )
     await stop.wait()
+    if seconds := _seconds("VD_STOP_WAIT"):
+        typer.echo("Stopping: no new task starts, and one at work gets time to finish.")
+        await asyncio.wait(tasks, timeout=seconds)
     typer.echo("Stopping: open work stays in the records and resumes on the next run.")
     for t in tasks:
         t.cancel()
@@ -365,16 +380,16 @@ async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None
     await backend.close()
 
 
-def _nats_wait() -> float:
-    """How long to wait for NATS and Postgres to come up: VD_NATS_WAIT seconds. 0 (the default) fails at once.
+def _seconds(variable: str) -> float:
+    """How long to wait for something, 0 by default. The chart sets both of these:
 
-    In a cluster the agents can start before they are ready; the chart sets this so they
-    wait instead of crashing and restarting.
+    VD_NATS_WAIT, for NATS and Postgres to come up: in a cluster the agents can start before they are ready.
+    VD_STOP_WAIT, for the task at work when this copy is told to stop: a cluster with less to do stops any copy, not one that is idle.
     """
     try:
-        return max(0.0, float(os.environ.get("VD_NATS_WAIT") or 0))
+        return max(0.0, float(os.environ.get(variable) or 0))
     except ValueError:
-        _fail(f"VD_NATS_WAIT must be a number of seconds, not {os.environ['VD_NATS_WAIT']!r}.")
+        _fail(f"{variable} must be a number of seconds, not {os.environ[variable]!r}.")
 
 
 async def _connect(nats_url: str, database: str, names: Names):
@@ -382,7 +397,7 @@ async def _connect(nats_url: str, database: str, names: Names):
     from .records.postgres import RecordsUnavailable, open_records
 
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + _nats_wait()
+    deadline = loop.time() + _seconds("VD_NATS_WAIT")
     delay, records = 1.0, None
     while True:
         try:
@@ -393,7 +408,7 @@ async def _connect(nats_url: str, database: str, names: Names):
                 if records:
                     await records.aclose()
                 _fail(str(e))
-            typer.echo(f"Waiting for {f'NATS at {nats_url}' if records else 'Postgres'} ...", err=True)
+            typer.echo(f"Waiting for {f'NATS at {without_password(nats_url)}' if records else 'Postgres'} ...", err=True)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 10.0)
 
@@ -584,19 +599,24 @@ def slack(path: Path = PathArg, nats_url: str = NatsOpt, database: str = Databas
 
 @app.command("github-token")
 def github_token(
-    to: Path = typer.Option(..., resolve_path=True, help="File to keep the token in. Give containers its folder, read-only."),
+    to: Path = typer.Option(None, resolve_path=True, help="File to keep the token in. Give containers its folder, read-only."),
+    to_secret: str = typer.Option(None, help="In a cluster instead: the Kubernetes secret to keep the token in. The chart does this."),
     path: Path = PathArg,
     nats_url: str = NatsOpt,
 ) -> None:
-    """Work as a GitHub App (R54): keep a fresh one-hour token for the project's repos in a file, until stopped. With github_org it also
+    """Work as a GitHub App (R54): keep a fresh one-hour token for the project's repos in one place, until stopped. With github_org it also
     creates the repos that managers ask for (R52)."""
     from .backends.nats import answer_forever
+    from .cluster import ClusterSecret
     from .github import github_name
     from .github_app import APP_ID, APP_KEY, App, GitHubAppError, answer_new_repo, create_context_repo, renew_forever, write_token
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if missing := [name for name in (APP_ID, APP_KEY) if not os.environ.get(name)]:
         _fail(f"Set {' and '.join(missing)}: the GitHub App's ID, and a private key made on the App's page.")
+    if (to is None) == (to_secret is None):
+        _fail("Say where to keep the token: --to a file, or --to-secret in a cluster.")
+    place = to or ClusterSecret(to_secret)
     try:
         project = load_project(path.resolve())
     except ConfigError as e:
@@ -608,23 +628,24 @@ def github_token(
 
     async def main() -> None:
         try:
-            to.parent.mkdir(parents=True, exist_ok=True)
-            await write_token(github_app, repos, to, org=org)
+            if to:
+                to.parent.mkdir(parents=True, exist_ok=True)
+            await write_token(github_app, repos, place, org=org)
         except (GitHubAppError, OSError) as e:
             _fail(str(e))
         covered = f"what the App is installed on in github.com/{org}" if org else ", ".join(repos)
-        typer.echo(f"The token for {covered} is in {to}, and is replaced every half hour. Ctrl-C to stop.")
-        renewing = renew_forever(github_app, repos, to, org=org)
+        typer.echo(f"The token for {covered} is in {to or f'the secret {to_secret}'}, and is replaced every half hour. Ctrl-C to stop.")
+        renewing = renew_forever(github_app, repos, place, org=org)
         if not org:
             return await renewing
         if project.context_repo not in {repo.name for repo in project.repos}:
             try:
                 if await create_context_repo(github_app, org, project.context_repo):
                     typer.echo(f"Created the private repo {project.context_repo} for the agents' plans.")
-                    await write_token(github_app, repos, to, org=org)
+                    await write_token(github_app, repos, place, org=org)
             except (GitHubAppError, OSError) as e:
                 typer.echo(f"VD cannot create repos in github.com/{org}: {e}", err=True)
-        answer = partial(answer_new_repo, app=github_app, org=org, file=to)
+        answer = partial(answer_new_repo, app=github_app, org=org, to=place)
         await asyncio.gather(renewing, answer_forever(nats_url, Names(project.project).new_repos, answer))
 
     with contextlib.suppress(KeyboardInterrupt):
@@ -664,11 +685,20 @@ def watch(
     from .records.postgres import RecordsUnavailable, open_records
 
     async def main() -> None:
-        try:
-            names = [load_project(folder.resolve()).project for folder in path]
-            projects = {project: await open_records(database, Names(project).schema, only_look=True) for project in dict.fromkeys(names)}
-        except (ConfigError, RecordsUnavailable) as e:
-            _fail(str(e))
+        deadline = asyncio.get_running_loop().time() + _seconds("VD_NATS_WAIT")
+        projects = {}
+        for folder in path:
+            try:
+                project = load_project(folder.resolve()).project
+                while project not in projects:
+                    try:
+                        projects[project] = await open_records(database, Names(project).schema, only_look=True)
+                    except RecordsUnavailable:
+                        if asyncio.get_running_loop().time() > deadline:
+                            raise
+                        await asyncio.sleep(2)
+            except (ConfigError, RecordsUnavailable) as e:
+                _fail(str(e))
         try:
             server = await serve(projects, port, name or ())
         except OSError as e:

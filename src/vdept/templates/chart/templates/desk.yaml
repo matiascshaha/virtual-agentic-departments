@@ -1,0 +1,36 @@
+{{- /* Where the person looks and writes from their own machine: the live page (R36), and `vd ask` and `vd status` with `kubectl exec`.
+       It answers only inside its pod, so `kubectl port-forward` is the way in. No agent runs in it. */}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.project }}-desk
+  labels:
+    {{- include "vd.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ .Values.project }}-desk
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.project }}-desk
+  template:
+    metadata:
+      labels:
+        {{- include "vd.labels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ .Values.project }}-desk
+    spec:
+      hostname: desk  # `vd reply` finds the latest request by the computer it was sent from, also after this pod was replaced
+      automountServiceAccountToken: false
+      {{- include "vd.pullSecrets" . | nindent 6 }}
+      containers:
+        - name: desk
+          image: {{ include "vd.image" (list . (include "vd.manager" .)) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["vd", "watch", "--path", "/dept"]
+          env:
+            {{- include "vd.env" . | nindent 12 }}
+            {{- include "vd.database" . | nindent 12 }}
+          {{- with .Values.desk.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}

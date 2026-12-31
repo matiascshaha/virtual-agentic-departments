@@ -23,10 +23,12 @@ from nats.js.api import (
 from nats.js.errors import BadRequestError, NotFoundError
 
 from ..messages.naming import Names
+from ..passwords import without_password
 from ..records.base import Records
 from .base import Backend, NobodyAnswers
 
 ACK_WAIT_SECONDS = 60.0
+CONNECT_SECONDS = 15.0
 log = logging.getLogger("vdept")
 DAY = 24 * 3600
 
@@ -176,9 +178,15 @@ async def _log_error(e: Exception) -> None:
 async def nats_backend(url: str, names: Names, records: Records, ack_wait: float = ACK_WAIT_SECONDS) -> Backend:
     """Connect, create every stream (the one-time setup step), and return the backend."""
     if not await _reachable(url):
-        raise BackendUnavailable(f"Cannot reach NATS at {url}. Start one with `vd dev-server`, or pass --nats / set VD_NATS.")
+        raise BackendUnavailable(
+            f"Cannot reach NATS at {without_password(url)}. Start one with `vd dev-server`, or pass --nats / set VD_NATS."
+        )
     # Once connected, keep reconnecting for as long as it takes: runners are long-lived.
-    nc = await nats.connect(url, name=f"vdept-{names.project}", drain_timeout=5, max_reconnect_attempts=-1, error_cb=_log_error)
+    connecting = nats.connect(url, name=f"vdept-{names.project}", drain_timeout=5, max_reconnect_attempts=-1, error_cb=_log_error)
+    try:
+        nc = await asyncio.wait_for(connecting, CONNECT_SECONDS)  # with a wrong password it would try forever
+    except TimeoutError as e:
+        raise BackendUnavailable(f"NATS at {without_password(url)} does not let VD in. Check the user and the password in VD_NATS.") from e
     js = nc.jetstream()
     bus = NatsBus(nc, js, names, ack_wait=ack_wait)
     await bus.setup()

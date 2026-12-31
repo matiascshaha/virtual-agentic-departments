@@ -144,6 +144,19 @@ def test_preflight_names_the_keys_a_secret_manager_does_not_fill(cluster):
     assert "secrets.external.keys" in warning and "no GH_TOKEN" in warning
 
 
+def test_preflight_takes_the_github_and_slack_secrets_from_the_manager_too(cluster):
+    cluster.slack_secret = False
+    settings = values(
+        external={**GCP_SECRETS, "others": {"slack-token": {"SLACK_BOT_TOKEN": "bot"}, "demo-app": {"VD_GITHUB_APP_KEY": "key"}}}
+    )
+    settings |= {"githubApp": {"secret": "demo-app"}, "channels": {"slack": {"secret": "slack-token"}}}
+    assert helm.preflight(settings, Target()) == []
+    settings["secrets"]["external"]["keys"] = {}
+    cluster.eso = False
+    with pytest.raises(DeployError, match="slack-token, demo-app from a secret manager"):
+        helm.preflight(settings, Target())
+
+
 def test_preflight_reports_an_unreachable_cluster(cluster):
     cluster.reachable = False
     with pytest.raises(DeployError, match="connection refused"):
@@ -196,6 +209,38 @@ def test_ship_builds_pushes_and_deploys_one_version(department, cluster, monkeyp
     values = yaml.safe_load((department / "deploy" / "chart" / "values.yaml").read_text())
     assert values["image"] == {**values["image"], "registry": "ghcr.io/me", "version": "v7"}
     assert len(cluster.helm()) == 1
+
+
+def test_a_clusters_own_file_says_where_its_images_go_and_stays_out_of_values_yaml(department, cluster, monkeypatch, tmp_path):
+    steps, mac, more = [], tmp_path / "mac.yaml", tmp_path / "more.yaml"
+    mac.write_text("image: {registry: 'localhost:5001'}\npostgres: {enabled: true}\n")
+    more.write_text("agents: {worker: {maxReplicas: 2}}\n")
+    monkeypatch.setenv("VD_REGISTRY", "ghcr.io/me")
+    monkeypatch.setattr(images, "build", lambda dept, ver, reg, **kw: steps.append(reg) or [])
+    monkeypatch.setattr(images, "push", lambda dept, ver, reg, **kw: steps.append(reg) or [])
+    cluster.secret_keys = ["ANTHROPIC_API_KEY", "GH_TOKEN"]
+    ship = ["ship", "-p", str(department), "--version", "v7", "--values", str(mac), "-f", str(more)]
+    result = CliRunner().invoke(app, ship)
+    assert result.exit_code == 0, result.output
+    assert steps == ["localhost:5001"] * 2 and "warning" not in result.output
+    [helm] = cluster.helm()
+    assert helm[5:9] == ["--values", str(mac), "--values", str(more)], "in this order: the last one wins"
+    values = yaml.safe_load((department / "deploy" / "chart" / "values.yaml").read_text())
+    assert values["image"]["registry"] == "ghcr.io/me" and not values["postgres"]["enabled"]
+
+    result = CliRunner().invoke(app, [*ship, "--registry", "ghcr.io/me"])
+    assert result.exit_code == 1 and "Leave one out" in result.output
+
+
+def test_preflight_asks_only_for_the_keys_that_the_chart_does_not_make(cluster):
+    cluster.secret_keys = [helm.PLAN_TOKEN]
+    made = values() | {"postgres": {"enabled": True}, "githubApp": {"secret": "slack-token"}}
+    assert helm.preflight(made, Target()) == []
+    cluster.slack_secret = False  # it stands for any other secret
+    [warning] = helm.preflight(made, Target())
+    assert "no GitHub token until you create it" in warning
+    cluster.secret = False
+    assert "no ANTHROPIC_API_KEY. Create it" in helm.preflight(made, Target())[0]
 
 
 def test_ship_stops_when_the_build_fails(department, cluster, monkeypatch):

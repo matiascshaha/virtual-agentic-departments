@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 KEDA_CRD = "scaledobjects.keda.sh"
+PLAN_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"  # Claude Code signs in with this too, instead of ANTHROPIC_API_KEY
 # What the agents read from the department's secret, and what goes wrong without it.
 SECRET_KEYS = {
     "ANTHROPIC_API_KEY": "the agents cannot reach Claude",
@@ -74,6 +75,19 @@ def never_run(values: dict[str, Any]) -> list[str]:
     return [name for name, a in agents if int(a.get("minReplicas", 0)) == 0 and int(a.get("maxReplicas", 0)) > 0]
 
 
+def needed_keys(values: dict[str, Any]) -> list[str]:
+    """What the department's secret has to hold. The chart makes the rest itself, when values.yaml says so."""
+    made = {
+        "VD_DATABASE": (values.get("postgres") or {}).get("enabled"),
+        "GH_TOKEN": (values.get("githubApp") or {}).get("secret"),
+    }
+    return [key for key in SECRET_KEYS if not made.get(key)]
+
+
+def _missing(needed: Sequence[str], found: Collection[str]) -> list[str]:
+    return [key for key in needed if key not in found and not (key == "ANTHROPIC_API_KEY" and PLAN_TOKEN in found)]
+
+
 def _kubectl(target: Target, *args: str, namespaced: bool = False) -> list[str]:
     cmd = ["kubectl"]
     if target.kube_context:
@@ -114,14 +128,16 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
     secrets = values.get("secrets") or {}
     secret = secrets.get("name")
     external = (secrets.get("external") or {}).get("keys") or {}
+    others = (secrets.get("external") or {}).get("others") or {}
+    if (external or others) and not _has_crd(run, target, ESO_CRD):
+        names = ", ".join([secret] * bool(external) + list(others))
+        raise DeployError(
+            f"values.yaml fills {names} from a secret manager (secrets.external), which needs External Secrets "
+            f"in the cluster. Install it once:\n  {ESO_INSTALL}"
+        )
     if external:
         # External Secrets creates the secret after the install, so only its key list can be checked.
-        if not _has_crd(run, target, ESO_CRD):
-            raise DeployError(
-                f"values.yaml fills {secret!r} from a secret manager (secrets.external), which needs External Secrets "
-                f"in the cluster. Install it once:\n  {ESO_INSTALL}"
-            )
-        missing = [key for key in SECRET_KEYS if key not in external]
+        missing = _missing(needed_keys(values), external)
         if missing:
             warnings.append(
                 f"secrets.external.keys in values.yaml has no {' or '.join(missing)}: {'; '.join(SECRET_KEYS[k] for k in missing)}."
@@ -136,18 +152,30 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
         if listed.returncode == 0:
             lines = listed.stdout.split()
             create = " ".join(_kubectl(target, "create", "secret", "generic", secret, namespaced=True))
+            needed = needed_keys(values)
             if not lines:
                 warnings.append(
-                    f"Secret {secret!r} is missing, so the agents have no ANTHROPIC_API_KEY, GH_TOKEN or VD_DATABASE. Create it "
+                    f"Secret {secret!r} is missing, so the agents have no {' or '.join(needed)}. Create it "
                     f"(see the README's 'Secrets' section to keep the values out of your shell history):\n  {create} "
-                    "--from-literal=ANTHROPIC_API_KEY=... --from-literal=GH_TOKEN=... --from-literal=VD_DATABASE=...\n"
+                    f"{' '.join(f'--from-literal={key}=...' for key in needed)}\n"
                     "Or fill it from a secret manager with secrets.external in values.yaml."
                 )
             else:
-                missing = [key for key in SECRET_KEYS if key not in lines[1:]]
+                missing = _missing(needed, lines[1:])
                 if missing:
                     warnings.append(f"Secret {secret!r} has no {' or '.join(missing)}: {'; '.join(SECRET_KEYS[k] for k in missing)}.")
+    app = (values.get("githubApp") or {}).get("secret")
+    if app and app not in others:
+        found = run(_kubectl(target, "get", "secret", app, "--ignore-not-found", "--output", "name", namespaced=True))
+        if found.returncode == 0 and not found.stdout.strip():
+            create = " ".join(_kubectl(target, "create", "secret", "generic", app, namespaced=True))
+            warnings.append(
+                f"Secret {app!r} is missing, so the agents have no GitHub token until you create it:\n  {create} "
+                "--from-file=VD_GITHUB_APP_KEY=<the App's .pem file>"
+            )
     for name, channel in (values.get("channels") or {}).items():
+        if channel["secret"] in others:
+            continue
         found = run(_kubectl(target, "get", "secret", channel["secret"], "--ignore-not-found", "--output", "name", namespaced=True))
         if found.returncode == 0 and not found.stdout.strip():
             create = " ".join(_kubectl(target, "create", "secret", "generic", channel["secret"], namespaced=True))
@@ -158,8 +186,12 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
     return warnings
 
 
-def helm_command(release: str, chart: Path, target: Target, wait: bool = False, timeout: str = "5m") -> list[str]:
+def helm_command(
+    release: str, chart: Path, target: Target, wait: bool = False, timeout: str = "5m", values: Sequence[Path] = ()
+) -> list[str]:
     cmd = ["helm", "upgrade", "--install", release, str(chart)]
+    for file in values:
+        cmd += ["--values", str(file)]
     if target.namespace:
         cmd += ["--namespace", target.namespace, "--create-namespace"]
     if target.kube_context:
@@ -169,8 +201,16 @@ def helm_command(release: str, chart: Path, target: Target, wait: bool = False, 
     return cmd
 
 
-def install(release: str, chart: Path, target: Target, wait: bool = False, timeout: str = "5m", run: Run | None = None) -> None:
+def install(
+    release: str,
+    chart: Path,
+    target: Target,
+    wait: bool = False,
+    timeout: str = "5m",
+    values: Sequence[Path] = (),
+    run: Run | None = None,
+) -> None:
     run = run or run_streaming
-    result = run(helm_command(release, chart, target, wait, timeout))
+    result = run(helm_command(release, chart, target, wait, timeout, values))
     if result.returncode != 0:
         raise DeployError(f"helm upgrade --install failed with exit code {result.returncode}.")

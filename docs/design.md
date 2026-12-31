@@ -593,9 +593,13 @@ refuses unless the criteria pass (R33) and every pull request of the scope is me
 
 Related decisions include [D06](#d06), [D07](#d07), [D09](#d09), [D11](#d11), [D25](#d25), [D26](#d26).
 
-**Locally, the department runs in one process.** `vd dev-server` starts NATS, which
-answers only on that machine because it has no password. `vd run` starts every agent, and `vd ask`
+**On one machine, the department can run in one process.** `vd dev-server` starts NATS and Postgres, which
+answer only on that machine because they have no password. `vd run` starts every agent, and `vd ask`
 sends a request. The cluster runs the same code; only where it runs changes.
+
+**Or it runs on a cluster on that machine, as in a cloud.** One script in [samples/local-cluster](../samples/local-cluster/) starts it
+with kind. The images, the chart and what happens when a pod dies are the same as in a cloud. What differs is one small file of
+values, for the registry, the memory and the copies ([D78](#d78)).
 
 **Each agent's file lists its own skills and MCP servers.** A skill is a folder in the department or
 a link to a folder in any GitHub repo (R10). `vd` records the exact commit of each link in
@@ -629,11 +633,17 @@ flowchart LR
     subgraph cluster["Kubernetes cluster"]
         setup["Setup job<br/>creates tables, streams and queues"]
         natsPod[("NATS<br/>1 replica, 5Gi disk")]
+        dbPod[("Postgres, optional<br/>1 replica, 10Gi disk")]
+        desk["Desk<br/>vd ask, vd status, the live page"]
+        token["GitHub App's key, optional<br/>renews a one-hour token"]
         mgrPod["Manager, 1 copy"]
         wrkPod["Worker, 0 to 3 copies"]
         keda["KEDA"]
         keda -->|"reads the queue backlog"| natsPod
         keda -->|"scales"| wrkPod
+        desk --> natsPod
+        mgrPod & wrkPod & desk --> dbPod
+        token -->|"a file in each pod"| mgrPod & wrkPod
     end
 ```
 
@@ -641,17 +651,23 @@ flowchart LR
 one version.
 
 **Kubernetes runs it with Helm and KEDA.** `vd generate` writes a Helm chart with one deployment
-per agent and an in-cluster NATS (R16, R18). A setup job creates the queues after each install or upgrade, so
+per agent, an in-cluster NATS and, if wanted, an in-cluster Postgres (R16, R18). A setup job creates the queues after each install or upgrade, so
 KEDA can watch them before any agent starts. By default KEDA scales workers from 0 to 3 copies as
 tasks wait, and managers stay at 1; a manager with `always_on: false` scales between 0 and 1. `vd deploy`
 stops if KEDA is missing, or if it is off and an agent would never start.
 
-**Stopping a pod cuts its work short.** A copy that is asked to stop cancels its model run at once; it
-does not use the 30 minutes the pod is given. The unfinished message comes back after 60 seconds, and
-the interrupted run counts as one of its tries. KEDA stops the last copy only when nothing is waiting or
-running, but going from several copies to fewer, or upgrading, can interrupt one that is working.
+**A worker that is told to stop finishes its task first.** When there is less to do, Kubernetes picks which copy goes, and it can be
+one at work. That copy takes no new task and has all but the last 30 seconds of the pod's 30 minutes to finish the one it has. After that its
+run is cancelled and counts as one of the task's tries, and another copy goes on from the saved conversation and files. A manager stops at once:
+its next copy resumes the conversation, and there is only one copy, so waiting would only make an upgrade slower.
 
-**Secrets stay out of images.** Agents read one shared Kubernetes secret plus an optional
+**Secrets stay out of images, and the passwords out of agents' reach (R48).** The chart makes up the passwords of its NATS and Postgres at the
+first install and keeps them. An agent's shell runs in the same container and as the same user as VD. So `vd run` removes both
+passwords from its environment before it starts an agent, and tells Linux that no other process may look into its own (`passwords.py`).
+No agent's pod has rights in the cluster. The key of the GitHub App is in one pod without agents, which may do one thing: replace the token in one secret
+(R54).
+
+Agents read their other keys from one shared Kubernetes secret plus an optional
 per-agent one. Terraform samples for GCP and AWS
 create the cluster, registry and KEDA; they are not part of the library (R19), and the cluster fee
 alone is about $73 a month on either cloud.
@@ -777,7 +793,7 @@ repos (`runtime/repos.py`):
 - **A manager creates a repo that the work needs** with `create_repo`, without asking a person. Workers and managers share
   one token, so it lacks the right to create. The tool asks `vd github-token` over NATS, outside the containers, which creates the repo with GitHub's
   "Repository creation" permission and renews the agents' token so that it covers the new repo. Without a GitHub App the tool uses the login it has. A new repo is private,
-  because changes are not scanned for secrets yet (R58). NATS has no password yet, so any container could ask for a repo, not only a manager's (R48).
+  because changes are not scanned for secrets yet (R58).
   `vd github-token` also creates the context repo when there is none.
 
 **The standard setup of a new repo (R52), and several projects with an organization each (R54), are specified, not built.** Every new repo is
@@ -806,9 +822,9 @@ its code is [`85d5ce1`](https://github.com/matiascshaha/virtual-agentic-departme
 passes on text but no files, and takes requests from everyone who can write to the app. `vd status` has
 no Slack version.
 
-**The central database (R48) is built, apart from its password.** Postgres keeps the requests, agents,
-tasks, runs, messages, locks and sessions; [Database design](database.md) has the tables. How to keep the database
-password from the agents is not decided, so do not use a cloud deployment with real data yet.
+**The central database (R48) is built, apart from backups.** Postgres keeps the requests, agents,
+tasks, runs, messages, locks and sessions; [Database design](database.md) has the tables. Agents cannot read its password on Linux; on
+macOS without containers they can. The Postgres in the chart has one copy and no backups.
 
 **Some planned backends and protections are missing.** NATS is the only bus, though R11 allows
 others such as GCP Pub/Sub. The Terraform samples still create cloud buckets
@@ -831,6 +847,8 @@ whether it holds up.
 | `backends/` | The bus: NATS, or in memory for tests |
 | `harness/` | The model loop: the Claude Agent SDK, or scripted agents for tests |
 | `git.py` | Clones, branches, commits and pushes |
+| `passwords.py` | Keeps the passwords of Postgres and NATS from the agents' shells |
+| `cluster.py` | Writes a Kubernetes secret from inside the cluster |
 | `github.py` | Pull requests on GitHub, through `gh` |
 | `files.py` | Writing a file in one step |
 | `channels/` | The terminal channel (`vd ask`, `vd reply`), the Slack channel (`vd slack`), `vd status` and the live page (`vd watch`) |
@@ -922,3 +940,7 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d75"></a>D75 | [R50](requirements.md#r50) | Ask a worker to read its own change once, in the answer to `finish_task` (Dec 30). | Instructions read before the code was written are far away by the end. The answer to a call reaches the agent at the right moment, with its session warm, and costs seconds. A review that blocks costs minutes. | A line in the worker's prompt (it was there: "Follow the code standard")<br>Review less strictly (rejected: what it finds is right) |
 | <a name="d76"></a>D76 | [R50](requirements.md#r50) | A later review of the same change blocks only over what is not fixed, what the fix brought in and wrong results (Dec 30). | Two reviewers never find exactly the same, so full reviews one after the other keep finding something. The change waits for each. What a later one finds still reaches the manager as a suggestion. | Every review looks at everything again (replaced)<br>Only check the fixes (rejected: a bug found late still has to block) |
 | <a name="d77"></a>D77 | [R10](requirements.md#r10) | Give new managers and workers Anthropic's `frontend-design` skill, linked from its own repo (Dec 30). The manager decides the look once, in its plan. The agents' files tell them to choose where the skill says to confirm with the client. | The first app that VD built had no design at all. Several workers with the skill and no shared look would each invent their own. Agents run for hours and should not wait for a person. | A changed copy in agent-commons (it would miss Anthropic's updates)<br>A separate designer agent (the skill needs no other access or environment) |
+| <a name="d78"></a>D78 | [R16](requirements.md#r16), [R18](requirements.md#r18) | Run the cloud's chart on a kind cluster on the person's machine, with one small values file per cluster (Dec 30). | A setup of its own for the Mac hid what only happens in a cluster, such as a pod that dies or is told to stop. kind needs only Docker, is free, and GitHub's runners have it, so the same test runs there. | A container per role with a script, as on the Mac since Dec 24 (still works)<br>k3d (would do too, but the docs named kind already)<br>Docker Desktop's own Kubernetes (needs clicks in an app) |
+| <a name="d79"></a>D79 | [R48](requirements.md#r48) | Hide the passwords of Postgres and NATS inside VD's own process (Dec 30). Helm makes them up. | It needs no second user, no extra container and no root. It works in every Linux container, also outside a cluster. | Agents as another user in the container (needs root to switch, and their files change owner)<br>A second container per pod for the agent (twice the moving parts, and the agent SDK expects one)<br>A person types the passwords (rejected: one more step, and weaker) |
+| <a name="d80"></a>D80 | [R31](requirements.md#r31), [R36](requirements.md#r36) | Give the chart a pod for the person, the desk, with `vd ask`, `vd status` and the live page (Dec 30). | Nothing in the cluster has to be open to the outside, and the person's machine needs no password. `kubectl` already checks who may enter. | Port forwards to NATS and Postgres (the person would need both passwords) |
+| <a name="d81"></a>D81 | [R16](requirements.md#r16), [R48](requirements.md#r48), [R54](requirements.md#r54) | Keep secrets in a secret manager, and let External Secrets copy them into every cluster, also a local one, where it reads Bitwarden (Dec 31). | One place to change a value, one way to fetch it, and none in git. Matias keeps the GitHub App's key and Slack's tokens in Bitwarden already. | A script on the local cluster (built and dropped the same day: Matias wants one method)<br>Bitwarden's own operator (a second method beside the cloud's)<br>Typing values into the cluster (still works) |

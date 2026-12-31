@@ -22,12 +22,8 @@ spec:
         {{- include "vd.labels" $ | nindent 8 }}
         app.kubernetes.io/name: {{ $.Values.project }}-channel-{{ $name }}
     spec:
-      {{- with $.Values.image.pullSecrets }}
-      imagePullSecrets:
-        {{- range . }}
-        - name: {{ . }}
-        {{- end }}
-      {{- end }}
+      automountServiceAccountToken: false
+      {{- include "vd.pullSecrets" $ | nindent 6 }}
       containers:
         - name: channel
           image: {{ include "vd.image" (list $ $c.target) | quote }}
@@ -35,11 +31,7 @@ spec:
           command: ["vd", {{ $name | quote }}, "--path", "/dept"]
           env:
             {{- include "vd.env" $ | nindent 12 }}
-            - name: VD_DATABASE
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $.Values.secrets.name }}
-                  key: VD_DATABASE
+            {{- include "vd.database" $ | nindent 12 }}
           envFrom:
             - secretRef:
                 name: {{ $c.secret }}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -17,6 +18,7 @@ from typer.testing import CliRunner
 
 from vdept import github_app
 from vdept.cli import app as cli
+from vdept.cluster import ClusterSecret
 from vdept.deploy import images
 from vdept.github_app import (
     CREATING,
@@ -217,3 +219,32 @@ def test_the_wrapper_comes_before_the_real_gh():
     with images.base_context() as (ctx, _):
         assert "COPY gh /usr/local/bin/gh" in (ctx / "Dockerfile").read_text()
         assert (ctx / "gh").read_text() == images.GH
+
+
+async def test_in_a_cluster_the_token_goes_into_a_secret(github, tmp_path):
+    written = []
+
+    async def patch(request: web.Request) -> web.Response:
+        written.append((request.path, request.headers["Authorization"], await request.json()))
+        return web.json_response({}, status=200 if request.path.endswith("/demo-github-token") else 403)
+
+    (tmp_path / "namespace").write_text("agents")
+    (tmp_path / "token").write_text("the-pods-own")
+    kubernetes = web.Application()
+    kubernetes.router.add_patch("/{path:.*}", patch)
+    async with TestServer(kubernetes) as server:
+        api = str(server.make_url("")).rstrip("/")
+        await write_token(APP, ["me/api"], ClusterSecret("demo-github-token", api, tmp_path), github.url)
+        with pytest.raises(OSError, match="Kubernetes answered 403 to writing the secret other"):
+            await write_token(APP, ["me/api"], ClusterSecret("other", api, tmp_path), github.url)
+    path, login, body = written[0]
+    assert (path, login) == ("/api/v1/namespaces/agents/secrets/demo-github-token", "Bearer the-pods-own")
+    assert body == {"data": {"token": base64.b64encode(b"token-1").decode()}}
+
+
+@pytest.mark.parametrize("places", [[], ["--to", "token", "--to-secret", "token"]])
+def test_the_command_needs_one_place_for_the_token(tmp_path, monkeypatch, places):
+    monkeypatch.setenv(github_app.APP_ID, "42")
+    monkeypatch.setenv(github_app.APP_KEY, "x")
+    result = CliRunner().invoke(cli, ["github-token", "-p", str(tmp_path), *places])
+    assert result.exit_code == 1 and "Say where to keep the token" in result.output

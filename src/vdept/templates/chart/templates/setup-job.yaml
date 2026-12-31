@@ -19,12 +19,8 @@ spec:
         {{- include "vd.labels" . | nindent 8 }}
     spec:
       restartPolicy: OnFailure
-      {{- with .Values.image.pullSecrets }}
-      imagePullSecrets:
-        {{- range . }}
-        - name: {{ . }}
-        {{- end }}
-      {{- end }}
+      automountServiceAccountToken: false
+      {{- include "vd.pullSecrets" . | nindent 6 }}
       containers:
         - name: setup
           image: {{ include "vd.image" (list . $first) | quote }}
@@ -32,7 +28,4 @@ spec:
           command: ["vd", "setup", "--path", "/dept"]
           env:
             {{- include "vd.env" . | nindent 12 }}
-          envFrom:  # VD_DATABASE
-            - secretRef:
-                name: {{ .Values.secrets.name }}
-                optional: true
+            {{- include "vd.database" . | nindent 12 }}

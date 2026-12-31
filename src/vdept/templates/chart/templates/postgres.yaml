@@ -1,0 +1,70 @@
+{{- if .Values.postgres.enabled }}
+---
+# Postgres in the cluster, for the records and the agents' sessions (R48). Its disk holds everything the department remembers.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.project }}-postgres
+  labels:
+    {{- include "vd.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ .Values.project }}-postgres
+  ports:
+    - name: postgres
+      port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Values.project }}-postgres
+  labels:
+    {{- include "vd.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ .Values.project }}-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.project }}-postgres
+  template:
+    metadata:
+      labels:
+        {{- include "vd.labels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ .Values.project }}-postgres
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: {{ .Values.postgres.image | quote }}
+          env:
+            - name: POSTGRES_USER
+              value: vd
+            - name: POSTGRES_DB
+              value: vd
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.project }}-passwords
+                  key: postgres
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "--username", "vd", "--host", "127.0.0.1"]
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql  # since version 18; the data is in a folder per version below it
+          {{- with .Values.postgres.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ .Values.postgres.storage }}
+{{- end }}

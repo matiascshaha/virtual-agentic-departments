@@ -30,12 +30,16 @@ output "add_secret_values" {
   }
 }
 
-output "secrets_values" {
-  description = "Put under `secrets:` in the department's deploy/chart/values.yaml, so the chart fills its secret from Secret Manager."
+output "values" {
+  description = "Save as a file and pass to `vd ship --values`: what differs on this cluster from the department's deploy/chart/values.yaml."
   value = yamlencode({
-    external = {
-      provider = { gcpsm = { projectID = var.project_id } }
-      keys     = var.secrets
+    image = { registry = local.registry }
+    secrets = {
+      external = {
+        provider = { gcpsm = { projectID = var.project_id } }
+        keys     = var.secrets
+      }
     }
+    postgres = { enabled = true }
   })
 }

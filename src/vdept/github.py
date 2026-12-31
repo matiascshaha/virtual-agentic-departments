@@ -44,7 +44,7 @@ REPLY = (
     "mutation($thread: ID!, $body: String!) "
     "{ addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { id } } }"
 )
-REVIEW_SUMMARY = "<!-- summary of vd's reviewer -->"  # its findings come as threads, so the summary is no news
+FROM_REVIEWER = "<!-- written by the reviewer -->"  # in its summary, and in the comment that starts each finding's thread
 MAIN_DAYS = 7  # how far back the checks on a main branch are read
 MAIN_RUNS = 10  # how many runs of one workflow, at most
 FROM_US = "<!-- written by an agent of the department -->"  # agents may use a person's account, so its name does not tell
@@ -89,6 +89,12 @@ class Thread:
     def is_unanswered(self) -> bool:
         """No agent of the department wrote the last word in it."""
         return self.is_open and FROM_US not in self.comments[-1].text
+
+    @property
+    def is_finding(self) -> bool:
+        """The department's reviewer started it, and nobody answered."""
+        first, last = self.comments[0], self.comments[-1]
+        return self.is_unanswered and not first.is_person and FROM_REVIEWER in first.text and not last.is_person
 
     @property
     def conversation(self) -> str:
@@ -385,7 +391,8 @@ def _remarks(pull: dict[str, Any], is_public: bool) -> list[Remark]:
     return [
         Remark(node["id"], comment.author, comment.is_person, comment.text, node.get("state") == "CHANGES_REQUESTED")
         for node, comment in heard
-        if FROM_US not in comment.text and (comment.is_person or REVIEW_SUMMARY not in comment.text)
+        if FROM_US not in comment.text
+        and (comment.is_person or FROM_REVIEWER not in comment.text)  # its findings come as threads, so its summary is no news
     ]
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from ..github import REVIEW_SUMMARY
+from ..github import FROM_REVIEWER
 from .pulls import NewComment
 from .review.diff_lines import DiffLine, closest
 from .review.findings import WORST_FIRST, Finding, Kind, Severity
@@ -27,7 +27,7 @@ def finding_comment(finding: Finding, shown_at: DiffLine | None = None) -> str:
     parts += [finding.problem, f"**Fix:** {finding.fix}"]
     if finding.other_places:
         parts.append("**Same problem at:** " + ", ".join(f"`{place}`" for place in finding.other_places))
-    parts.append(f"<details><summary>Evidence</summary>\n\n{finding.evidence}\n\n</details>")
+    parts += [f"<details><summary>Evidence</summary>\n\n{finding.evidence}\n\n</details>", FROM_REVIEWER]
     return "\n\n".join(parts)
 
 
@@ -58,7 +58,7 @@ def summary(review: ChangeReview, still_open: int, round_number: int, commit: st
         parts.append(STEP_BACK)
     parts.append(f"**Risk: {risk.tier}**, {people_needed(risk.people)}. {risk.reason}")
     parts.append(f"<sub>Round {round_number} · {commit[:7]} · about ${spent_usd:.2f} at API prices</sub>")
-    parts.append(REVIEW_SUMMARY)
+    parts.append(FROM_REVIEWER)
     return "\n\n".join(parts)
 
 

@@ -24,7 +24,7 @@ from ..records.base import Run, RunResult
 from ..runtime.shared import Runtime, log
 from .checks import Check, read_checks, show_check
 from .client import GitHub, Installations
-from .gate import APPROVAL, REVIEW, UNFINISHED, judge
+from .gate import APPROVAL, REVIEW, UNFINISHED, WAITING, judge
 from .memory import Memory, Reviewed, read, write
 from .pulls import (
     PullActivity,
@@ -183,7 +183,7 @@ class ReviewerRunner:
             return None
         if now < self.limited_until or (await self.rt.records.pause_ends_in() or 0) > 0:  # or another agent reached the plan's limit
             if REVIEW not in shown:  # so that nobody thinks the reviewer is gone
-                await self._show(github, pull, shown, {REVIEW: Check("pending", "Waiting for the usage limit of the Claude plan")}, None)
+                await self._show(github, pull, shown, {REVIEW: Check("pending", f"{WAITING} for the usage limit of the Claude plan")}, None)
             return None
         async with self.free_reviewers:
             if (await read_pull(github, pull.repo, pull.number)).head != pull.head:
@@ -199,7 +199,7 @@ class ReviewerRunner:
             except LimitReached as e:
                 self.limited_until = e.until
                 log.warning("%s: %s", pull.url, e)
-                await self._show(github, pull, shown, {REVIEW: Check("pending", f"Waiting: {e}")}, None)
+                await self._show(github, pull, shown, {REVIEW: Check("pending", f"{WAITING}: {e}")}, None)
                 return None
             except Exception as e:  # also one nobody expected: without the wait it would cost a review every minute
                 await self._note_failure(github, pull, shown, tries, e, memory)

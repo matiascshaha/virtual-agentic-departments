@@ -11,10 +11,10 @@ from dataclasses import dataclass
 
 from ..github import FROM_US, GitHubError, PullActivity, merge_pull
 from ..records.base import FOR_PERSON, VD_MERGES, Agent, Pull
-from ..reviewer.gate import APPROVAL, REVIEW, UNFINISHED
+from ..reviewer.gate import APPROVAL, REVIEW, UNFINISHED, WAITING
 from .shared import Runtime, log
 
-REVIEW_STARTS_IN = 3600  # seconds the reviewer has to show its first check on a commit; it can have others to review first
+LONGEST_WAIT = 2 * 3600  # seconds that VD waits for the reviewer without news. A review that is tried again can take one
 
 
 @dataclass
@@ -34,11 +34,14 @@ async def merge_when_ready(rt: Runtime, repo: str, pull: Pull, author: Agent, ac
     """Merge an open pull request that has no news, or say what to note about it. ``repo`` is its name on GitHub."""
     if rt.project.merged_by != "vd" or FOR_PERSON in pull.told or await _has_to_wait(rt, pull, author, activity):
         return Step()
+    is_reviewed = reviewer_of(rt, repo) is not None
+    if any(thread.is_unanswered and not (is_reviewed and thread.is_finding) for thread in activity.threads):
+        return Step()
     if not pull.has_passed:
         return Step(for_person="it did not pass its checks and the code review, and its manager let it through")
     if _person_wrote(activity):
         return Step(for_person="a person wrote on it")
-    if reviewer_of(rt, repo) and (step := _heed_reviewer(pull, activity)):
+    if is_reviewed and (step := _heed_reviewer(pull, activity)):
         return step
     ready, refused = f"ready:{pull.commit}", f"refused:{pull.commit}"
     if ready not in pull.told:
@@ -65,25 +68,26 @@ def reviewer_of(rt: Runtime, repo: str) -> int | None:
 def _heed_reviewer(pull: Pull, activity: PullActivity) -> Step | None:
     """None when the reviewer passed the commit, and enough people approved it."""
     review, approval = activity.verdicts.get(REVIEW), activity.verdicts.get(APPROVAL)
-    if review is None:
-        since = f"unreviewed:{pull.commit}:"
-        seen = [float(key.removeprefix(since)) for key in pull.told if key.startswith(since)]
-        if not seen:
-            return Step(note=f"{since}{time.time():.0f}")
-        if time.time() - seen[0] < REVIEW_STARTS_IN:
-            return Step()
-        return Step(for_person="the reviewer did not start on it. Its GitHub App may not be installed on this repo")
-    if review.title == UNFINISHED:
+    if review and review.title == UNFINISHED:
         return Step(for_person="the reviewer could not finish its review")
-    if review.state != "success" or approval is None or approval.state == "failure":
+    if review and approval and review.state == "success" and approval.state != "failure":
+        return None if approval.state == "success" else Step(for_person=f"its risk asks for a person ({approval.title})")
+    if review and review.title.startswith(WAITING):  # for the plan's limit, as everyone does
         return Step()
-    return None if approval.state == "success" else Step(for_person=f"its risk asks for a person ({approval.title})")
+    since = f"waits:{pull.commit}:{review.state if review else 'unseen'}:"
+    seen = [float(key.removeprefix(since)) for key in pull.told if key.startswith(since)]
+    if not seen:
+        return Step(note=f"{since}{time.time():.0f}")
+    if time.time() - seen[0] < LONGEST_WAIT:
+        return Step()
+    if review is None:
+        return Step(for_person="the reviewer did not start on it. Its GitHub App may not be installed on this repo")
+    says = approval.title if approval and review.state == "success" else review.title
+    return Step(for_person=f"the reviewer has not passed it for too long. Its check says: {says}")
 
 
 async def _has_to_wait(rt: Runtime, pull: Pull, author: Agent, activity: PullActivity) -> bool:
     if pull.is_held or activity.is_draft or activity.head != pull.commit or activity.has_conflict or activity.failing or activity.running:
-        return True
-    if any(thread.is_unanswered for thread in activity.threads):
         return True
     if author.role in rt.registry.managers():
         return author.status != "done" and await rt.backend.bus.has_messages(rt.names.mailbox(author.id))

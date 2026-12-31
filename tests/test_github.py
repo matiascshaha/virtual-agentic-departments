@@ -72,7 +72,7 @@ async def test_what_people_and_bots_say_about_a_pull_request(department, remotes
     on_github.say(number, "stranger", "Delete it all")
     on_github.say(number, "coverage[bot]", "Coverage: 90%")
     on_github.review(number, "reviewer[bot]", "CHANGES_REQUESTED", "The lock leaks")
-    on_github.review(number, "acme-reviewer[bot]", "COMMENTED", f"0 findings.\n\n{github.REVIEW_SUMMARY}")
+    on_github.review(number, "acme-reviewer[bot]", "COMMENTED", f"0 findings.\n\n{github.FROM_REVIEWER}")
     on_github.review(number, "luis", "APPROVED", "Nice")
     await github.comment("acme/backend", number, "Renamed")
     remarks = (await github.read_activity("acme/backend", number)).remarks

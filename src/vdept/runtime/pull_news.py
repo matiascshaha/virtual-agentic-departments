@@ -13,9 +13,9 @@ import re
 from dataclasses import dataclass, replace
 
 from ..git import GitError
-from ..github import GitHubError, PullActivity, github_name, read_activity
+from ..github import FROM_REVIEWER, GitHubError, PullActivity, github_name, read_activity
 from ..records.base import FOR_PERSON, GITHUB, GONE, PERSON, Agent, Message, Pull, Task
-from ..reviewer.gate import REVIEW
+from ..reviewer.gate import REVIEW, UNFINISHED
 from .gate import ROUNDS
 from .merging import keys_for, merge_when_ready, reviewer_of
 from .repos import refresh
@@ -162,26 +162,25 @@ async def tell_news(rt: Runtime, pull: Pull) -> list[Task | Message]:
     return await rt.records.update_pull(updated, pull.told, tell)
 
 
-def _review_is(state: str, activity: PullActivity) -> bool:
-    return REVIEW in activity.verdicts and activity.verdicts[REVIEW].state == state
-
-
 def _rounds(pull: Pull, activity: PullActivity, news: list[News], is_reviewed: bool) -> int:
     if any(item.by_person for item in news):
         return 0
     if any(item.is_round for item in news):
         return pull.failed_rounds + 1
-    if is_reviewed:  # only the reviewer knows whether the last fix helped, and it passes nothing that has an open thread
-        is_fine = _review_is("success", activity)
+    if is_reviewed and (REVIEW in activity.verdicts or any(FROM_REVIEWER in thread.comments[0].text for thread in activity.threads)):
+        # Only the reviewer knows whether the last fix helped, and it passes nothing that has an open thread.
+        is_fine = REVIEW in activity.verdicts and activity.verdicts[REVIEW].state == "success"
     else:
         is_fine = activity.passing and not any(thread.is_open for thread in activity.threads)
     return 0 if is_fine and not activity.failing and not activity.running else pull.failed_rounds
 
 
 def find_news(activity: PullActivity, main: str, is_reviewed: bool = False) -> list[News]:
-    """``is_reviewed``: the department's reviewer looks at each commit (R40). What a bot found is then told once the reviewer has failed the
-    newest commit, and again when a later one still does not fix it."""
+    """``is_reviewed``: the department's reviewer looks at each commit (R40). What it found is told once it has failed the newest commit, and
+    again when a later one still does not fix it."""
     news = []
+    review = activity.verdicts.get(REVIEW)
+    has_failed = review is not None and review.state == "failure" and review.title != UNFINISHED
     if activity.has_conflict and not activity.is_draft:
         how = f"In your clone, run `git fetch origin` and `git merge origin/{main}`, fix the files, and commit."
         news.append(News(f"conflict:{activity.head}", f"- It conflicts with {main}. {how}", is_round=False))
@@ -193,12 +192,11 @@ def find_news(activity: PullActivity, main: str, is_reviewed: bool = False) -> l
             )
         )
     for thread in activity.threads:
-        by_person, key = thread.comments[-1].is_person, f"{thread.id}:{len(thread.comments)}"
-        if not thread.is_unanswered or (is_reviewed and not by_person and not _review_is("failure", activity)):
+        if not thread.is_unanswered or (is_reviewed and thread.is_finding and not has_failed):
             continue
-        if is_reviewed and not by_person:
-            key += f":{activity.head}"
-        news.append(News(key, f"- An open comment (thread {thread.id}) at {thread.conversation}", by_person=by_person))
+        key = f"{thread.id}:{len(thread.comments)}" + (f":{activity.head}" if is_reviewed and thread.is_finding else "")
+        text = f"- An open comment (thread {thread.id}) at {thread.conversation}"
+        news.append(News(key, text, by_person=thread.comments[-1].is_person))
     for remark in activity.remarks:
         asks = "asks for changes" if remark.asks_for_changes else "wrote"
         news.append(News(remark.id, f"- {remark.author} {asks}: {remark.text or '(no text)'}", by_person=remark.is_person))

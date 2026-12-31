@@ -16,6 +16,7 @@ from test_pull_requests import PASS, WRONG, a_manager, a_worker, change_main, de
 
 from vdept.channels.terminal import send_request
 from vdept.git import run
+from vdept.github import FROM_REVIEWER
 from vdept.records.base import FOR_PERSON
 from vdept.reviewer.gate import UNFINISHED
 from vdept.runtime import merging
@@ -23,6 +24,7 @@ from vdept.runtime.backlog import waits_for
 
 FAILED = ("FAILURE", "1 open thread(s): fix each one, or reply with a reason")
 PASSED, APPROVED = ("SUCCESS", "Reviewed, nothing open"), ("SUCCESS", "No person has to approve")
+FINDING = f"A bug\n\n{FROM_REVIEWER}"
 REFUSED = "gh: Pull Request is not mergeable (HTTP 405)"
 
 
@@ -184,7 +186,7 @@ async def test_it_waits_for_the_reviewer_and_the_worker_fixes_what_it_finds(depa
         await asyncio.sleep(0.5)
         assert not reviewed.merge_tries, "nobody else can pass it, such as a job of the repo with the same name"
         reviewed.checks.clear()
-        thread = reviewed.add_thread(pull["number"], "acme-reviewer[bot]", "A bug", path="a.txt")
+        thread = reviewed.add_thread(pull["number"], "acme-reviewer[bot]", FINDING, path="a.txt")
         reviewed.reviewer_says(FAILED)
         await until(lambda: len(working) == 2)
         await asyncio.sleep(0.5)
@@ -209,20 +211,66 @@ async def test_it_waits_for_the_reviewer_and_the_worker_fixes_what_it_finds(depa
         (("SUCCESS", "Reviewed, nothing open"), (None, "0 of 1 approvals"), "its risk asks for a person (0 of 1 approvals)"),
         (("FAILURE", UNFINISHED), (None, ""), "the reviewer could not finish its review"),
         (None, (None, ""), "the reviewer did not start on it"),
+        ((None, "Reviewing the newest commit"), (None, ""), "Its check says: Reviewing the newest commit"),
+        (("SUCCESS", "Reviewed, nothing open"), ("FAILURE", "Changes requested by x"), "Its check says: Changes requested by x"),
     ],
 )
+@pytest.mark.parametrize("has_finding", [False, True])  # one from an earlier commit, which nobody has called fixed yet
 async def test_what_the_reviewer_did_not_pass_alone_is_for_the_person(
-    department, remotes, reviewed, backend, monkeypatch, review, approval, why
+    department, remotes, reviewed, monkeypatch, review, approval, why, has_finding
 ):
-    monkeypatch.setattr(merging, "REVIEW_STARTS_IN", 1)
-    turns = []
+    monkeypatch.setattr(merging, "LONGEST_WAIT", 1)
+    turns, working = [], []
+
+    async def worker(request, call):
+        working.append(request.prompt)
+        return await a_worker(request, call)
+
     reviewed.reviewer_says(review, approval)
-    rt = department_of(department, a_manager(turns, "a"), a_worker, backend)
+    if has_finding:
+        reviewed.add_thread(2, "acme-reviewer[bot]", FINDING, path="a.txt")  # the number that the pull request will get
+    rt = department_of(department, a_manager(turns, "a"), worker, None)
     async with running(rt):
         await send_request(rt.backend, rt.names, "manager", "Write a")
         await until(lambda: any(why in turn for turn in turns))
         await asyncio.sleep(0.5)
-    assert not reviewed.merge_tries and sum(why in turn for turn in turns) == 1
+    assert not reviewed.merge_tries and sum(why in turn for turn in turns) == 1 and len(working) == 1
+    assert not has_finding or list(reviewed.pulls) == [2]
+
+
+async def test_it_waits_as_long_as_the_claude_plan_is_at_its_limit(department, remotes, reviewed, monkeypatch):
+    monkeypatch.setattr(merging, "LONGEST_WAIT", 0.2)
+    turns = []
+    reviewed.reviewer_says((None, "Waiting for the usage limit of the Claude plan"))
+    rt = department_of(department, a_manager(turns, "a"), a_worker, None)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        await until(lambda: reviewed.pulls)
+        await asyncio.sleep(2)
+        assert not reviewed.merge_tries and not await left_to_person(rt, request_id)
+
+
+async def test_what_another_bot_says_is_told_at_once_also_where_the_reviewer_never_looks(department, remotes, reviewed):
+    working = []
+
+    async def worker(request, call):
+        working.append(request.prompt)
+        return await a_worker(request, call)
+
+    rt = department_of(department, a_manager([], "a"), worker, None)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        [pull] = await until(lambda: list(reviewed.pulls.values()))
+        thread = reviewed.add_thread(pull["number"], "copilot[bot]", "A bug", path="a.txt")
+        await until(lambda: len(working) == 2)
+        thread["isResolved"] = True
+        reviewed.add_check("test", "SUCCESS")
+        await until(lambda: no_failed_rounds(rt, request_id))
+    assert "copilot[bot]: A bug" in working[1]
+
+
+async def no_failed_rounds(rt, request_id: str) -> bool:
+    return [pull.failed_rounds for pull in await rt.records.pulls(request_id)] == [0]
 
 
 async def test_an_account_that_the_reviewer_does_not_cover_does_not_wait_for_it(department, remotes, reviewed, backend):

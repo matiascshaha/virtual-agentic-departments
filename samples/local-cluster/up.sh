@@ -56,4 +56,15 @@ if ! $KUBECTL get crd externalsecrets.external-secrets.io >/dev/null 2>&1; then
   helm install external-secrets external-secrets --repo https://charts.external-secrets.io --version "$SECRETS_VERSION" \
     --set bitwarden-sdk-server.enabled=true --namespace external-secrets --kube-context "kind-$CLUSTER" --wait
 fi
+# After a restart it says that it is ready about a minute before it accepts anything, so this asks it to.
+tries=0
+error=$(mktemp)
+until printf '%s' '{"apiVersion": "external-secrets.io/v1", "kind": "ClusterSecretStore", "metadata": {"name": "try"},
+  "spec": {"provider": {"fake": {"data": [{"key": "a", "value": "b"}]}}}}' |
+  $KUBECTL apply --dry-run=server --filename - >/dev/null 2>"$error"; do
+  tries=$((tries + 1))
+  [ $tries -lt 40 ] || { cat "$error" >&2; exit 1; }
+  sleep 3
+done
+rm -f "$error"
 echo "Ready. Once per cluster: bitwarden.sh, for the secrets. Then, from the department's folder: vd ship --context kind-$CLUSTER --values <this folder>/values.yaml -n <project> --wait"

@@ -110,7 +110,9 @@ class WorkerRunner:
             return
         stop = await records.stopped(me.request_id)  # before the task is read: a stop after this cuts the work off
         if stop.is_stopped:
-            await records.stop(me.request_id, rt.registry.managers())  # a manager can have given out this task just before it stopped
+            await records.stop(
+                me.request_id, rt.registry.managers(), is_late=True
+            )  # a manager can have given out this task just before it stopped
         task = await records.get_task(env.task_id)
         if not task.is_finished and await is_held(rt, me.request_id):
             await records.hold_task(task.id)  # first, so that it is never nowhere. Not nak: that would count as a try

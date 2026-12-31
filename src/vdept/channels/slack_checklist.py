@@ -79,11 +79,12 @@ def of(overview: Overview, project: str, before: list[str], has_question: bool) 
     steps = boss.agent.steps or [
         Step(m.agent.name, "to do", m.agent.id) for m in members if m.agent.manager_id == boss.agent.id and m.agent.name
     ]
+    owners = [next((m for m in members if m is not boss and _owns(m, step)), None) for step in steps]
+    left = [owner.agent.id for step, owner in zip(steps, owners, strict=True) if owner and step.status != "done"]
     shown, links = [], {}
-    for step in steps:
-        owner = next((m for m in members if m is not boss and _owns(m, step)), None)
+    for step, owner in zip(steps, owners, strict=True):
         pull = owner and next((p for p in overview.open_pulls if p.agent_id == owner.agent.id), None)
-        step = replace(step, status=_status(step, owner, pull))
+        step = replace(step, status=_status(step, owner, pull, has_more=owner is not None and left.count(owner.agent.id) > 1))
         if step.status == "done" and step.name in before:
             continue
         shown.append(step)
@@ -102,13 +103,16 @@ def _owns(member: Member, step: Step) -> bool:
     )
 
 
-def _status(step: Step, owner: Member | None, pull: Pull | None) -> Any:
-    """The plan is only as new as its manager's last turn, so an agent's own state counts for more."""
+def _status(step: Step, owner: Member | None, pull: Pull | None, has_more: bool) -> Any:
+    """The plan is only as new as its manager's last turn, so an agent's own state counts for more. But when it has more than one step
+    left, only the plan knows which one it finished."""
     if owner is None or step.status == "done":
         return step.status
     if owner.is_open:
         return "to do" if owner.task.status == "waiting" else "working"
-    return "working" if pull or owner.agent.status != "done" else "done"
+    if pull or owner.agent.status != "done":
+        return "working"
+    return "to do" if has_more and step.status == "to do" else "done"
 
 
 def _escaped(text: str) -> str:

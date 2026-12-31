@@ -265,8 +265,9 @@ The agents do not watch the clock. `uv run vd start-due` starts what is due and 
 - **On another machine:** a line in `crontab -e`, such as `0 2 * * * cd ~/my-dept && uv run vd start-due`.
 
 Running it more often does no harm: a schedule has one request a day, and none before its time. While the last request
-is still open, for example because a pull request waits for you, no new one starts: the command looks again the next time it runs. Every start
-costs money, like any other request. To stop it, remove the schedule, and in a cluster deploy again.
+is still open, for example because a pull request waits for you, no new one starts: the command looks again the next time it runs. One that
+you stopped is over, so the next one starts as usual. Every start
+costs money, like any other request. To stop it for good, remove the schedule, and in a cluster deploy again.
 
 ## Events
 

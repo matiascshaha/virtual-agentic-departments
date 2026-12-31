@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import aiohttp
+from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
 from ..records.base import File
@@ -24,6 +25,8 @@ async def fetch(web: AsyncWebClient, files: list[dict]) -> tuple[list[File], lis
             fetched.append(File(file["id"], name, await _content(web, file)))
         except CannotOpen as e:
             problems.append(f"{name}: {e}")
+        except SlackApiError as e:
+            problems.append(f"{name}: Slack did not give it to me ({e.response['error']})")
         except (aiohttp.ClientError, TimeoutError, OSError) as e:
             problems.append(f"{name}: Slack did not give it to me ({type(e).__name__})")
     return fetched, problems

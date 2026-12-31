@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .shared import Runtime
+from .shared import Runtime, log
 
 FOLDER = "files"
+LONGEST_NAME = 150  # bytes. A file system takes 255
 
 
 async def bring_files(rt: Runtime, request_id: str, workspace: Path) -> str:
@@ -17,11 +18,15 @@ async def bring_files(rt: Runtime, request_id: str, workspace: Path) -> str:
     names: list[str] = []
     for file in files:
         name = _free_name(file.name, names)
-        names.append(name)
         path = workspace / FOLDER / name
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(await rt.records.file_content(conversation, file.id))
+        try:
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(await rt.records.file_content(conversation, file.id))
+        except OSError as e:  # one bad file must not keep the agent from its work
+            log.warning("could not put %s in the workspace of an agent on %s: %s", name, request_id, e)
+            continue
+        names.append(name)
     if not names:
         return ""
     return (
@@ -32,7 +37,9 @@ async def bring_files(rt: Runtime, request_id: str, workspace: Path) -> str:
 
 def _free_name(name: str, taken: list[str]) -> str:
     """A safe name in one folder. Whoever attached it chose the name."""
-    name = re.sub(r"[^\w.\- ]", "_", name).strip(". ")[-100:] or "file"
+    name = re.sub(r"[^\w.\- ]", "_", name).strip(". ").encode()[-LONGEST_NAME:].decode(errors="ignore") or "file"
+    if re.fullmatch(r"(claude|agents)\b.*\.md", name, re.IGNORECASE):  # Claude would take it for the instructions of the folder
+        name = f"attached-{name}"
     stem, dot, ending = name.rpartition(".")
     number, free = 2, name
     while free in taken:

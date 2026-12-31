@@ -109,17 +109,17 @@ class PostgresRecords:
     async def set_conversation(self, request_id: str, conversation: str) -> None:
         await self.pool.execute("update requests set conversation = $2 where id = $1", request_id, conversation)
 
-    async def stop(self, request_id: str, managers: Collection[str]) -> bool:
+    async def stop(self, request_id: str, managers: Collection[str], is_late: bool = False) -> bool:
         async with self._changing() as db:
             workers = await db.fetch("select id from agents where request_id = $1 and role <> all($2::text[])", request_id, list(managers))
             ids = [row["id"] for row in workers]
             await _keep(db, *ids)
-            is_new = await db.fetchval(
+            is_new = not is_late and await db.fetchval(
                 """update requests set is_stopped = true, stops = stops + 1 where id = $1 and status <> 'done' and not is_stopped
                    returning true""",
                 request_id,
             )
-            if not await db.fetchval("select is_stopped from requests where id = $1", request_id):
+            if not await db.fetchval("select is_stopped from requests where id = $1 for no key update", request_id):
                 return False
             ended = await db.fetch(
                 """update tasks set status = 'blocked', result = $2, details = details || '{"stopped": true}', finished_at = now(),

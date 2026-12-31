@@ -722,8 +722,8 @@ three times in a row, and then tells you which success criteria are not met (R65
 
 An agent that reviews every pull request, yours too: it comments on what it finds, says how risky the change is, and passes or fails it
 with two checks, `vd/review` and `vd/approval` (R40). It never merges or approves. Four Claude sessions look for problems, and three others vote on what they
-found. [More about it](docs/reviewer/design.md). It is new: it has reviewed three old pull requests as a trial, and has not posted on
-one yet, so try it first. This prints a review and posts nothing:
+found. [More about it](docs/reviewer/design.md). It is new: it reviewed three old pull requests as a trial, and has been on
+for this repo since Dec 31, 2026. So try it first. This prints a review and posts nothing:
 
 ```sh
 uv run vd review https://github.com/owner/repo/pull/12   # open or merged; GH_TOKEN for a private repo

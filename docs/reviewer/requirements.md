@@ -33,7 +33,7 @@ me. A change to the CI workflows waits for my approval on GitHub.
 | RV21 | No other agent can speak for it | No other agent can post in its name or pass a pull request, also not its own. | Built |
 | RV24 | Its cost is visible | `vd status` shows each review of the last 7 days and its cost. Reviews count for the daily limit (R62), but do not wait at it. | Built |
 | RV25 | It can be tried without posting | A person can get the review of a pull request, open or merged, or of a local branch, with nothing posted. | Built |
-| RV11 | VD waits for it | Where VD merges, it merges only what the reviewer passed. Workers fix each finding or reply with a reason, and after three rounds their manager decides. What the reviewer could not finish or has not passed for two hours, and what needs a person's approval, is left to the person. | Built |
+| RV11 | VD waits for it | Where VD merges, it merges only what the reviewer passed. Workers fix each finding or reply with a reason, and after three rounds their manager decides. What the reviewer could not finish or has not passed for two hours (a day while the Claude plan is at its limit), and what needs a person's approval, is left to the person. | Built |
 | RV14 | Its quality is measured | On past changes with a known bug, and on clean ones: how many bugs it finds, and how many false alarms it raises. Each bug that gets past it is added. | Next |
 | RV13 | We can see what it catches | How findings are answered (fixed, or with a reason not to), and how often a person is needed. | Next |
 | RV22 | It hears about changes at once | A new commit is noticed within seconds. | Next |

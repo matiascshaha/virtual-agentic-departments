@@ -642,8 +642,13 @@ secrets:
     keys:                                         # variable: its name in the secret manager
       ANTHROPIC_API_KEY: anthropic-api-key
       GH_TOKEN: github-token
+    others:                                       # secrets that not every agent may read, by their names in the cluster
+      my-dept-github-app: {VD_GITHUB_APP_ID: github-app-id, VD_GITHUB_APP_KEY: github-app-key}
+      slack-token: {SLACK_BOT_TOKEN: slack-bot-token, SLACK_APP_TOKEN: slack-app-token}
     refreshInterval: 1h
 ```
+
+On a [local cluster](samples/local-cluster/#where-the-secrets-are-kept), a small script does this from Bitwarden.
 
 External Secrets must be installed in the cluster, with read access to those secrets; the
 [GCP Terraform sample](samples/terraform/gcp/) does both. `vd deploy` stops if `keys` is set

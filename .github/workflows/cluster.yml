@@ -35,9 +35,14 @@ jobs:
         env:
           VD_HELM: "1"
       - run: samples/local-cluster/up.sh
+      - name: Install External Secrets, as samples/terraform/gcp does
+        run: >-
+          helm install external-secrets external-secrets --repo https://charts.external-secrets.io --version 3.0.0
+          --namespace external-secrets --create-namespace --kube-context kind-vd --wait
       - run: uv run pytest tests/cluster -s
         env:
           VD_CLUSTER: kind-vd
+          VD_ESO: "1"
           VD_KEEP: "1"
       - if: failure()
         run: |

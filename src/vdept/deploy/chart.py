@@ -49,6 +49,8 @@ HEADER = """\
 #   external:
 #     provider: {{gcpsm: {{projectID: my-project}}}}
 #     keys: {{ANTHROPIC_API_KEY: anthropic-api-key, VD_DATABASE: vd-database}}
+# `others` does the same for the secrets that not every agent may read, by their names here, such as githubApp.secret:
+#     others: {{{project}-github-app: {{VD_GITHUB_APP_ID: github-app-id, VD_GITHUB_APP_KEY: github-app-key}}}}
 """
 
 
@@ -87,7 +89,10 @@ def default_values(dept: Department, version: str, registry: str | None) -> dict
     return {
         "project": dept.project.project,
         "image": {"registry": registry or "", "version": version, "pullPolicy": "IfNotPresent", "pullSecrets": []},
-        "secrets": {"name": f"{dept.project.project}-secrets", "external": {"provider": {}, "keys": {}, "refreshInterval": "1h"}},
+        "secrets": {
+            "name": f"{dept.project.project}-secrets",
+            "external": {"provider": {}, "keys": {}, "others": {}, "refreshInterval": "1h"},
+        },
         "nats": {
             "enabled": True,
             "image": NATS_IMAGE,

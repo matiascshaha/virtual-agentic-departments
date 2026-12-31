@@ -144,6 +144,19 @@ def test_preflight_names_the_keys_a_secret_manager_does_not_fill(cluster):
     assert "secrets.external.keys" in warning and "no GH_TOKEN" in warning
 
 
+def test_preflight_takes_the_github_and_slack_secrets_from_the_manager_too(cluster):
+    cluster.slack_secret = False
+    settings = values(
+        external={**GCP_SECRETS, "others": {"slack-token": {"SLACK_BOT_TOKEN": "bot"}, "demo-app": {"VD_GITHUB_APP_KEY": "key"}}}
+    )
+    settings |= {"githubApp": {"secret": "demo-app"}, "channels": {"slack": {"secret": "slack-token"}}}
+    assert helm.preflight(settings, Target()) == []
+    settings["secrets"]["external"]["keys"] = {}
+    cluster.eso = False
+    with pytest.raises(DeployError, match="slack-token, demo-app from a secret manager"):
+        helm.preflight(settings, Target())
+
+
 def test_preflight_reports_an_unreachable_cluster(cluster):
     cluster.reachable = False
     with pytest.raises(DeployError, match="connection refused"):

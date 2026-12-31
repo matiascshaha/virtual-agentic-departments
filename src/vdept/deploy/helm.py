@@ -128,13 +128,15 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
     secrets = values.get("secrets") or {}
     secret = secrets.get("name")
     external = (secrets.get("external") or {}).get("keys") or {}
+    others = (secrets.get("external") or {}).get("others") or {}
+    if (external or others) and not _has_crd(run, target, ESO_CRD):
+        names = ", ".join([secret] * bool(external) + list(others))
+        raise DeployError(
+            f"values.yaml fills {names} from a secret manager (secrets.external), which needs External Secrets "
+            f"in the cluster. Install it once:\n  {ESO_INSTALL}"
+        )
     if external:
         # External Secrets creates the secret after the install, so only its key list can be checked.
-        if not _has_crd(run, target, ESO_CRD):
-            raise DeployError(
-                f"values.yaml fills {secret!r} from a secret manager (secrets.external), which needs External Secrets "
-                f"in the cluster. Install it once:\n  {ESO_INSTALL}"
-            )
         missing = _missing(needed_keys(values), external)
         if missing:
             warnings.append(
@@ -162,7 +164,8 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
                 missing = _missing(needed, lines[1:])
                 if missing:
                     warnings.append(f"Secret {secret!r} has no {' or '.join(missing)}: {'; '.join(SECRET_KEYS[k] for k in missing)}.")
-    if app := (values.get("githubApp") or {}).get("secret"):
+    app = (values.get("githubApp") or {}).get("secret")
+    if app and app not in others:
         found = run(_kubectl(target, "get", "secret", app, "--ignore-not-found", "--output", "name", namespaced=True))
         if found.returncode == 0 and not found.stdout.strip():
             create = " ".join(_kubectl(target, "create", "secret", "generic", app, namespaced=True))
@@ -171,6 +174,8 @@ def preflight(values: dict[str, Any], target: Target, run: Run | None = None) ->
                 "--from-literal=VD_GITHUB_APP_ID=... --from-file=VD_GITHUB_APP_KEY=<the App's .pem file>"
             )
     for name, channel in (values.get("channels") or {}).items():
+        if channel["secret"] in others:
+            continue
         found = run(_kubectl(target, "get", "secret", channel["secret"], "--ignore-not-found", "--output", "name", namespaced=True))
         if found.returncode == 0 and not found.stdout.strip():
             create = " ".join(_kubectl(target, "create", "secret", "generic", channel["secret"], namespaced=True))

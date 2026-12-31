@@ -10,7 +10,7 @@ breaks there breaks here first. It costs nothing but the machine's memory, and C
 | Images | the cloud's registry | a registry in Docker, at `localhost:5001` |
 | Autoscaler | KEDA | KEDA |
 | Postgres | in the cluster, or a managed one with backups | in the cluster, no backups |
-| Agents' keys | a secret manager, or `kubectl` | `kubectl` |
+| Secrets | a secret manager, copied in by External Secrets | a secret manager, copied in by [secrets.sh](secrets.sh) |
 | What differs in the settings | a small file of values | [values.yaml](values.yaml) |
 
 What it does not show: a second machine that takes over when the first one dies, x86 images (on a Mac they are Arm), and a cloud's own
@@ -25,25 +25,39 @@ You need Docker and three tools. On macOS: `brew install kind kubectl helm`. Giv
 samples/local-cluster/up.sh     # a cluster named vd, its registry and KEDA. Also after a restart of the computer
 ```
 
-Then, once, give the department its keys. `read -s` does not show what you type:
+Then give the department its [secrets](#where-the-secrets-are-kept), and ship it from its folder. Ship again after every change. Copy `values.yaml`
+first if your agents have other names, or your machine has more memory:
 
 ```sh
-kubectl config use-context kind-vd
-kubectl create namespace <project>
-read -s "CLAUDE?Claude key: "; echo; read -s "GH?GitHub token: "; echo
-kubectl -n <project> create secret generic <project>-secrets \
-  --from-literal=ANTHROPIC_API_KEY="$CLAUDE" --from-literal=GH_TOKEN="$GH"; unset CLAUDE GH
-```
-
-For a Claude plan, use `CLAUDE_CODE_OAUTH_TOKEN` in place of `ANTHROPIC_API_KEY`. To work as a GitHub App, leave out `GH_TOKEN` and see
-[Secrets](../../README.md#secrets).
-
-Ship the department from its folder, now and after every change. Copy `values.yaml` first if your agents have other names, or your machine
-has more memory:
-
-```sh
+kubectl config use-context kind-vd     # the commands below use the current cluster
 vd ship --context kind-vd --values <path>/values.yaml -n <project> --wait
 ```
+
+## Where the secrets are kept
+
+In a secret manager, as in a cloud. The cluster only has a copy. `secrets.sh` makes it from
+[Bitwarden Secrets Manager](https://bitwarden.com/help/secrets-manager-cli/), and needs its command `bws` and `jq`:
+
+```sh
+kubectl create namespace <project>
+read -s "BWS_ACCESS_TOKEN?Access token of a Bitwarden machine account: "; echo; export BWS_ACCESS_TOKEN
+samples/local-cluster/secrets.sh <project> \
+  <project>-secrets:CLAUDE_CODE_OAUTH_TOKEN \
+  <project>-github-app:VD_GITHUB_APP_ID=<the App's ID>,VD_GITHUB_APP_KEY \
+  slack-token:SLACK_BOT_TOKEN,SLACK_APP_TOKEN
+unset BWS_ACCESS_TOKEN
+```
+
+Each line is a secret in the cluster and the names of its values in Bitwarden. They are apart because not every pod may read all of them: agents get the first,
+only the pod that renews the GitHub token gets the second (`githubApp.secret` in the values), and only [Slack's pod](../../README.md#slack) the third. Leave
+out what you do not use. The machine account needs to read that Bitwarden project, and nothing more.
+
+After you change a value in Bitwarden, run it again, then `kubectl -n <project> rollout restart deployment`.
+
+Another place to keep them works too: what counts is the secrets in the cluster, and `kubectl create secret` makes them as well
+([Secrets](../../README.md#secrets)). External Secrets, which a cloud uses, can read Bitwarden, but needs another server with a certificate in the cluster, and a
+copy of the access token. For one machine the script does the same with less. The cluster does not encrypt its copy: whoever can use Docker on this machine can
+read it.
 
 ## Use it
 

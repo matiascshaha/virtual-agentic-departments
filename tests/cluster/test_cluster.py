@@ -8,6 +8,7 @@ Everything is real but Claude and GitHub: the images, the chart, KEDA, NATS, Pos
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -109,6 +110,36 @@ def shipped(department):
     yield
     if not os.environ.get("VD_KEEP"):
         remove_everything()
+
+
+@pytest.mark.skipif(not os.environ.get("VD_ESO"), reason="set VD_ESO=1 with External Secrets in the cluster")
+def test_external_secrets_fills_the_secrets_that_the_chart_names(department, tmp_path):
+    """With the manager that External Secrets has for tests in place of a cloud's."""
+    kept = [{"key": "claude", "value": "for all agents"}, {"key": "app-key", "value": "for one pod"}]
+    external = {"provider": {"fake": {"data": kept}}, "keys": {"KEY": "claude"}, "others": {"demo-github-app": {"APP_KEY": "app-key"}}}
+    out = tmp_path / "chart"
+    assert CliRunner().invoke(app, ["generate", "-p", str(department), "--out", str(out), "--registry", "none"]).exit_code == 0
+    remove_everything()
+    subprocess.run(["kubectl", "--context", CONTEXT, "create", "namespace", SPACE], check=True, capture_output=True)
+    template = [
+        "helm",
+        "template",
+        "demo",
+        str(out),
+        "--show-only",
+        "templates/secrets.yaml",
+        "--set-json",
+        f"secrets.external={json.dumps(external)}",
+    ]
+    kubectl("apply", "-f", "-", given=subprocess.run(template, check=True, capture_output=True, text=True).stdout)
+
+    def filled(name: str) -> dict[str, str]:
+        data = json.loads(kubectl("get", "secret", name, "-o", "json"))["data"]
+        return {key: base64.b64decode(value).decode() for key, value in data.items()}
+
+    until("the shared secret is there", lambda: filled("demo-secrets") == {"KEY": "for all agents"}, 60)
+    until("the App's key is in a secret of its own", lambda: filled("demo-github-app") == {"APP_KEY": "for one pod"}, 60)
+    remove_everything()
 
 
 def test_work_goes_on_when_a_worker_and_then_every_machine_dies(shipped):

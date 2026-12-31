@@ -7,6 +7,7 @@ Helm itself is not needed: these check the chart's files and values. VD_HELM=1 a
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import subprocess
@@ -345,6 +346,24 @@ def test_helm_fills_the_secret_from_a_manager_only_when_asked(department):
     external = docs["ExternalSecret"]["spec"]
     assert external["target"]["name"] == external["secretStoreRef"]["name"] == "demo-secrets"
     assert external["data"] == [{"secretKey": "ANTHROPIC_API_KEY", "remoteRef": {"key": "anthropic-api-key"}}]
+
+
+@pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")
+def test_helm_keeps_secrets_apart_that_not_every_agent_may_read(department):
+    out, _, _ = generate(department, "--registry", "ghcr.io/me")
+    external = {
+        "provider": {"gcpsm": {"projectID": "p"}},
+        "keys": {"GH": "gh"},
+        "others": {"demo-github-app": {"VD_GITHUB_APP_KEY": "app-key"}},
+    }
+    command = ["helm", "template", "demo", str(out), "--set-json", f"secrets.external={json.dumps(external)}"]
+    rendered = subprocess.run(command, check=True, capture_output=True, text=True).stdout
+    filled = {
+        d["metadata"]["name"]: [(one["secretKey"], one["remoteRef"]["key"]) for one in d["spec"]["data"]]
+        for d in yaml.safe_load_all(rendered)
+        if d and d["kind"] == "ExternalSecret"
+    }
+    assert filled == {"demo-secrets": [("GH", "gh")], "demo-github-app": [("VD_GITHUB_APP_KEY", "app-key")]}
 
 
 @pytest.mark.skipif(not os.environ.get("VD_HELM") or not shutil.which("helm"), reason="set VD_HELM=1 with helm installed")

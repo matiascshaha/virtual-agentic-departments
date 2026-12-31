@@ -26,7 +26,7 @@ from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Task
 from ..records.describe import first_line
 from ..records.sessions import AgentSession
 from .daily_limit import is_held
-from .gate import starting_points, until_it_passes
+from .gate import not_handed_in, starting_points, until_it_passes
 from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
 from .pauses import run_through_limits
@@ -201,6 +201,7 @@ class WorkerRunner:
         me, task = work.me, work.task
         outcome = turn.outcome = turn.outcome or Outcome("done", result.text or "(no summary)")
         title, notes, failed = outcome.title or me.name or first_line(outcome.summary, 70), [], []
+        left = []
         for name, git in turn.repos.items():
             try:
                 if name in turn.passed:
@@ -209,10 +210,18 @@ class WorkerRunner:
                     work.merged += [name] if is_merged else []
                 else:
                     await push_unfinished(self.rt, work.lock, git, me, name, f"{me.label}: {task.id} (work that is not finished)")
+                    if outcome.status == "done" and await not_handed_in(turn, name):
+                        left.append(f"- repos/{name}: {me.branch} has work that is not handed in")
             except (GitError, GitHubError) as e:
                 failed.append(f"- repos/{name}: {e}")
         if notes:
             outcome.summary += "\n\nWhere the change is now:\n" + "\n".join(notes)
+        if left:
+            outcome.summary += (
+                "\n\nEarlier work of this agent has not passed its checks and the code review, and has no pull request with it:\n"
+                + "\n".join(left)
+                + "\nIf it is needed, give the agent a task to finish it."
+            )
         if failed:
             outcome.status = "blocked"
             outcome.summary += f"\n\nThe work on {me.branch} could not be delivered:\n" + "\n".join(failed)

@@ -126,6 +126,35 @@ def test_build_makes_the_base_then_one_image_per_agent(department):
     assert {"dept/project.yaml", "dept/agents/manager.md", "dept/agents/worker.md", f"dept/{REGISTRY_PATH}"} <= set(manager_ctx)
 
 
+def test_the_base_image_pins_what_the_dependencies_need_too(monkeypatch):
+    """Otherwise two builds of one version can differ. The image is Linux, wherever it is built."""
+    needs = {
+        "virtual-department": ["Web_Client[fast]>=1", "pytest; extra == 'dev'"],
+        "web-client": ["core>=2", "speedups; extra == 'fast'", "docs-theme; extra == 'docs'", "pywin; sys_platform == 'win32'"],
+        "core": [
+            "web-client",
+            "macs-only; platform_system == 'Darwin'",
+            "linux-only; sys_platform == 'linux'",
+            "old; python_version < '3.12'",
+        ],
+        "speedups": [],
+        "linux-only": [],
+    }
+
+    def version(name: str) -> str:
+        if name not in needs:
+            raise images.importlib.metadata.PackageNotFoundError(name)
+        return "1.0"
+
+    monkeypatch.setattr(images.importlib.metadata, "requires", lambda name: needs[name])
+    monkeypatch.setattr(images.importlib.metadata, "version", version)
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    assert images._pinned_requirements() == ["core==1.0", "linux-only==1.0", "speedups==1.0", "web-client==1.0"]
+    del needs["linux-only"]  # as on a Mac
+    assert images._pinned_requirements() == ["core==1.0", "speedups==1.0", "web-client==1.0"]
+
+
 def test_the_base_tag_is_stable_for_the_same_library(department):
     dept = load(department)
     first, second = Recorder(), Recorder()

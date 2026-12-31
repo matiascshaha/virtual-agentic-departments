@@ -2,17 +2,19 @@
 
 Every manager's machine looks at the open pull requests on GitHub, about once a minute each. The agent that built the
 change hears what it has to fix, also when it had finished: it goes on with its memory. Its manager hears when the pull
-request is merged, closed or stuck. Each piece of news is told once.
+request is merged, closed or stuck. For a manager's own pull request that is the manager itself, except that whoever is above it hears
+when it is stuck. Each piece of news is told once.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, replace
 
 from ..git import GitError
 from ..github import FROM_US, GitHubError, PullActivity, github_name, read_activity
-from ..records.base import FOR_PERSON, GITHUB, GONE, Message, Pull, Task
+from ..records.base import FOR_PERSON, GITHUB, GONE, PERSON, Agent, Message, Pull, Task
 from .gate import ROUNDS
 from .merging import keys_for, merge_when_ready
 from .repos import refresh
@@ -75,13 +77,33 @@ async def look(rt: Runtime, pull: Pull) -> PullActivity:
     return activity
 
 
+def who_hears(rt: Runtime, agent: Agent) -> str:
+    """Who has to know what became of an agent's pull request: the manager whose scope it is in. A manager's own is in its own scope."""
+    return agent.id if agent.manager_id is None or rt.registry.is_manager(agent.role) else agent.manager_id
+
+
+async def waits_for_answer(rt: Runtime, me: Agent, pull: Pull) -> bool:
+    """Whether a manager's own pull request is stuck, and whoever gave it the work has not written to it since that news. So each answer
+    is good for one more fix."""
+    if pull.failed_rounds <= ROUNDS:
+        return False
+    is_about_it = re.compile(re.escape(pull.url) + r"(?!\d)")  # and not about number 12 when this is number 1
+    about = [
+        message.sender
+        for message in await rt.records.messages([me.request_id])
+        if (message.sender == GITHUB and is_about_it.search(message.text))
+        or (message.sender == (me.manager_id or PERSON) and message.recipient == me.id)
+    ]
+    return not about or about[-1] == GITHUB
+
+
 async def note_gone(rt: Runtime, pull: Pull, *tell: Message) -> list[Task | Message]:
     return await rt.records.update_pull(replace(pull, told=[*pull.told, GONE]), pull.told, tell)
 
 
 async def tell_news(rt: Runtime, pull: Pull) -> list[Task | Message]:
     agent = await rt.records.get_agent(pull.agent_id)
-    manager_id = agent.manager_id or agent.id
+    manager_id = who_hears(rt, agent)
     try:
         activity = await look(rt, pull)
     except RepoGone as e:
@@ -119,15 +141,21 @@ async def tell_news(rt: Runtime, pull: Pull) -> list[Task | Message]:
     updated = replace(pull, told=[*told, *(item.key for item in news)], failed_rounds=rounds)
     if news:
         found = "\n".join(item.text for item in news)
-        is_stuck = rounds > ROUNDS and agent.id != manager_id
-        text = (
-            f"{whose} is stuck: {pull.url} (repos/{pull.repo}). {ROUNDS} fixes in a row did not get it through. What is wrong now:\n{found}\n\n"
+        is_stuck = rounds > ROUNDS
+        next_step = (
             f"Decide what to do: give {agent.id} better instructions, give the piece to another agent, or ask the person."
+            if agent.manager_id
+            else "Do not fix it once more yourself. Close it and give the piece to a worker, or ask the person with message_human and go on "
+            "after the answer."
+        )
+        text = (
+            f"{'The pull request of ' + agent.label if agent.manager_id else whose} is stuck: {pull.url} (repos/{pull.repo}). "
+            f"{ROUNDS} fixes in a row did not get it through. What is wrong now:\n{found}\n\n{next_step}"
             if is_stuck
             else f"News from GitHub about your pull request {pull.url} (repos/{pull.repo}, branch {pull.branch}):\n{found}\n\n"
             "Fix what is right, commit it on that branch, and answer what you do not change with answer_on_pull_request."
         )
-        tell = [Message(agent.request_id, GITHUB, manager_id if is_stuck else agent.id, text)]
+        tell = [Message(agent.request_id, GITHUB, agent.manager_id or agent.id if is_stuck else agent.id, text)]
     return await rt.records.update_pull(updated, pull.told, tell)
 
 

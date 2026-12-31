@@ -19,7 +19,7 @@ me. A change to the CI workflows waits for my approval on GitHub.
 
 | ID | Requirement | Acceptance criteria | Status |
 | --- | --- | --- | --- |
-| RV1 | Every pull request is reviewed | Every open pull request that is not a draft is reviewed, whoever opened it, in every repo that the reviewer was given access to. Each new commit is noticed within about a minute and reviewed. On a public repo, a pull request by someone who cannot write there is reviewed only after someone who can has reviewed that commit. | Built |
+| RV1 | Every pull request is reviewed | Every open pull request that is not a draft is reviewed, whoever opened it, in every repo that the reviewer was given access to. Nobody else can have it review their repos. Each new commit is noticed within about a minute and reviewed. On a public repo, a pull request by someone who cannot write there is reviewed only after someone who can has reviewed that commit. | Built |
 | RV2 | Findings are real problems, not noise | It reports a change that does not solve its problem, does not fit the system, breaks something else or opens a security hole. It does not report style, diagnostics, cleanup or what REVIEW.md rules out. Each finding is on its line, as Important, Nit or Pre-existing, with at most three Nits a review. Nothing is posted twice. | Built |
 | RV3 | A pull request cannot change the rules it is judged by | CLAUDE.md, REVIEW.md and `.github/RISK.md` are read from the base branch. | Built |
 | RV5 | Long reviews step back | From the third round on, if something is still open, the review asks the author to reconsider the approach. After it, only what is new is reviewed. | Built |

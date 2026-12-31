@@ -79,8 +79,12 @@ class Limits(_Strict):
 
 
 class PullReviews(_Strict):
-    """How the reviewer decides who has to approve a pull request (R40)."""
+    """Which GitHub App the reviewer is, and how it decides who has to approve a pull request (R40)."""
 
+    app_id: int | None = None  # its own App, not the one of the other agents
+    accounts: list[str] = Field(
+        default_factory=list
+    )  # reviews only in these; a public App can be installed by strangers, and they would spend
     trusted_authors: list[str] = Field(default_factory=list)  # their Low changes need no approval; a GitHub App's name ends in [bot]
     most_people: Literal[1, 2] = 2  # what a High change needs; 1 for a team of one
 

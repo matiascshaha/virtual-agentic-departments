@@ -39,7 +39,7 @@ from .pulls import (
 from .review.asking import Asker, LimitReached, RetryWontHelp, ReviewFailed
 from .reviewing import clone, login_with, post, review_round
 
-APP_ID, APP_KEY = "VD_REVIEWER_APP_ID", "VD_REVIEWER_APP_KEY"
+APP_KEY = "VD_REVIEWER_APP_KEY"
 LOOK_EVERY = 60  # seconds
 REVIEWS_AT_ONCE = 3
 MINUTES_BETWEEN_TRIES = [1, 5, 30]  # the last one repeats, until the agent's `retries` are used up; a new commit starts again
@@ -54,11 +54,11 @@ class Tries:
     memory: Memory | None = None  # a review that is paid for, in case GitHub was down when the check had to keep it
 
 
-def take_app() -> App | None:
+def take_app(app_id: int | None) -> App | None:
     """The reviewer's own GitHub App, not the one the other agents work as: with that, they could pass their own work. The key leaves the
     environment, which every Claude Code inherits."""
-    app = App(os.environ.pop(APP_ID, ""), os.environ.pop(APP_KEY, ""))
-    return app if app.id and app.key else None
+    key = os.environ.pop(APP_KEY, "")
+    return App(str(app_id), key) if app_id and key else None
 
 
 class ReviewerRunner:
@@ -93,7 +93,10 @@ class ReviewerRunner:
             if not self.me:
                 self.app_id, self.me = await installations.who_am_i()
                 log.info("%s: reviews as %s", self.agent.name, self.me)
+            accounts = {account.lower() for account in self.rt.project.pull_reviews.accounts}
             for installation in await installations.all():
+                if accounts and installation.account.lower() not in accounts:
+                    continue
                 if installation.missing:
                     log.error("the App lacks permissions on %s: %s", installation.account, ", ".join(installation.missing))
                     continue

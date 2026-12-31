@@ -513,6 +513,16 @@ async def test_without_its_permissions_it_does_nothing_and_says_so(reviewer, mod
     assert not model.asked and "lacks permissions on acme: checks: write" in caplog.text
 
 
+async def test_it_reviews_only_in_the_accounts_that_the_department_names(reviewer, model):
+    number, rules = reviewer.propose("typo", {"hello.txt": "helo\n"}), reviewer.rt.project.pull_reviews
+    rules.accounts = ["somebody-else"]
+    await reviewer.look()
+    assert not model.asked and reviewer.github.shown(REVIEW, number) is None and not reviewer.github.tokens
+    rules.accounts = ["Acme"]
+    await reviewer.look()
+    assert model.asked and reviewer.github.shown(REVIEW, number)
+
+
 # In the department
 
 
@@ -558,10 +568,9 @@ def test_validate_catches_settings_that_would_do_nothing(department):
 
 
 async def test_the_reviewer_needs_an_app_of_its_own(department, monkeypatch):
-    monkeypatch.setenv("VD_REVIEWER_APP_ID", "42")
     monkeypatch.setenv("VD_REVIEWER_APP_KEY", PEM)
-    assert runner_module.take_app() == App("42", PEM) and "VD_REVIEWER_APP_KEY" not in os.environ
-    assert runner_module.take_app() is None
+    assert runner_module.take_app(42) == App("42", PEM) and "VD_REVIEWER_APP_KEY" not in os.environ
+    assert runner_module.take_app(42) is None, "the key is gone"
 
 
 async def test_a_trial_prints_the_review_and_posts_nothing(reviewer, model, monkeypatch, tmp_path):

@@ -18,7 +18,7 @@ from ..backends.base import Delivery
 from ..department.config import AgentSpec
 from ..git import Git, GitError, clone, git_env
 from ..github import GitHubError
-from ..harness.base import HarnessRequest
+from ..harness.base import HarnessRequest, ToolError
 from ..messages.envelope import Envelope
 from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
@@ -33,7 +33,7 @@ from .repos import checkout_repos, merged_commits, refresh
 from .sending import send_unsent, tell_person_once
 from .shared import UNWATCHED, Runtime, Turn, log, system_prompt
 from .team import describe
-from .tools import manager_tools
+from .tools import manager_tools, share_context
 from .wake_ups import MOST_WAKE_UPS, count, give_up, has_something_coming, wake, words
 from .worker import backoff
 
@@ -249,10 +249,10 @@ class ManagerAtWork:
                 path.write_text(skeleton(me, task.instructions))
                 await self.save_context(f"{me.label}: start plan")
 
-    async def save_context(self, message: str) -> None:
+    async def save_context(self, message: str, turn: Turn | None = None) -> None:
         if self.context is None:
             return
-        pushed = await push_context(self.rt, self.context, message)
+        pushed = await (share_context(turn, message) if turn else push_context(self.rt, self.context, message))
         if pushed.problem:
             log.warning("%s: could not push the plan: %s", self.id, pushed.problem)
         elif pushed.overtaken:
@@ -345,8 +345,8 @@ class ManagerAtWork:
         async with heartbeat(rt, delivery, None):
             result = await run_through_limits(turn, request, task.id if env.task_id == task.id else None)
         try:
-            await self.save_context(f"{me.label}: plan update after {env.type} from {env.from_}")
-        except GitError as e:
+            await self.save_context(f"{me.label}: plan update after {env.type} from {env.from_}", turn)
+        except (GitError, ToolError) as e:
             log.warning("%s: %s", self.id, e)
         await self.push_repos(me)
 

@@ -19,7 +19,7 @@ when it starts, and the code review reads the newest one.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..git import Git
@@ -59,6 +59,7 @@ def plan_file(turn: Turn) -> Path:
 class Pushed:
     problem: str = ""  # why it could not be pushed
     overtaken: bool = False  # another request changed the requirements or the design decisions at the same time
+    told: list[str] = field(default_factory=list)  # the workers that were sent what changed for them (tools.share_context)
 
 
 async def push_context(rt: Runtime, context: Git, message: str) -> Pushed:

@@ -53,9 +53,15 @@ def set_header(agent_file: Path, change: Callable[[dict], dict]) -> None:
 
 
 def add_manager_skill(folder: Path) -> None:
+    """One that the managers already have, by its folder's name, is replaced."""
     shutil.copytree(folder, DEPT / "skills" / folder.name)
     entry = f"../skills/{folder.name}"
-    set_header(DEPT / "agents" / "manager.md", lambda settings: {"skills": [*settings.get("skills", []), entry]})
+
+    def with_it(settings: dict) -> dict:
+        others = [skill for skill in settings.get("skills", []) if skill.rstrip("/").rsplit("/", 1)[-1] != folder.name]
+        return {"skills": [*others, entry]}
+
+    set_header(DEPT / "agents" / "manager.md", with_it)
 
 
 def main(repos: Path, shared_library: str | None, model: str | None, manager_skill: Path | None) -> None:

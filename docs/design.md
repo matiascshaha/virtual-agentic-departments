@@ -394,7 +394,9 @@ manager's report lists each repo's result.
 workspace, whether the change does what the task and the plan ask and whether it is good code. It gets
 the task, the plan and the diff since the last commit that passed, without what came in from main, and answers with problems, each with evidence, and
 suggestions. Problems go back to the same worker, and the next review is told what the last one found
-and what the worker answered. Checks and reviews share 3 tries: after 3 without a pass the result goes
+and what the worker answered. The first review is told to report everything at once. What it missed blocks a later one only when the software
+does something wrong: in a timed run, a gap in the tests that the first review had not mentioned cost a third review, two and a half
+minutes, and that decided when the whole request was done. Checks and reviews share 3 tries: after 3 without a pass the result goes
 to the manager as blocked, with what failed, and the manager decides. Suggestions never block; they go to the manager
 with the result. Each review is a run of its own with its cost, capped at a quarter of the worker's
 budget and 10 minutes. A review that cannot run is tried once more. After that the change goes to the manager as blocked: no
@@ -416,7 +418,9 @@ cannot write to the department, so an agent cannot edit the standard.
 
 **The manager decides what several pieces of work do the same way (R38).** It writes each convention
 under `## Conventions` in its plan before it hands out the work. `update_plan` pushes the plan at
-once, so a worker that starts right after reads it, and the code review reads the newest plan and
+once, so a worker that starts right after reads it, and sends the conventions and the test cases to the workers at work when these changed.
+Before, the manager passed a new convention on by hand: in an eval run it told three of five workers, and the other two were sent back over it. It happens at every push of the plan, whichever tool it comes from, because a manager also edits the plan as a file
+and shares it with `save_requirements`, or by ending its turn. The code review reads the newest plan and
 holds the change to it. A worker that misses a convention asks its manager and waits for the answer.
 The worker whose piece uses a convention first adds it to the repo's own instructions in the same
 pull request, so later requests follow it. A person's correction goes there too, on a line that ends
@@ -510,10 +514,10 @@ a person's comment starts the count again. The manager also hears when it is mer
 
 **A manager splits work when that is faster (R22).** What a split saves is the time of all pieces together, minus the
 longest one. What it costs is a brief, a worker that reads the repo from the start, and a review for each piece: about 3 minutes. So
-small pieces are put together until there are no more than places for workers. The numbers are in the manager's prompt, and are estimates
-from two eval runs on Dec 30, 2026, in which ten workers with one small piece each were slower than one manager. There, the first worker started after 4
+small pieces are put together until there are no more than places for workers. How to decide it is in the `parallelize-agents` skill, so that agents outside
+VD can use it too. The manager's prompt tells it to open that skill first, and has only what is VD's own. The numbers are estimates from eval runs on Dec 30, 2026, in which ten workers with one small piece each were slower than one manager. There, the first worker started after 4
 minutes. So now a manager saves a short plan, assigns the pieces, and writes the requirements and the test cases while the workers build.
-That has not been measured yet.
+The times of all runs are in [evals/README.md](../evals/README.md#comparing-a-skill).
 
 **Managers split large work into sub-scopes.** `delegate_scope` sends a scope to the manager role,
 and any free manager copy takes it as a new manager one level down. By default a request goes at most 3
@@ -916,4 +920,5 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d73"></a>D73 | [R53](requirements.md#r53), [R40](requirements.md#r40) | With `merged_by: vd`, a repo without `scripts/check.sh` fails the checks (Dec 25). | In the first long run, two workers reported a failing test, and VD merged both changes, because nothing had run the tests. A new repo has no checks on GitHub either. | Let VD guess the command from package.json or the like (rejected in D36); only tell the managers to add the script (done too, but nothing enforces it) |
 | <a name="d74"></a>D74 | [R66](requirements.md#r66), [R60](requirements.md#r60), [R38](requirements.md#r38) | Keep one `design-decisions.md` next to `requirements.md` in each project's context repo, written by managers (Dec 26). Share it with `update_plan`. | Design needs a place of its own to stay out of the requirements. A table is short enough to read before every plan. Saving the plan already pushes the context repo, so no new tool is needed. | A section in `requirements.md` (rejected: it mixes design into it again)<br>A full design document per project (still deferred, [D23](#d23))<br>Only in each request's plan (rejected: later requests do not read it) |
 | <a name="d75"></a>D75 | [R50](requirements.md#r50) | Ask a worker to read its own change once, in the answer to `finish_task` (Dec 30). | Instructions read before the code was written are far away by the end. The answer to a call reaches the agent at the right moment, with its session warm, and costs seconds. A review that blocks costs minutes. | A line in the worker's prompt (it was there: "Follow the code standard")<br>Review less strictly (rejected: what it finds is right) |
+| <a name="d76"></a>D76 | [R50](requirements.md#r50) | A later review of the same change blocks only over what is not fixed, what the fix brought in and wrong results (Dec 30). | Two reviewers never find exactly the same, so full reviews one after the other keep finding something. The change waits for each. What a later one finds still reaches the manager as a suggestion. | Every review looks at everything again (replaced)<br>Only check the fixes (rejected: a bug found late still has to block) |
 | <a name="d77"></a>D77 | [R10](requirements.md#r10) | Give new managers and workers Anthropic's `frontend-design` skill, linked from its own repo (Dec 30). The manager decides the look once, in its plan. The agents' files tell them to choose where the skill says to confirm with the client. | The first app that VD built had no design at all. Several workers with the skill and no shared look would each invent their own. Agents run for hours and should not wait for a person. | A changed copy in agent-commons (it would miss Anthropic's updates)<br>A separate designer agent (the skill needs no other access or environment) |

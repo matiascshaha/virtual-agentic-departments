@@ -114,12 +114,13 @@ that never passes is more often a broken task than a weak department.
 ### Comparing a skill
 
 To see whether a skill helps the managers, run the same tasks with and without it, before it is in any department. `manager_skill` is
-its folder on your machine, and only the managers get it:
+its folder on your machine, and only the managers get it. One with the name of a skill that they already have takes its place, so you can also
+compare a change to a skill:
 
     SPLIT=add-ten-banks,add-three-features,say-more-in-the-month,fix-three-small-things,read-the-support-mail
     uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ...
     uv run inspect eval evals/department.py@department -T tasks=$SPLIT --max-samples 1 ... \
-        -T manager_skill=../agent-commons/plugins/split-work/skills/split-work
+        -T manager_skill=../agent-commons/plugins/parallelize-agents/skills/parallelize-agents
     uv run python evals/summary.py <log with it> --baseline <log without it>
 
 `-T also_ask="Have a separate worker build each bank, as many at the same time as you can."` adds a sentence to the request. Compare with that too: when
@@ -152,37 +153,40 @@ a skill about splitting work:
 
 | task | how the pieces hang together | what should pay off |
 | --- | --- | --- |
-| `add-ten-banks` | ten small pieces that share no file and no test | one agent, by the runs below; workers at the same time are about as fast, for far more |
+| `add-ten-banks` | ten small pieces that share no file and no test | workers at the same time, with two banks each. One bank for each worker does not |
 | `add-three-features` | three large pieces that share no file and no test | workers at the same time |
 | `say-more-in-the-month` | three pieces in different files, and one test that all of them change | seeing that test first |
 | `fix-three-small-things` | three pieces of a line or two | one agent |
 | `read-the-support-mail` | some 80,000 tokens of mail to read, a short answer, and then a feature that needs none of it | handing off the reading |
 
-The first round, one trial of each with and without the skill `split-work` (Dec 30, 2026, Opus 5.6): 8 of 8 passed in 1.5 to 7 minutes for
+The first round, one trial of each with and without an early version of the skill, then called `split-work` (agent-commons 5299443, Dec 30, 2026, Opus 5.6): 8 of 8 passed in 1.5 to 7 minutes for
 $0.65 to $2.63, and no manager started a worker. `add-ten-banks` had only three banks then. One agent built them in 6 minutes, so it has ten now. The other three show that managers leave small work whole. On `read-the-support-mail` they took the quotes out of the mails with a
 script, and then read the rest themselves.
 
-Then `add-ten-banks` ran once as it is, and once with `also_ask` for a separate worker for each bank (same day and model):
+Then the two large goals ran on each version of the managers' instructions, on the same day with the same model. "Alone" is with
+`also_ask="Build all of it yourself, without workers."`. The time, and the cost at API prices:
 
-| | the manager decides | a worker for each bank |
-| --- | --- | --- |
-| time | 13.2 minutes | 15.6 minutes |
-| cost at API prices | $4.31 | $20.12 |
-| workers | 0 | 10, at most 5 at once |
-| the manager's context | 122,801 tokens | 154,498 tokens |
-| hidden tests | 25 of 28 | 24 of 28 |
+| version | what is new | `add-three-features` | `add-ten-banks` |
+| --- | --- | --- | --- |
+| before, alone | the instructions before that day | 15:31, $5.32 | 13:09, $4.31 (it chose this itself) |
+| before, workers | | 12:16, $8.91 | 15:35, $20.12 (one bank each, by `also_ask`) |
+| 5c18400, workers | workers start first, small pieces together | 8:35, $7.96 | 6:45, $10.05 |
+| b9cf3f7, alone | | 15:37, $5.43 | 15:37, $5.37 |
+| b9cf3f7, workers | workers read their own change before the review | 6:45, $6.19 and 7:01, $6.19 | 8:04, $10.74 |
+| 7a59c60, workers | the skill `parallelize-agents` | 7:22, $6.27 | 9:02, $10.51 |
+| d766498, workers | reviews block only what can happen in the repo | 9:39, $7.41 | 8:31, $11.14 |
+| 69332c0 and 3a0b951, workers | the first review reports everything, new rules reach all workers | 7:06, $6.20 and 8:51, $6.54 | 7:06, $9.92 and 7:48, $9.85 |
+| 3a0b951, alone | | | 16:08, $5.39 |
 
-- **Splitting did not pay off.** The manager planned for 4 minutes before the first worker, five of the ten waited 2 to 5 minutes for a place
-  (`limits.max_agents` is 6), and each bank took 2 to 3 minutes to build, with its review and fixes on top. One agent needed 1.3 minutes a bank.
-- **The two did not do the same amount.** The workers wrote about 415 lines a bank, most of them tests, and the manager about 165. Each bank was
-  reviewed by itself, 22 reviews in all, and the manager's work had 2 reviews for everything. Both kinds of review found real bugs.
-- **Both trials count as failed, and the task was at fault.** The hidden tests used things that the banks' pages did not mention, such as an entry
-  without a payee. With those inputs changed, the code of both passed 28 of 28. The pages say them now, and the tests are as they were. There
-  has been no real run since.
-- **It says nothing about large pieces.** `add-three-features` is there for that. It has had no real run yet.
-
-After these runs the manager's instructions changed: it decides by the time that a split saves, puts small pieces together, and assigns the work
-before it writes the requirements and the test cases. No real run has been made with that yet.
+- **Workers are about twice as fast, not at least twice.** On the newest version that is 1.8 and 2.2 times for the features, and 2.1 and 2.3 for the
+  banks, for 1.2 and 1.8 times the price. One agent alone varies by minutes too, so take these as rough numbers.
+- **Every run passed all checks, but for the first two of `add-ten-banks`.** Their hidden tests used things that the banks' pages did not mention, such
+  as an entry without a payee. The pages say them now, and the tests are as they were.
+- **At first, planning cost more than splitting saved.** The first worker started after 3 to 4 minutes, and with ten pieces, half of the workers waited for a
+  place (`limits.max_agents` is 6). Now it starts after 25 to 47 seconds, and five workers get two banks each.
+- **Since then, reviews decide the time.** A piece that is sent back needs about one and a half minutes more, and when it is the last piece, everybody waits.
+  Most blocks were weak tests and broken rules. Reviews also found wrong results in the banks that the hidden tests do not cover.
+- **Not seen in a real run yet:** a rule that a manager adds to its plan as a file and shares with `save_requirements`. A test covers it.
 
 Three come from VD's first long run, the diet app of December 25, 2026, on a small app like it (`apps/daily`):
 

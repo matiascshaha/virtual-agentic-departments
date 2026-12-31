@@ -14,6 +14,11 @@ spec:
   {{- if not $scaled }}
   replicas: {{ $a.minReplicas }}
   {{- end }}
+  {{- if eq $a.kind "reviewer" }}
+  # One copy at a time: two would each review the same commit.
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ $.Values.project }}-{{ $name }}

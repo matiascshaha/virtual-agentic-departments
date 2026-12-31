@@ -15,3 +15,4 @@ The change sets the tier, not the author.
 - `docs/requirements.md`
 - `src/vdept/templates/chart/*`
 - `src/vdept/github.py`
+- `src/vdept/reviewer/*`

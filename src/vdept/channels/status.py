@@ -8,12 +8,14 @@ from ..records.describe import cost, duration, first_line, without_cost
 
 def render(overview: Overview) -> str:
     """The open requests and what finished lately."""
-    runs = [run for member in overview.members for run in member.runs]
-    if not overview.members:
+    runs = [run for member in overview.members for run in member.runs] + overview.reviews
+    if not overview.members and not runs:
         return f"Nothing is open, and nothing finished in the last {RECENT_DAYS} days."
     by_request = {r.id: [m for m in overview.members if m.agent.request_id == r.id] for r in overview.requests}
     rows = [_agent_row(member) for members in by_request.values() for member in members]
+    rows += [_review_row([run for run in overview.reviews if run.about == url]) for url in dict.fromkeys(r.about for r in overview.reviews)]
     costs = [f"{request_id} {cost(run for m in members for run in m.runs)}" for request_id, members in by_request.items()]
+    costs += [f"reviews of pull requests {cost(overview.reviews)}"] if overview.reviews else []
     roles = sorted({run.role for run in runs})
     lines = [
         _table(["AGENT", "NAME", "REQUEST", "STATE", "RUNS", "COST", "LAST"], rows),
@@ -63,6 +65,20 @@ def _agent_row(member: Member) -> list[str]:
     agent, runs = member.agent, member.runs
     last = member.task.result or (runs[-1].error if runs else "") or member.task.instructions
     return [agent.id, agent.name, agent.request_id, member.state, str(len(runs)), cost(runs), first_line(last, 60)]
+
+
+def _review_row(runs: list[Run]) -> list[str]:
+    """The reviews of one pull request."""
+    last = runs[-1]
+    return [
+        last.about.removeprefix("https://github.com/"),
+        last.role,
+        "",
+        last.result,
+        str(len(runs)),
+        cost(runs),
+        first_line(last.error, 60),
+    ]
 
 
 def _run_row(run: Run, member: Member) -> list[str]:

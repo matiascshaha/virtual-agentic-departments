@@ -231,6 +231,20 @@ async def test_agents_and_their_reviews_run_on_opus_5_6_at_high_effort(departmen
         assert {(r["model"], r["output_config"]["effort"]) for r in asked if r.get("tools")} == {("claude-opus-5-6", "high")}
 
 
+async def test_a_question_about_a_change_cannot_read_files_outside_its_folder(tmp_path, monkeypatch):
+    """With the real Claude Code. The change itself can bring a link that points out of the folder."""
+    folder, secret = tmp_path / "checkout", tmp_path / "secret.txt"
+    folder.mkdir()
+    secret.write_text("the-secret")
+    (folder / "code.py").write_text("the-code")
+    (folder / "link.txt").symlink_to(secret)
+    question = Question("Is it good?", "Be brief.", folder, schema({}), "claude-opus-5-6", "high", 5.0, 60.0)
+    async with a_fake_claude(monkeypatch, [folder / "code.py", folder / "link.txt", secret]) as requests:
+        await ClaudeHarness().ask(question)
+    seen = json.dumps(requests)
+    assert "the-code" in seen and "the-secret" not in seen
+
+
 @pytest.mark.parametrize("kind", ["memory", "postgres"])
 async def test_a_resumed_run_costs_only_its_own_part_of_the_session(department, tmp_path, monkeypatch, kind, request):
     """With the real Claude Code, because the session's total is in a format of its own. Each machine resumes from the store alone."""

@@ -44,6 +44,7 @@ class Registry(BaseModel):
 
 
 def compile_registry(project: Project, agents: dict[str, AgentSpec]) -> Registry:
+    """Without the reviewer: it finds its work on GitHub (R40), and no agent can give it any."""
     entries = {
         name: AgentEntry(
             name=name,
@@ -53,7 +54,7 @@ def compile_registry(project: Project, agents: dict[str, AgentSpec]) -> Registry
             model=spec.header.model,
         )
         for name, spec in sorted(agents.items())
-        if name in project.agents
+        if name in project.agents and not spec.is_reviewer
     }
     relationships = None
     if project.relationships is not None:

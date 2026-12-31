@@ -78,6 +78,13 @@ class Limits(_Strict):
     max_agents: int = Field(default=6, ge=2)  # one place is always left for managers
 
 
+class PullReviews(_Strict):
+    """How the reviewer decides who has to approve a pull request (R40)."""
+
+    trusted_authors: list[str] = Field(default_factory=list)  # their Low changes need no approval; a GitHub App's name ends in [bot]
+    most_people: Literal[1, 2] = 2  # what a High change needs; 1 for a team of one
+
+
 class Channel(_Strict):
     """A channel adapter and the manager it points at (R31)."""
 
@@ -135,11 +142,12 @@ class Project(_Strict):
     repos: list[Repo] = Field(default_factory=list)  # with github_org, only what is not there or needs another branch
     shared_library: str | None = None
     context_repo: str | None = None
-    merged_by: Literal["person", "vd"] = "person"  # who merges on GitHub, until the PR bot does (R40, runtime/merging.py)
+    merged_by: Literal["person", "vd"] = "person"  # who merges on GitHub (R40, runtime/merging.py)
     agents: list[str]
     routes: list[Route] = Field(default_factory=list)
     relationships: list[Relationship] | None = None
     limits: Limits = Field(default_factory=Limits)
+    pull_reviews: PullReviews = Field(default_factory=PullReviews)
     channels: list[Channel] = Field(default_factory=list)
     schedules: list[Schedule] = Field(default_factory=list)
     events: list[WorkEvent] = Field(default_factory=list)
@@ -164,7 +172,7 @@ class AgentHeader(_Strict):
     name: str
     purpose: str
     accepts: str
-    kind: Literal["manager", "worker"] = "worker"
+    kind: Literal["manager", "worker", "reviewer"] = "worker"
     always_on: bool | None = None  # false: scales to zero when idle. Unset: true except for workers (R1)
     model: str = DEFAULT_MODEL
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
@@ -192,6 +200,10 @@ class AgentSpec(BaseModel):
     @property
     def is_manager(self) -> bool:
         return self.header.kind == "manager"
+
+    @property
+    def is_reviewer(self) -> bool:
+        return self.header.kind == "reviewer"
 
     @property
     def is_always_on(self) -> bool:

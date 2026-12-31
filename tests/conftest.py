@@ -87,6 +87,18 @@ def edit_header(root: Path, agent: str, lines: str) -> None:
     path.write_text(path.read_text().replace("\n---\n", f"\n{lines}\n---\n", 1))
 
 
+REVIEWER = "---\nname: reviewer\npurpose: Reviews pull requests.\naccepts: Nothing.\nkind: reviewer\nmax_budget_usd: 15\n---\n\nWe care most about money.\n"
+
+
+def add_reviewer(department: Path) -> None:
+    """Add the agent that reviews pull requests (R40)."""
+    (department / "agents" / "reviewer.md").write_text(REVIEWER)
+    project = yaml.safe_load((department / "project.yaml").read_text())
+    project["agents"].append("reviewer")
+    project["pull_reviews"] = {"trusted_authors": ["acme-department[bot]", "ana"]}
+    (department / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
+
+
 @pytest.fixture
 def remotes(department: Path) -> Path:
     return department.parent / "remotes"

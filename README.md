@@ -686,8 +686,8 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    the task and the plan (R50). What fails goes back to the same agent to fix; after 3 tries without a pass,
    the manager decides. A change whose review cannot run also goes to the manager, and not to a pull request. A repo without that
    script is reported as not checked, and with [`merged_by: vd`](#let-vd-merge) the change has to add it first.
-4. A change that passes gets its own pull request, which the runner opens (R51). **You merge it on GitHub,** until
-   the PR bot, a separate project, does it, or VD does if you [turn that on](#let-vd-merge). `vd status` lists the pull requests that wait. About once a minute, VD looks at each
+4. A change that passes gets its own pull request, which the runner opens (R51). **You merge it on GitHub,**
+   or VD does if you [turn that on](#let-vd-merge). A [reviewer](#the-reviewer) can check it first. `vd status` lists the pull requests that wait. About once a minute, VD looks at each
    one. The worker that built it is told about failing checks, conflicts with main and comments, and fixes them with its memory,
    also when it had finished. After 3 fixes in a row that did not help, its manager decides.
    A repo that is not on GitHub has no pull requests: there, the runner merges a change into main as soon as it passes.
@@ -697,9 +697,50 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
 A manager sleeps between messages. When it ends a turn with work left and nothing on its way that would wake it, VD wakes it, up to
 three times in a row, and then tells you which success criteria are not met (R65).
 
+### The reviewer
+
+An agent that reviews every pull request, yours too: it comments on what it finds, says how risky the change is, and passes or fails it
+with two checks, `vd/review` and `vd/approval` (R40). It never merges or approves. Four Claude sessions look for problems, and three others vote on what they
+found. [More about it](docs/reviewer/design.md). It is new: it has reviewed three old pull requests as a trial, and has not posted on
+one yet, so try it first. This prints a review and posts nothing:
+
+```sh
+uv run vd review https://github.com/owner/repo/pull/12   # open or merged; GH_TOKEN for a private repo
+uv run vd review ~/code/my-repo --base main              # what is committed there, compared with main
+```
+
+To add it to the department:
+
+1. [Create a GitHub App](https://github.com/settings/apps/new) for it, **not the one the other agents work as**, with the webhook off and these repository
+   permissions: Checks and Pull requests read and write, Contents read-only. Install it on the repos it should review. Make a private key.
+2. Write `agents/reviewer.md` and list `reviewer` under `agents` in project.yaml. What you write below the header is added to its instructions:
+
+   ```markdown
+   ---
+   name: reviewer
+   purpose: Reviews every pull request.
+   accepts: Nothing. It finds its work on GitHub.
+   kind: reviewer
+   max_budget_usd: 15   # the most one review may cost
+   ---
+   ```
+3. Say in `project.yaml` whose changes can pass without a person when their risk is low. An App's name ends in `[bot]`:
+
+   ```yaml
+   pull_reviews:
+     trusted_authors: ["my-department[bot]", "my-github-name"]
+     most_people: 1   # a High change needs two approvals, or one for a team of one
+   ```
+4. Start `vd run` with the App's ID in `VD_REVIEWER_APP_ID` and the whole private key in `VD_REVIEWER_APP_KEY`. In a cluster, put both in the secret
+   `<project>-reviewer-secrets`, which only its pod gets. Without a cluster, run it apart from the others,
+   with `vd run --role reviewer` in a container or an account of its own: agents have a shell, and whoever has the key can pass any change. Run one copy.
+
+To make its checks count, require both on `main` in the repo's branch rules. In each repo, `.github/RISK.md` can say what is Low, Medium and High and which paths always need a
+person, and `REVIEW.md` what not to report.
+
 ### Let VD merge
 
-Until the PR bot is there, VD can merge its own pull requests, so work goes on while you are away. Add this to `project.yaml` and restart `vd run`:
+VD can merge its own pull requests, so work goes on while you are away. Add this to `project.yaml` and restart `vd run`:
 
 ```yaml
 merged_by: vd   # the default is person
@@ -732,6 +773,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `runtime/` | Running the agents: worker and manager runners, their tools and plan files, the checks and the code review, pull requests, and what starts by itself: schedules, the backlog and the daily limit |
 | `records/` | Goals, requests, agents, tasks, runs, pull requests, messages, locks and sessions: Postgres, or in memory for tests; the local Postgres |
 | `backends/` | The bus: NATS, or in memory for tests |
+| `reviewer/` | The agent that reviews pull requests on GitHub, and `vd review` |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
 | `channels/` | The terminal channel, the Slack channel, the backlog's commands, the status view and the live page (`vd watch`) |
 | `deploy/` | The base image, one image per environment and one per agent; the Helm chart; deploy and ship |

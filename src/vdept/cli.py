@@ -1,4 +1,4 @@
-"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, backlog, slack, github-token, status, watch, dev-server."""
+"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, backlog, slack, review, github-token, status, watch, dev-server."""
 
 from __future__ import annotations
 
@@ -296,7 +296,7 @@ def setup(path: Path = PathArg, nats_url: str = NatsOpt, database: str = Databas
         backend = await _connect(nats_url, database, names)  # connecting creates the tables, streams and buckets
         count = 0
         for name, spec in dept.agents.items():
-            for q in queues(names, name, spec.is_manager):
+            for q in queues(names, name, spec.header.kind):
                 await backend.bus.ensure_consumer(q.subject, q.consumer)
                 count += 1
         await backend.close()
@@ -323,6 +323,7 @@ def run(
 async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None, copies: int | None, workdir: Path | None) -> None:
     from .deploy.images import SKILLS_DIR
     from .harness.claude import ClaudeHarness
+    from .reviewer.runner import APP_ID, APP_KEY, take_app
     from .runtime.department import InvalidDepartment, load_runtime, start
     from .runtime.repos import refresh
 
@@ -331,6 +332,7 @@ async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None
     except ConfigError as e:
         _fail(str(e))
     backend = await _connect(nats_url, database, Names(project.project))
+    reviewer_app = take_app()  # out of the environment before an agent starts
     keep_from_agents()
     work = workdir or Path(tempfile.mkdtemp(prefix="vdept-"))
     try:
@@ -342,7 +344,11 @@ async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None
     if unknown:
         await backend.close()
         _fail(f"Unknown roles: {', '.join(unknown)}")
+    rt.reviewer_app = reviewer_app
     for name in roles or rt.agents:
+        if rt.agents[name].is_reviewer and reviewer_app is None:
+            await backend.close()
+            _fail(f"Set {APP_ID} and {APP_KEY} for the {name}: the ID of its own GitHub App, and a private key made on the App's page.")
         for server, spec in rt.agents[name].header.mcp_servers.items():
             if missing := sorted(spec.variables - os.environ.keys()):
                 await backend.close()
@@ -595,6 +601,27 @@ def slack(path: Path = PathArg, nats_url: str = NatsOpt, database: str = Databas
         await backend.close()
 
     asyncio.run(main())
+
+
+@app.command()
+def review(
+    what: str = typer.Argument(help="The address of a pull request, open or merged, or the folder of a repo."),
+    base: str = typer.Option("main", help="For a folder: what its current commit is compared with."),
+    max_usd: float = typer.Option(None, min=0, help="The most it may cost, at API prices. Default: the reviewer's max_budget_usd."),
+    path: Path = PathArg,
+) -> None:
+    """Review one change as the reviewer would (R40), and print the result. Nothing is posted.
+
+    It runs as the department's reviewer, if it has one. For a private repo, GH_TOKEN has to hold a token that can read it."""
+    from .github import GitHubError
+    from .harness.claude import ClaudeHarness
+    from .reviewer.review.asking import ReviewFailed
+    from .reviewer.trial import reviewer_of, try_review
+
+    try:
+        asyncio.run(try_review(what, base, reviewer_of(path.resolve()), max_usd, ClaudeHarness(), typer.echo))
+    except (GitHubError, GitError, ReviewFailed, OSError) as e:
+        _fail(str(e))
 
 
 @app.command("github-token")

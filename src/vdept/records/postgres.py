@@ -403,7 +403,7 @@ class PostgresRecords:
                     message.request_id,
                     message.id,
                 )
-                if was_stopped and message.recipient != boss:  # a running manager sends it within seconds
+                if was_stopped and message.recipient != boss:
                     await _add_message(db, note_for_manager(message, boss))
             elif not lock:
                 await _keep(db, message.recipient)

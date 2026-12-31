@@ -49,9 +49,9 @@ async def until_stopped(rt: Runtime, request_id: str, before: Stop) -> AsyncIter
 
 
 async def end_run(turn: Turn) -> None:
-    """Note how the run ended that was cut off, if one was going."""
-    if turn.run:
-        await turn.rt.end_run(turn.run, "stopped", None, lock=turn.lock)
+    """Note how the runs ended that were cut off, if any were going."""
+    for run in turn.runs:
+        await turn.rt.end_run(run, "stopped", None, lock=turn.lock)
 
 
 async def words(rt: Runtime, me: Agent, task: Task, message: Message | None, sent_at: str) -> str:

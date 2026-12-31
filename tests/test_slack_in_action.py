@@ -111,10 +111,12 @@ async def test_a_person_stops_the_work_and_starts_it_again(department, workspace
 
 async def test_as_an_agent_slack_shows_its_state_and_its_own_stop_works(department, workspace, backend, monkeypatch):
     workspace.scopes += ",assistant:write"
-    started = asyncio.Event()
+    started, was_told = asyncio.Event(), asyncio.Event()
 
     async def manager(request, call):
         if "Go on" in request.prompt:
+            if "Dollars" in request.prompt:
+                await was_told.wait()
             return (
                 await asks(request, call)
                 if "Dollars" in request.prompt
@@ -141,9 +143,10 @@ async def test_as_an_agent_slack_shows_its_state_and_its_own_stop_works(departme
         await workspace.until(lambda: states()[2:] == ["processing", "suspended"])
         monkeypatch.setattr(slack, "RENEW_SECONDS", 0)
         await workspace.say("Go on, in Dollars", "1.2", thread="1.0")
+        await workspace.until(lambda: "processing" in states()[4:])
+        was_told.set()
         await workspace.until(lambda: "Not euros." in workspace.texts("1.0"))
         await workspace.until(lambda: states()[-1] == "active")
-    assert "processing" in states()[4:], "said again, because Slack forgets it after an hour"
 
 
 async def test_a_message_that_only_begins_with_stop_is_passed_on(department, workspace):

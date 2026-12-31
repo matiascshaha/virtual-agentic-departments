@@ -198,6 +198,7 @@ async def _review(turn: Turn, task: Task, question: str) -> Review:
     limits = {"max_usd": header.max_budget_usd * BUDGET_SHARE, "max_seconds": REVIEW_MINUTES * 60}
     run = Run(turn.agent.name, turn.agent.version, rt.copy_id, turn.me.id, task.id, about="code review", **limits)
     await rt.records.start_run(run, turn.lock)
+    turn.runs.append(run)
     answer = await rt.harness.ask(
         Question(
             prompt=question,
@@ -210,6 +211,7 @@ async def _review(turn: Turn, task: Task, question: str) -> Review:
             timeout_s=limits["max_seconds"],
         )
     )
+    turn.runs.remove(run)
     review = Review(None, answer.error or "", answer.limit)
     if answer.value is not None and not answer.error:
         try:

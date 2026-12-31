@@ -11,10 +11,6 @@ features:
     suggested_prompts:
       - title: What is going on?
         message: status
-      - title: What do you do by yourself?
-        message: routines
-      - title: What do you remember?
-        message: What do you remember?
   bot_user:
     display_name: vd
     always_online: true

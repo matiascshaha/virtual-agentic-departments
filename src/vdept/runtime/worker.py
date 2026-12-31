@@ -30,7 +30,6 @@ from .daily_limit import is_held
 from .gate import not_handed_in, starting_points, until_it_passes
 from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
-from .notes import list_notes
 from .pauses import run_through_limits, save_work
 from .pull_requests import hand_in, open_pulls, push_unfinished
 from .repos import checkout_repos, refresh
@@ -291,8 +290,6 @@ class WorkerRunner:
         )
         if attached:
             lines.append(attached)
-        if notes := await list_notes(self.rt.records):
-            lines.append(notes)
         if work.gone:
             lines.append(f"These repos of your earlier work are not in the project any more: {', '.join(work.gone)}.")
         if pulls := await open_pulls(self.rt, me.request_id, me.id):

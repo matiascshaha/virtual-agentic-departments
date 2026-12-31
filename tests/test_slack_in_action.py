@@ -463,7 +463,7 @@ async def test_status_says_at_once_what_goes_on_without_a_model(department, work
 
 
 def test_only_a_plain_question_is_a_status_question():
-    from vdept.channels.at_a_glance import is_notes, is_routines, is_status
+    from vdept.channels.at_a_glance import is_status
 
     for text in (
         "status",
@@ -475,10 +475,8 @@ def test_only_a_plain_question_is_a_status_question():
         "What are you working on?",
     ):
         assert is_status(text), text
-    for text in ("status page is down", "what's going on with the cart", "fix the status", "what are you", "routines"):
+    for text in ("status page is down", "what's going on with the cart", "fix the status", "what are you"):
         assert not is_status(text), text
-    assert is_routines("Routines") and not is_routines("add routines to the app")
-    assert is_notes("what do you remember?") and not is_notes("what do you remember about the cart")
 
 
 async def test_a_changed_message_reaches_whoever_got_it(department, workspace, backend):

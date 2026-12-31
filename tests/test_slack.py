@@ -57,8 +57,6 @@ class FakeSlack:
         if method == "conversations.replies":
             return web.json_response({"ok": True, "messages": self.earlier} if self.earlier else {"ok": False, "error": "thread_not_found"})
         sent = dict(request.query) | dict(await request.json() if request.content_type == "application/json" else await request.post())
-        if method == "users.info":
-            return web.json_response({"ok": True, "user": {"id": sent["user"], "tz": "America/New_York"}})
         if method == "files.getUploadURLExternal":
             if self.refuse_files:
                 return web.json_response({"ok": False, "error": self.refuse_files})
@@ -210,7 +208,6 @@ async def workspace(monkeypatch):
     address = f"http://127.0.0.1:{runner.addresses[0][1]}/api/"
     monkeypatch.setattr(slack, "AsyncWebClient", functools.partial(slack.AsyncWebClient, base_url=address))
     monkeypatch.setattr(slack, "FOLLOW_SECONDS", 0.05)
-    monkeypatch.setattr(slack, "ROUTINE_SECONDS", 0.05)
     fake.address = address.removesuffix("/api/")
     yield fake
     await runner.cleanup()

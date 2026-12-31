@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any, Literal, NamedTuple, Protocol
 
 from ..messages.envelope import new_id
@@ -184,30 +184,6 @@ class Member:
 
 
 @dataclass
-class Routine:
-    """A request that a person set up in a chat, which starts by itself at set times (R72)."""
-
-    name: str
-    request: str
-    times: list[str]  # HH:MM, in its time zone
-    time_zone: str
-    target: str  # the manager role that gets it
-    conversation: str  # where each run tells its result
-    days: list[str] = field(default_factory=list)  # mon to sun. Empty is every day
-    on: date | None = None  # for one that runs on this day only
-    next_at: datetime | None = None
-    last_request: str | None = None
-
-
-@dataclass
-class Note:
-    """Something a person asked VD to remember (R73)."""
-
-    number: int
-    text: str
-
-
-@dataclass
 class File:
     """Something attached to a message, by a person or by an agent."""
 
@@ -322,19 +298,8 @@ class TooManyOpen(Exception):
 
 
 class Records(Protocol):
-    async def create_request(
-        self,
-        text: str,
-        manager: Agent,
-        task: Task,
-        conversation: str | None = None,
-        by_itself: bool = False,
-        time_zone: str | None = None,
-    ) -> bool:
+    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None, by_itself: bool = False) -> bool:
         """Save a request together with its first manager and that manager's task. False if its id is taken: nothing changes then."""
-
-    async def time_zone(self, request_id: str) -> str | None:
-        """Of the person who sent the request, when their channel knows it."""
 
     async def latest_request(self, conversation: str) -> str | None:
         """The id of the newest request that was sent in this conversation (R47)."""
@@ -375,26 +340,6 @@ class Records(Protocol):
 
     async def message_files(self, message_id: str) -> list[File]:
         """What an agent attached to a message for the person, with the content."""
-
-    # Routines (R72). ``save_routine`` replaces one with the same name.
-    async def save_routine(self, routine: Routine) -> None: ...
-
-    async def routines(self) -> list[Routine]:
-        """The one that is due first comes first."""
-
-    async def remove_routine(self, name: str) -> bool: ...
-
-    async def pass_routine(self, routine: Routine, next_at: datetime | None, run: tuple[Agent, Task] | None) -> bool:
-        """Move a routine that is due on to its next time, or remove it when there is none, and start its request in the same step. Without
-        ``run`` this time is left out. False if another machine was first."""
-
-    # What people asked VD to remember (R73).
-    async def save_note(self, text: str, number: int | None = None) -> Note | None:
-        """With a number, in place of that note: None when there is none."""
-
-    async def notes(self) -> list[Note]: ...
-
-    async def remove_note(self, number: int) -> bool: ...
 
     async def latest_dated(self, prefix: str) -> str | None:
         """The newest request id made of this prefix and a date, such as req-maintenance-2026-12-23 (R39)."""

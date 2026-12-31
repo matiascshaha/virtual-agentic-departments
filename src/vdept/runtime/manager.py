@@ -22,11 +22,9 @@ from ..harness.base import HarnessRequest, ToolError
 from ..messages.envelope import Envelope
 from ..records.base import GITHUB, PERSON, STOPPED, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
-from . import routines
 from .attached import bring_files
 from .daily_limit import is_held
 from .heartbeat import heartbeat, while_locked
-from .notes import list_notes
 from .pauses import run_through_limits
 from .places import place_for_turn
 from .plan import DECISIONS, REQUIREMENTS, plan_path, push_context, skeleton
@@ -44,8 +42,6 @@ from .worker import backoff
 
 OUTAGE_TRIES = 8  # two hours
 STARTED_BY_ITSELF = {  # by the channel of a request that no person sent
-    routines.CHANNEL: "This is one run of a routine that a person set up in Slack. Do what it says and nothing more, and finish with what "
-    "you found. If it says to stay silent when there is nothing to tell, finish with an empty summary then, and they get no message",
     "schedule": "This request started by itself, on a schedule",
     "backlog": "The person put this goal on the list of work, and it is its turn now",
     "event": "VD started this request by itself, because of what it saw on GitHub. No person asked for it, so it adds nothing to the requirements",
@@ -532,11 +528,6 @@ class ManagerAtWork:
             )
         if attached := await bring_files(self.rt, me.request_id, self.workspace):
             where.append(attached)
-        if me.manager_id is None:
-            where.append(f"For the person it is now {await routines.now_for_person(self.rt.records, me.request_id)}.")
-            where += filter(None, [await routines.list_routines(self.rt.records)])
-        if notes := await list_notes(self.rt.records):
-            where.append(notes)
         if in_use := await self.rt.records.files_in_use():
             where.append(
                 "Files that workers are in now, over all requests. A task that needs one of them waits, and do not change them yourself:\n"

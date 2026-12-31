@@ -27,12 +27,10 @@ from .base import (
     MainFailure,
     Member,
     Message,
-    Note,
     Overview,
     Place,
     Pull,
     Request,
-    Routine,
     Run,
     RunResult,
     Status,
@@ -75,10 +73,6 @@ class MemoryRecords:
         self._threads: dict[str, dict[str, Any]] = {}  # by request id
         self._files: dict[str, dict[str, File]] = {}  # by conversation and file id
         self._sent_files: dict[str, list[File]] = {}  # by message id
-        self._time_zones: dict[str, str] = {}  # by request id
-        self._routines: dict[str, Routine] = {}  # by name
-        self._notes: dict[int, Note] = {}  # by number
-        self._last_note = 0
         self._sessions: dict[tuple[str, str], list[dict[str, Any]]] = {}  # agent id and part to entries
 
     def _is_locked(self, agent_id: str) -> bool:
@@ -105,27 +99,14 @@ class MemoryRecords:
         self._tasks[task.id] = deepcopy(task)
         self._created[task.id] = time.monotonic()
 
-    async def create_request(
-        self,
-        text: str,
-        manager: Agent,
-        task: Task,
-        conversation: str | None = None,
-        by_itself: bool = False,
-        time_zone: str | None = None,
-    ) -> bool:
+    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None, by_itself: bool = False) -> bool:
         if manager.request_id in self._requests:
             return False
         self._requests[manager.request_id] = Request(manager.request_id, text, "working", by_itself)
         if conversation:
             await self.set_conversation(manager.request_id, conversation)
-        if time_zone:
-            self._time_zones[manager.request_id] = time_zone
         self._add(manager, task)
         return True
-
-    async def time_zone(self, request_id: str) -> str | None:
-        return self._time_zones.get(request_id)
 
     async def latest_request(self, conversation: str) -> str | None:
         return self._conversations.get(conversation)
@@ -190,44 +171,6 @@ class MemoryRecords:
 
     async def message_files(self, message_id: str) -> list[File]:
         return self._sent_files.get(message_id, [])
-
-    async def save_routine(self, routine: Routine) -> None:
-        before = self._routines.get(routine.name)
-        self._routines[routine.name] = replace(routine, last_request=before and before.last_request)
-
-    async def routines(self) -> list[Routine]:
-        return [replace(routine) for routine in sorted(self._routines.values(), key=lambda r: (r.next_at, r.name))]
-
-    async def remove_routine(self, name: str) -> bool:
-        return self._routines.pop(name, None) is not None
-
-    async def pass_routine(self, routine: Routine, next_at: datetime | None, run: tuple[Agent, Task] | None) -> bool:
-        now = self._routines.get(routine.name)
-        if now is None or now.next_at != routine.next_at:
-            return False
-        if next_at is None:
-            del self._routines[routine.name]
-        else:
-            now.next_at, now.last_request = next_at, run[0].request_id if run else now.last_request
-        if run:
-            manager, task = run
-            text, zone = task.instructions, routine.time_zone
-            await self.create_request(text, manager, task, routine.conversation, by_itself=True, time_zone=zone)
-        return True
-
-    async def save_note(self, text: str, number: int | None = None) -> Note | None:
-        if number is None:
-            self._last_note = number = self._last_note + 1
-        elif number not in self._notes:
-            return None
-        self._notes[number] = Note(number, text)
-        return replace(self._notes[number])
-
-    async def notes(self) -> list[Note]:
-        return [replace(note) for note in self._notes.values()]
-
-    async def remove_note(self, number: int) -> bool:
-        return self._notes.pop(number, None) is not None
 
     async def latest_dated(self, prefix: str) -> str | None:
         return max((id_ for id_ in self._requests if re.fullmatch(rf"{prefix}-\d{{4}}-\d\d-\d\d", id_)), default=None)

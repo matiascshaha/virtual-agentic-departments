@@ -37,12 +37,11 @@ async def send_request(
     conversation: str | None = None,
     request_id: str | None = None,
     by_itself: bool = False,
-    time_zone: str | None = None,
 ) -> str:
     """Start a request. With the id of one that already started, nothing happens. ``by_itself``: nobody asked for it right now, so
     it waits when the daily limit is reached (R62)."""
     manager, task = new_request(target, text, channel, request_id)
-    if await backend.records.create_request(text, manager, task, conversation, by_itself, time_zone):
+    if await backend.records.create_request(text, manager, task, conversation, by_itself):
         await send_saved(backend, names, (), task)
     return manager.request_id
 

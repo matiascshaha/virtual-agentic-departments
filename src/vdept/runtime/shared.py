@@ -17,7 +17,7 @@ from ..department.config import AgentSpec, FoundRepo, Project, Repo
 from ..department.registry import Registry
 from ..git import Git, GitError
 from ..github_app import App
-from ..harness.base import Harness, HarnessRequest, HarnessResult, ToolError
+from ..harness.base import Harness, HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, Event, EventType
 from ..messages.naming import Names
 from ..records.base import GITHUB, PERSON, RENEW_SECONDS, Agent, Lock, LockLost, Message, Records, Run, RunResult, Task
@@ -190,16 +190,6 @@ class Turn:
     reading_mail: asyncio.Lock = field(default_factory=asyncio.Lock)
     run: Run | None = None  # the one that is going
     opening: asyncio.Lock = field(default_factory=asyncio.Lock)  # a repo, for a manager
-
-    async def person_wrote(self) -> bool:
-        """Whether a person wrote to this agent."""
-        said = await self.rt.records.messages([self.me.request_id])
-        return any(message.sender == PERSON and message.recipient == self.me.id for message in said)
-
-    async def must_be_asked(self, what: str) -> None:
-        """For what stays after the request is done. Agents read text from anywhere, so such a thing needs a person who is there."""
-        if self.me.manager_id or (await self.rt.records.started_by_itself(self.me.request_id) and not await self.person_wrote()):
-            raise ToolError(f"only the manager that a person is writing with can change {what}. Say in your result what you would change")
 
 
 async def run_agent(turn: Turn, request: HarnessRequest, task_id: str | None) -> HarnessResult:

@@ -2,8 +2,7 @@
 
 Every agent: list_agents, describe_agent, send_message, message_human.
 Workers: answer_on_pull_request, finish_task.
-Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, mark_step, remember, forget (notes.py), set_routine,
-remove_routine (routines.py), open_pull_request, answer_on_pull_request, check_criteria, finish,
+Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, mark_step, open_pull_request, answer_on_pull_request, check_criteria, finish,
 and for a GitHub organization open_repo and create_repo.
 """
 
@@ -25,15 +24,12 @@ from ..records.base import PERSON, Agent, File, LockLost, Message, Pull, Task, T
 from .criteria import check_criteria
 from .gate import ROUNDS, changed_repos, feedback, in_words, try_change
 from .mail import next_message
-from .notes import forget, remember
 from .pauses import was_paused_since
 from .places import place_free_while_waiting
 from .plan import DECISIONS, REQUIREMENTS, Pushed, plan_file, push_context, section, steps, with_status
 from .pull_news import RepoGone, look, note_gone, repo_on_github, waits_for_answer, who_hears
 from .pull_requests import hand_in, open_pulls
 from .repos import create_repo, find, open_repo, refresh
-from .routines import CHANNEL as ROUTINE
-from .routines import remove_routine, set_routine
 from .shared import MOST_REPOS, Outcome, Turn
 from .team import describe
 
@@ -189,7 +185,7 @@ async def _ask_human(
     rt = turn.rt
     if not can_message(rt.registry, turn.agent.name, HUMAN):
         raise ToolError("you may not message people (relationships in project.yaml)")
-    if not (expects_reply or files or turn.agent.is_manager or await turn.person_wrote()):
+    if not (expects_reply or files or turn.agent.is_manager or await _person_wrote_to(turn)):
         raise ToolError(
             "a worker writes to the person only to ask a question, to answer them, or to send them a file. Put this in your finish_task summary: your manager "
             "tells the person what they need to know. If it is a question, set expects_reply."
@@ -207,6 +203,10 @@ async def _ask_human(
         "Sent to the person. Their answer is shown to you if it comes while you work. If you cannot go on without it, wait for it "
         "with send_message to 'human' and wait_minutes, or finish as blocked."
     )
+
+
+async def _person_wrote_to(turn: Turn) -> bool:
+    return any(m.sender == PERSON and m.recipient == turn.me.id for m in await turn.rt.records.messages([turn.me.request_id]))
 
 
 MOST_FILES, MOST_MB = 5, 20  # with one message
@@ -728,19 +728,12 @@ async def _has_told_person(turn: Turn) -> bool:
     return bool(said) and said[-1].sender == turn.me.id
 
 
-async def _may_be_silent(turn: Turn, status: str) -> bool:
-    """Whether the person needs no summary: they have the result, or a routine found nothing to tell them."""
-    if turn.me.manager_id or status == "blocked":
-        return False
-    return (await turn.rt.records.latest_task(turn.me.id)).details.get("channel") == ROUTINE or await _has_told_person(turn)
-
-
 def _finish(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
         status = args["status"]
         if turn.me.manager_id is None:
             in_plain_words(turn, args["summary"])
-        if not args["summary"].strip() and not await _may_be_silent(turn, status):
+        if not args["summary"].strip() and (turn.me.manager_id or status == "blocked" or not await _has_told_person(turn)):
             raise ToolError("the summary is empty: say what whoever gave you the work has now, or what you need")
         if status == "done":
             waiting, closed = await _not_merged(turn)  # first, so the criteria run on a main that has every merge
@@ -798,10 +791,6 @@ def manager_tools(turn: Turn) -> list[ToolSpec]:
         _save_requirements(turn),
         _update_plan(turn),
         _mark_step(turn),
-        remember(turn),
-        forget(turn),
-        set_routine(turn),
-        remove_routine(turn),
         *([_open_repo(turn), _create_repo(turn)] if turn.rt.project.github_org else []),
         _open_pull_request(turn),
         _answer_on_pull_request(turn),

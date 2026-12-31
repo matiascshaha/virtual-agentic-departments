@@ -29,9 +29,7 @@ from ..backends.base import Backend, Delivery
 from ..department.config import Project
 from ..messages.envelope import Envelope
 from ..messages.naming import Names
-from ..records.base import Routine
 from ..records.describe import first_line, open_questions
-from ..runtime.routines import run_of, start_routines, when
 from . import at_a_glance, slack_checklist
 from .backlog import BacklogCommands, after_the_word, parse
 from .slack_files import fetch, share
@@ -46,7 +44,6 @@ MAX_RETRY_SECONDS = 300
 FROM_PEOPLE = {None, "file_share", "thread_broadcast"}  # other kinds are edits, joins and the like
 GONE = {"channel_not_found", "is_archived", "not_in_channel", "cannot_reply_to_message"}  # trying again does not help
 FOLLOW_SECONDS = 5  # between looks at the requests whose checklist is open
-ROUTINE_SECONDS = 30  # between looks at which routines are due
 SEEN, FINISHED = "eyes", "white_check_mark"  # reactions on the person's message
 CAN_REACT, CAN_READ_FILES, CAN_SEND_FILES = "reactions:write", "files:read", "files:write"  # permissions that came later than the rest
 IS_AGENT = "assistant:write"  # the app is declared as an agent, so Slack shows its threads as sessions with a state
@@ -147,10 +144,6 @@ class SlackChannel:
         text, attached = self._typed(event), event.get("files") or []
         if not text and not attached:
             return "What would you like the department to do?"
-        if at_a_glance.is_routines(text):
-            return await at_a_glance.routines(self.backend)
-        if at_a_glance.is_notes(text):
-            return await at_a_glance.notes(self.backend)
         if at_a_glance.is_status(text):
             if request_id and in_thread:
                 return await at_a_glance.one_request(self.backend, self.project, request_id)
@@ -185,8 +178,7 @@ class SlackChannel:
             text += _as_context(earlier)
             older = [file for message in earlier or [] if not self._is_foreign(message) for file in message.get("files") or []]
             note = f"{note} {await self._keep_files(conversation, older)}".strip()
-            zone = await self._time_zone(event["user"])
-            request_id = await send_request(self.backend, self.names, self.target, text, "slack", conversation, time_zone=zone)
+            request_id = await send_request(self.backend, self.names, self.target, text, "slack", conversation)
             await self._follow(request_id, event)
             return note or None
         message_id = f"msg-{channel}-{event['ts']}"
@@ -202,7 +194,7 @@ class SlackChannel:
         return plain(message.get("text", "").replace(f"<@{self.bot}>", ""))
 
     async def changed(self, event: dict) -> None:
-        """Someone changed or deleted a message (R75). Slack also says this about our own messages, and when it adds a preview to a link."""
+        """Someone changed or deleted a message (R73). Slack also says this about our own messages, and when it adds a preview to a link."""
         before, now = event.get("previous_message") or {}, event.get("message") or {}
         if before.get("subtype") not in FROM_PEOPLE or before.get("bot_id") or not before.get("user"):
             return
@@ -249,14 +241,6 @@ class SlackChannel:
         to = agent.id if agent and agent.status != "done" else request_id
         await send_reply(self.backend, self.names, self.managers, to, text, message_id)
         return None
-
-    async def _time_zone(self, user: str) -> str | None:
-        """As set in their Slack profile."""
-        try:
-            return (await self.web.users_info(user=user))["user"].get("tz")
-        except Exception as e:
-            log.info("slack: could not look up a time zone: %s", e)
-            return None
 
     async def _link(self, request_id: str) -> str:
         """The address of a request's thread."""
@@ -329,12 +313,7 @@ class SlackChannel:
         """Stop a request (R68). Returns what to tell the person."""
         records = self.backend.records
         if not await records.stop(request_id, self.managers):
-            if (await records.stopped(request_id)).is_stopped:
-                return "This is stopped already."
-            routine = await self._routine(run_of(request_id))  # under its result, "stop" is about all that would still come
-            if routine and await records.remove_routine(routine.name):
-                return f"The routine `{routine.name}` is stopped. It ran {when(routine)}. To have it back, write here when it should run."
-            return "Nothing is going on here now."
+            return "This is stopped already." if (await records.stopped(request_id)).is_stopped else "Nothing is going on here now."
         await self.update(request_id)
         return f"<@{user}> stopped this. {STOPPED.removeprefix('Stopped. ')}" if user else STOPPED
 
@@ -374,15 +353,7 @@ class SlackChannel:
         await self.update(request_id)
 
     async def run_forever(self) -> None:
-        await asyncio.gather(self.deliver_forever(), self.follow_forever(), self.start_routines_forever())
-
-    async def start_routines_forever(self) -> None:
-        while True:
-            try:
-                await start_routines(self.backend, self.names, self.managers)
-            except Exception:
-                log.exception("slack: could not start the routines; continuing")
-            await asyncio.sleep(ROUTINE_SECONDS)
+        await asyncio.gather(self.deliver_forever(), self.follow_forever())
 
     async def follow_forever(self) -> None:
         while True:
@@ -478,16 +449,10 @@ class SlackChannel:
         channel, thread = await self._place(env.request_id)
         manager = await self.backend.records.first_manager(env.request_id)
         try:
+            thread = thread or await self._open_thread(channel, env.request_id)
             buttons = _buttons(env) if CAN_REACT in self.scopes else []  # an app that is too old to react cannot be tapped either
             if text := render(env, is_manager=env.reply_to == manager.id, has_buttons=bool(buttons)):
-                routine = None if thread else run_of(env.request_id)
-                if routine:
-                    text += f"\n\n_{await self._about(routine)}_"
-                elif not thread:
-                    thread = await self._open_thread(channel, env.request_id)
-                ts = await self._post(channel, thread, text, await self._person(env) if needs_person(env) else None, buttons)
-                if routine:
-                    thread = await self._start_thread(channel, env.request_id, ts)
+                await self._post(channel, thread, text, await self._person(env) if needs_person(env) else None, buttons)
                 if env.payload.get("files"):
                     await self._share_files(channel, thread, env)
             await self.update(env.request_id)
@@ -509,20 +474,10 @@ class SlackChannel:
         schedule = re.fullmatch(r"req-(.+)-\d{4}-\d\d-\d\d", request_id)
         what = schedule[1].replace("-", " ").capitalize() if schedule else first_line(request.text, 100)
         text = f"**{what}**\nThis started by itself in {self.names.project}. Write in this thread to add something or to answer."
-        return await self._start_thread(channel, request_id, (await self.web.chat_postMessage(channel=channel, markdown_text=text))["ts"])
-
-    async def _start_thread(self, channel: str, request_id: str, thread: str) -> str:
+        thread = (await self.web.chat_postMessage(channel=channel, markdown_text=text))["ts"]
         await self.backend.records.save_thread(request_id, {"is_open": False})  # nobody waits for it, so it has no checklist
         await self.backend.records.set_conversation(request_id, f"slack:{self.team}:{channel}:{thread}")
         return thread
-
-    async def _routine(self, name: str | None) -> Routine | None:
-        return next((routine for routine in await self.backend.records.routines() if routine.name == name), None)
-
-    async def _about(self, routine: str) -> str:
-        """The last line of what a routine tells: its result is the first message of its thread (R72)."""
-        found = await self._routine(routine)
-        return f"This comes {when(found)}. Write here to change or stop it." if found else "You asked for this earlier."
 
     async def _share_files(self, channel: str, thread: str, env: Envelope) -> None:
         """Put an agent's files under its message (R71). The message is there already, so what goes wrong is told and not tried again."""
@@ -547,8 +502,7 @@ class SlackChannel:
         thread = await self.backend.records.thread(env.request_id) or {}
         return thread.get("person") or await self.backend.records.last_writer(f"slack:{self.team}:")
 
-    async def _post(self, channel: str, thread: str, text: str, person: str | None = None, buttons: Collection[dict] = ()) -> str:
-        """Without a thread, the message starts one. Returns the time of the thread."""
+    async def _post(self, channel: str, thread: str, text: str, person: str | None = None, buttons: Collection[dict] = ()) -> None:
         parts = split(text)
         for number, part in enumerate(parts, 1):
             content: dict = {"markdown_text": part}
@@ -558,9 +512,7 @@ class SlackChannel:
                 blocks.append({"type": "markdown", "text": part})
                 blocks += [{"type": "actions", "elements": buttons}] if buttons and number == len(parts) else []
                 content = {"text": f"{tag} {part}".strip()[:MOST_FALLBACK], "blocks": blocks}
-            posted = await self.web.chat_postMessage(channel=channel, thread_ts=thread or None, unfurl_links=False, **content)
-            thread = thread or posted["ts"]
-        return thread
+            await self.web.chat_postMessage(channel=channel, thread_ts=thread, unfurl_links=False, **content)
 
 
 async def _try(call: Awaitable) -> None:

@@ -84,6 +84,12 @@ def test_an_agents_own_state_counts_for_more_than_the_plan():
     )
 
 
+def test_a_worker_with_more_steps_left_has_done_only_what_the_plan_says():
+    done = worker(1, status="done", is_open=False)
+    planned = (Step("One", "working", "worker-1"), Step("Two", "to do", "worker-1"))
+    assert shown(overview(done, planned=planned)) == "*On it* in shop\n✓ One\n○ Two"
+
+
 def test_without_steps_in_the_plan_the_agents_are_the_steps():
     assert shown(overview(worker(1, "the cart"), worker(2, "emails", "done", False))) == "*On it* in shop\n✱ *the cart*\n✓ emails"
     assert shown(overview()) == "*On it* in shop\n✱ *Reading what you wrote*"

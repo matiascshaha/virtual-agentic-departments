@@ -182,7 +182,7 @@ async def review_change(
         review = await _review(turn, task, question)
         if review.limit:
             if not turn.agent.is_manager:
-                await save_work(turn)
+                await save_work(turn, "work so far, at the usage limit of the Claude plan")
             await pause(turn, review.limit)
             if turn.agent.is_manager:
                 return review

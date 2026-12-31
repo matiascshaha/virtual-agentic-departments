@@ -136,9 +136,9 @@ class MemoryRecords:
         self._conversations[conversation] = request_id
         self._sent_from[request_id] = conversation
 
-    async def stop(self, request_id: str, managers: Collection[str]) -> bool:
+    async def stop(self, request_id: str, managers: Collection[str], is_late: bool = False) -> bool:
         stop = self._stops.setdefault(request_id, Stop())
-        is_new = not stop.is_stopped and self._requests[request_id].status != "done"
+        is_new = not is_late and not stop.is_stopped and self._requests[request_id].status != "done"
         if is_new:
             stop.is_stopped, stop.count = True, stop.count + 1
         if stop.is_stopped:

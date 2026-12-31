@@ -293,6 +293,47 @@ async def test_attached_files_reach_the_manager_and_its_workers(department, work
         assert all(f"files/{name}" in prompt for name in found), prompt
 
 
+async def test_names_of_files_that_would_do_harm(tmp_path):
+    from vdept.runtime.attached import _free_name
+
+    long = _free_name("報告" * 100 + ".pdf", [])
+    (tmp_path / long).touch()
+    assert long.endswith("告.pdf")
+    for name in ("CLAUDE.md", "claude.local.md", "Agents.md", "AGENTS.override.md"):
+        assert _free_name(name, []) == f"attached-{name}", "or Claude reads it as its own instructions"
+    assert _free_name("claude-notes.txt", []) == "claude-notes.txt"
+
+
+async def test_files_of_people_from_elsewhere_do_not_come_along(department, workspace):
+    rt, _ = make_runtime(department, {})
+    async with connected(rt):
+        theirs = {"ts": "1.0", "user": "U9", "team": "T9", "text": "Look", "files": [workspace.attach("theirs.md", b"x")]}
+        ours = {"ts": "1.1", "user": "U1", "team": "T1", "text": "And", "files": [workspace.attach("ours.md", b"x")]}
+        workspace.earlier = [theirs, ours]
+        await workspace.say("<@UBOT> fix this", "1.2", thread="1.0", channel="C1")
+    assert [file.name for file in await rt.records.files("slack:T1:C1:1.0")] == ["ours.md"]
+
+
+@pytest.mark.parametrize("how", ["button", "words", "Slack's own"])
+async def test_a_stop_does_not_wait_for_files(department, workspace, how):
+    rt, _ = make_runtime(department, {})
+    async with connected(rt):
+        await workspace.say("Build a shop", "1.0")
+        workspace.hold_files = asyncio.Event()
+        slow = asyncio.create_task(workspace.say("Look", "2.0", subtype="file_share", files=[workspace.attach("big.png", b"png")]))
+        await asyncio.sleep(0.2)
+        if how == "button":
+            await workspace.tap(workspace.posts[0], "Stop")
+        elif how == "words":
+            await workspace.say("stop", "1.1", thread="1.0")
+        else:
+            await workspace.press_stop("D1", "1.0")
+        await workspace.until(lambda: any("What was built so far is kept" in text for text in workspace.texts("1.0")))
+        assert not slow.done()
+        workspace.hold_files.set()
+        await slow
+
+
 async def test_a_message_that_is_only_a_file_is_a_request(department, workspace):
     rt, _ = make_runtime(department, {})
     async with connected(rt):
@@ -319,8 +360,11 @@ async def test_a_file_that_slack_does_not_give_is_named(department, workspace, m
     async with connected(rt):
         file = workspace.attach("a.png", b"png") | {"url_private_download": f"{workspace.address}/nowhere"}
         link = {"id": "F9", "name": "plan", "is_external": True, "url_private": "https://docs.example/1"}
-        await workspace.say("Build this", "1.0", subtype="file_share", files=[file, link])
+        unseen = {"id": "F8", "name": "b.png", "file_access": "check_file_info"}
+        await workspace.say("Build this", "1.0", subtype="file_share", files=[file, link, unseen])
         [text] = workspace.texts("1.0")
+        assert len((await rt.records.overview()).requests) == 1, "the text is passed on"
+    assert "b.png: Slack did not give it to me (file_not_found)" in text
     assert "a.png: Slack did not give it to me" in text and "plan: it is a link to a file outside Slack" in text
 
 

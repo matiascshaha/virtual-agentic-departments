@@ -113,13 +113,26 @@ class SlackChannel:
             return
         channel, thread = event["channel"], event.get("thread_ts") or event["ts"]
         try:
-            async with self._one_at_a_time:
-                answer = await self._pass_on(event, channel, thread)
+            if request_id := await self._to_stop(event, channel, thread):
+                answer = await self._stop(request_id)
+            else:
+                async with self._one_at_a_time:
+                    answer = await self._pass_on(event, channel, thread)
         except Exception:
             log.exception("could not pass on a Slack message")
             answer = "This did not reach the department, so nobody is working on it. Please send it again."
         if answer:
             await self._post(channel, thread, answer)
+
+    async def _to_stop(self, event: dict, channel: str, thread: str) -> str | None:
+        """The request that a message stops, if it is that. A stop waits for nothing, such as the files of other messages."""
+        if thread == event["ts"] or self._is_foreign(event) or not re.fullmatch(STOP_WORDS, self._typed(event), re.IGNORECASE):
+            return None
+        return await self.backend.records.latest_request(f"slack:{self.team}:{channel}:{thread}")
+
+    def _is_foreign(self, message: dict) -> bool:
+        """Whether it is from someone of another workspace, in a channel that both share."""
+        return bool({message.get("team"), message.get("user_team")} - {None, self.team})
 
     async def _pass_on(self, event: dict, channel: str, thread: str) -> str | None:
         """Save the message and send it. Returns what to tell the person."""
@@ -129,7 +142,7 @@ class SlackChannel:
         is_about_goal = in_thread and any(goal.conversation == conversation for goal in await self.backend.records.goals())
         if request_id is None and not is_about_goal and event.get("channel_type") != "im" and mention not in event.get("text", ""):
             return None  # people talking to each other
-        if {event.get("team"), event.get("user_team")} - {None, self.team}:
+        if self._is_foreign(event):
             return "I only take requests from people in this workspace."
         text, attached = self._typed(event), event.get("files") or []
         if not text and not attached:
@@ -170,7 +183,7 @@ class SlackChannel:
             if was_for_us and after_the_word(plain(opening.replace(mention, ""))) is not None:
                 return f"This thread is about the backlog, so nothing started. {self.backlog.help()}"
             text += _as_context(earlier)
-            older = [file for message in earlier or [] for file in message.get("files") or []]
+            older = [file for message in earlier or [] if not self._is_foreign(message) for file in message.get("files") or []]
             note = f"{note} {await self._keep_files(conversation, older)}".strip()
             zone = await self._time_zone(event["user"])
             request_id = await send_request(self.backend, self.names, self.target, text, "slack", conversation, time_zone=zone)
@@ -276,8 +289,7 @@ class SlackChannel:
         try:
             for action in payload.get("actions") or []:
                 if action["action_id"] == slack_checklist.STOP:
-                    async with self._one_at_a_time:
-                        answer = await self._stop(action["value"], user["id"])
+                    answer = await self._stop(action["value"], user["id"])
                     await self._post(channel, thread, answer)
                 elif action["action_id"].startswith(ANSWER):
                     await self._answered(channel, ts, user["id"], action, payload.get("message") or {})
@@ -289,9 +301,8 @@ class SlackChannel:
         """Someone pressed the Stop button that Slack itself shows for an agent."""
         channel, thread = event["channel"], event["thread_ts"]
         try:
-            async with self._one_at_a_time:
-                request_id = await self.backend.records.latest_request(f"slack:{self.team}:{channel}:{thread}")
-                answer = await self._stop(request_id, event.get("user")) if request_id else ""
+            request_id = await self.backend.records.latest_request(f"slack:{self.team}:{channel}:{thread}")
+            answer = await self._stop(request_id, event.get("user")) if request_id else ""
         except Exception:
             log.exception("could not pass on a stop in Slack")
             answer = "That did not reach the department, so the work goes on. Please write _stop_ here."

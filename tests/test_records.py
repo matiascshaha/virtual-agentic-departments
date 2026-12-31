@@ -11,7 +11,7 @@ import asyncpg
 import pytest
 
 from vdept.messages.naming import session_id
-from vdept.records.base import GITHUB, MAIN, PERSON, Agent, LockLost, Message, Pull, Run, Task, TooManyOpen, which_limit
+from vdept.records.base import GITHUB, MAIN, PERSON, Agent, LockLost, Message, Pull, Run, Stop, Task, TooManyOpen, which_limit
 from vdept.records.memory import MemoryRecords
 from vdept.records.postgres import RecordsUnavailable, open_records
 from vdept.records.sessions import AgentSession
@@ -911,6 +911,18 @@ async def test_a_database_from_before_the_backlog_gets_what_it_lacks(database):
     await records.end_run(run.id, "stopped", None, lock=lock)
     assert await records.stop("req-1", ["manager"]) and await records.files("x") == [] and await records.open_threads("x") == []
     await records.aclose()
+
+
+async def test_a_late_stop_never_stops_what_goes_on_again(records):
+    boss = await records.take(BOSS.id, "a")
+    await records.start(boss, worker(), Task("worker-1", "one", id="task-1"))
+    assert not await records.stop("req-1", ["manager"], is_late=True) and not (await records.get_task("task-1")).is_finished
+    assert await records.stop("req-1", ["manager"])
+    await records.start(boss, worker(2), Task("worker-2", "two", id="task-2"))  # given out just before
+    assert not await records.stop("req-1", ["manager"], is_late=True) and (await records.get_task("task-2")).is_finished
+    await records.add_message(from_person())
+    await records.stop("req-1", ["manager"], is_late=True)
+    assert await records.stopped("req-1") == Stop(False, 1, (await records.messages(["req-1"]))[0].id)
 
 
 async def test_a_review_of_a_pull_request_is_on_no_request_and_counts_for_the_day(records):

@@ -36,6 +36,7 @@ class FakeSlack:
         self.files: dict[str, bytes | None] = {}  # None is one that the app may not read
         self.shared: list[tuple[str, str, str, bytes]] = []  # channel, thread, name and content of what the app put there
         self.refuse_files = ""  # an error for them
+        self.hold_files: asyncio.Event | None = None  # until it is set, Slack gives none of them
         self.deleted: list[str] = []
         self.sessions: list[dict] = []  # what the app said about them
         self.address = ""
@@ -69,6 +70,8 @@ class FakeSlack:
             self.shared += [(sent["channel_id"], sent["thread_ts"], file["title"], self.files[file["id"]]) for file in done]
             await self._tell()
             return web.json_response({"ok": True, "files": done})
+        if method == "files.info":
+            return web.json_response({"ok": False, "error": "file_not_found"})
         if method.startswith("reactions."):
             on_message = self.reactions.setdefault(sent["timestamp"], [])
             (on_message.append if method == "reactions.add" else on_message.remove)(sent["name"])
@@ -88,6 +91,8 @@ class FakeSlack:
 
     async def file(self, request: web.Request) -> web.Response:
         assert request.headers["Authorization"] == "Bearer xoxb-1"
+        if self.hold_files:
+            await self.hold_files.wait()
         content = self.files[request.match_info["id"]]
         return web.Response(body=content) if content else web.Response(text="<html>Sign in</html>", content_type="text/html")
 

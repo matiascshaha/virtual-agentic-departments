@@ -173,7 +173,8 @@ can have up to 5 answers to choose from, which Slack shows as buttons. VD tags w
 
 **Attached files are kept in the records (R70),** by conversation, because a goal has files before it has a request. Before each
 turn and each task, VD puts the ones that are not there yet in `files/` of the agent's workspace, outside its repos, and lists them in the prompt. A
-file can have at most 20 MB.
+file can have at most 20 MB. A file named like Claude's own instructions, such as `CLAUDE.md`, gets another name there, and files that people
+from another workspace posted earlier in the thread are left out.
 
 **A schedule starts a request every day (R39).** The nightly cleanup is ordinary work: a manager gets the
 request, gives each repo to a worker with the `codebase-maintenance` skill, and the change goes through the
@@ -187,7 +188,7 @@ same checks, code review and pull request as any other. Only the start is differ
 - **Missed nights:** a schedule is due when today's time has passed and today's request does not exist. So
   when the scheduler runs the command late, because the cluster or the machine was off, the request still
   starts, once.
-- **One at a time:** nothing starts while the schedule's last request is not done; the next chance is the next
+- **One at a time:** nothing starts while the schedule's last request is not done, unless a person stopped it; the next chance is the next
   time the command runs. A manager's request stays open until its pull requests are merged or closed, so work never piles up on
   the person.
 - **In Slack:** the first message about the request opens a thread in the schedule's channel. From then on
@@ -207,6 +208,7 @@ is ordinary work.
   as the request or message it led to. If the command runs twice at the same time, the first takes the number and the other changes nothing.
 - **When the fix did not work,** the failure goes to the same manager as a message, so its request opens again. If the job
   passed in between, it is a new failure and starts a new request.
+- **When a person stopped the work on a failure,** VD leaves that failure alone. Once the job has passed, the next failure is a new one.
 - **No endless loop:** nothing new goes out while the last request is worked on, for 24 hours at most, and a repo
   has at most 3 rows in 24 hours.
 - **Text from outside:** the request holds links and the names of workflows and jobs, cut to one short line each, but no logs. It says, as every

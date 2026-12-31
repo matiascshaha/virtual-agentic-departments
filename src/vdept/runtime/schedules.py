@@ -19,7 +19,7 @@ log = logging.getLogger("vdept")
 
 
 async def start_due(project: Project, backend: Backend, names: Names) -> list[str]:
-    """Start the schedules whose time has passed today, unless the last request of one is still open. Returns the new requests.
+    """Start the schedules whose time has passed today, unless the last request of one is still open (one that a person stopped is not). Returns the new requests.
 
     The id holds the date, so however often this runs, a schedule has one request a day. At the daily limit it starts too, and
     waits like other work (R62): tomorrow, today's would be forgotten.

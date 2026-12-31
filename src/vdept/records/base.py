@@ -336,9 +336,10 @@ class Records(Protocol):
         """Where a request goes on, when it did not start from a person's message."""
 
     # Stop (R68). What a person writes to a stopped request makes it go on, in ``add_message``.
-    async def stop(self, request_id: str, managers: Collection[str]) -> bool:
+    async def stop(self, request_id: str, managers: Collection[str], is_late: bool = False) -> bool:
         """End the open tasks of the request's workers as blocked, and let nobody start on it. The machines at work see it and cut their
-        runs off. False when it was done or stopped already."""
+        runs off. False when it was done or stopped already. ``is_late`` only ends tasks that were given out just before the stop, and
+        does nothing when the person wrote again since."""
 
     async def stopped(self, request_id: str) -> Stop: ...
 

@@ -153,6 +153,10 @@ async def test_a_finished_worker_fixes_what_is_found_with_its_memory(department,
         await until(lambda: len(thread["comments"]["nodes"]) == 2)
         await asyncio.sleep(0.5)
         assert len(working) == 3, "each piece of news is told once, and its own answer is not news"
+        on_github.add_check("test", "SUCCESS")
+        await asyncio.sleep(0.5)
+        [known] = await rt.records.pulls(request_id)
+        assert known.failed_rounds == 2, "its own answer does not start the count again, or two bots could go on forever"
         on_github.merge(number)
         await reports(rt, request_id, 1)
     assert "These checks fail on GitHub: CI (push) / test" in working[1].prompt and pull["html_url"] in working[1].prompt

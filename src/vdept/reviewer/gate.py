@@ -11,6 +11,7 @@ from .pulls import PullActivity, PullRequest
 
 REVIEW = "vd/review"
 APPROVAL = "vd/approval"
+CLAUDE = "claude"  # the GitHub account that Claude Code commits as
 
 
 @dataclass(frozen=True)
@@ -46,10 +47,10 @@ def judge(pull: PullRequest, reviewed: Reviewed, activity: PullActivity, me: str
         and opinion.person not in (me, pull.author)
     }
     is_trusted = pull.author in trusted_authors
-    if is_trusted and pull.author_is_person and activity.commit_authors == {pull.author}:
+    if is_trusted and pull.author_is_person and activity.commit_authors <= {pull.author, CLAUDE}:  # whoever directs Claude answers for it
         approved.add(pull.author)
-    # Agents commit with an email that no GitHub account has. A person's own pull request has no such excuse.
-    known = trusted_authors if pull.author_is_person else {*trusted_authors, ""}
+    # The department's agents commit with an email that no GitHub account has. A person's own pull request has no such excuse.
+    known = {*trusted_authors, CLAUDE if pull.author_is_person else ""}
     is_lighter_path = is_trusted and activity.commit_authors <= known
     return Gate(
         open_threads=[thread for thread in activity.threads if thread.is_open],

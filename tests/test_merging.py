@@ -123,6 +123,34 @@ async def test_it_waits_for_the_checks_on_github_and_for_the_fix_of_a_failed_one
     assert on_main(remotes, "a.txt") == "a\nfixed\n"
 
 
+async def test_a_finding_that_its_reviewer_calls_fixed_does_not_hold_the_merge(department, remotes, vd_merges, backend):
+    """GitHub still shows the thread as unresolved, because the reviewer may not resolve it."""
+    working = []
+
+    async def worker(request, call):
+        working.append(request.prompt)
+        return await a_worker(request, call)
+
+    vd_merges.add_check("test", None)
+    rt = department_of(department, a_manager([], "a"), worker, backend)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        [pull] = await until(lambda: list(vd_merges.pulls.values()))
+        thread = vd_merges.add_thread(pull["number"], "reviewer[bot]", "A bug", path="a.txt")
+        await until(lambda: len(working) == 2)
+        thread["comments"]["nodes"].append(vd_merges.comment("reviewer[bot]", "Fixed in abc1234.", "", None))
+        await asyncio.sleep(0.5)
+        [known] = await rt.records.pulls(request_id)
+        assert known.failed_rounds == 1
+        vd_merges.checks.clear()
+        vd_merges.add_check("test", "SUCCESS")
+        await reports(rt, request_id, 1)
+        [known] = await rt.records.pulls(request_id)
+        assert known.failed_rounds == 0, "what was fixed starts the count again"
+    assert len(working) == 2 and "A bug" in working[1], "it hears about the finding, and not that it is fixed"
+    assert on_main(remotes, "a.txt") == "a\nfixed\n"
+
+
 async def test_a_conflict_is_fixed_first(department, remotes, vd_merges, backend, tmp_path):
     vd_merges.add_check("test", None)
 

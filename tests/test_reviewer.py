@@ -143,7 +143,8 @@ async def test_a_finding_blocks_until_a_later_commit_fixes_it(reviewer, model):
 
     reviewer.push("typo", {"hello.txt": "hello\n"})
     await reviewer.look()
-    assert thread["isResolved"] and thread["comments"]["nodes"][-1]["body"].startswith("Fixed in ")
+    await reviewer.look()
+    assert [comment["body"][:9] for comment in thread["comments"]["nodes"][1:]] == ["Fixed in "], "said once"
     assert github.shown(REVIEW) == ("success", "Reviewed, nothing open")
     url = github.pulls[number]["html_url"]
     assert await reviewer.runs() == [(url, "done", ""), (url, "done", "")]
@@ -165,7 +166,8 @@ async def test_a_bug_that_comes_back_is_reported_again(reviewer):
     for text in ("hello\n", "helo\nagain\n"):
         reviewer.push("typo", {"hello.txt": text})
         await reviewer.look()
-    assert [thread["isResolved"] for thread in reviewer.github.threads[number]] == [True, False]
+    assert [len(thread["comments"]["nodes"]) for thread in reviewer.github.threads[number]] == [2, 1]
+    assert reviewer.github.shown(REVIEW) == ("failure", "1 open thread(s): fix each one, or reply with a reason")
 
 
 async def test_a_reply_with_a_reason_closes_the_thread(reviewer, model):
@@ -175,7 +177,7 @@ async def test_a_reply_with_a_reason_closes_the_thread(reviewer, model):
     (thread,) = github.threads[number]
     thread["comments"]["nodes"].append(github.comment(DEPARTMENT, "It is a name.", "", None))
     await reviewer.look()
-    assert thread["isResolved"] and github.shown(REVIEW)[0] == "success" and len(model.asked) == asked
+    assert github.shown(REVIEW)[0] == "success" and len(model.asked) == asked
 
 
 async def test_after_three_rounds_only_the_new_part_is_reviewed(reviewer, model):

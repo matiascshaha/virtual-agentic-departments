@@ -728,7 +728,8 @@ To add it to the department:
    ---
    ```
 3. Say in `project.yaml` which App it is, where it reviews, and whose changes can pass without a person when their risk is low. An App's name
-   ends in `[bot]`:
+   ends in `[bot]`. A person on this list also counts as one approval on a pull request that they opened, when only they and Claude wrote
+   it. So with `most_people: 1` even a High change of theirs passes `vd/approval` without anyone else approving it:
 
    ```yaml
    pull_reviews:

@@ -47,6 +47,7 @@ REPLY = (
 MAIN_DAYS = 7  # how far back the checks on a main branch are read
 MAIN_RUNS = 10  # how many runs of one workflow, at most
 FROM_US = "<!-- written by an agent of the department -->"  # agents may use a person's account, so its name does not tell
+FIXED = "Fixed in "  # how the reviewer's answer under its own comment starts
 
 
 class GitHubError(Exception):
@@ -82,6 +83,11 @@ class Thread:
     @property
     def author(self) -> str:
         return self.comments[0].author
+
+    @property
+    def is_unanswered(self) -> bool:
+        """No agent of the department wrote the last word in it."""
+        return self.is_open and FROM_US not in self.comments[-1].text
 
     @property
     def conversation(self) -> str:
@@ -327,17 +333,24 @@ def _pull(found: dict[str, Any]) -> PullRequest:
     return PullRequest(found["number"], found["html_url"], found["head"]["sha"], found["state"] == "open", found["draft"])
 
 
+def says_fixed(comment: Comment, first: Comment) -> bool:
+    """The bot that started the thread says that its finding is fixed. As the last word it closes the thread, although GitHub goes on showing it
+    as unresolved: only an App that can change code may resolve one, and the reviewer's cannot."""
+    return not first.is_person and (comment.author, comment.is_person) == (first.author, False) and comment.text.startswith(FIXED)
+
+
 def _thread(node: dict[str, Any], is_public: bool) -> Thread | None:
     written = node["comments"]["nodes"]
     trusted = [comment for comment in written if not is_public or _is_trusted(comment)]
     if not trusted or trusted[0] is not written[0]:
         return None
     first = written[0]
+    comments = [_comment(comment) for comment in trusted]
     return Thread(
         id=node["id"],
         place=f"{first['path']}:{first['line']}" if first["line"] else first["path"],
-        comments=[_comment(comment) for comment in trusted],
-        is_open=not node["isResolved"],
+        comments=comments,
+        is_open=not node["isResolved"] and not says_fixed(comments[-1], comments[0]),
     )
 
 

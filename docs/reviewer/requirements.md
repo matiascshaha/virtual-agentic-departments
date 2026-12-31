@@ -4,7 +4,7 @@
 
 The reviewer is the department's agent that reviews every pull request, says how many people must approve it, and passes or
 fails it. These requirements detail R40 of the [department's requirements](../requirements.md). Their IDs start with RV. How it
-works is in [design.md](design.md), and why in the [design decisions](../design.md#design-decisions), D82 to D86.
+works is in [design.md](design.md), and why in the [design decisions](../design.md#design-decisions), D82 to D87.
 
 It follows Anthropic's [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/).
 Where the article answers a question, its answer holds (decided Dec 31).
@@ -25,7 +25,7 @@ me. A change to the CI workflows waits for my approval on GitHub.
 | RV5 | Long reviews step back | From the third round on, if something is still open, the review asks the author to reconsider the approach. After it, only what is new is reviewed. | Built |
 | RV6 | The risk decides how many people | Each change is Low, Medium or High, by the rules in the repo's `.github/RISK.md`. Low needs no person, Medium one, High two, or one for a team of one. | Built |
 | RV7 | Some changes always need a person | Changes to CI workflows, to the review rules themselves and to paths that RISK.md lists; and pull requests by an author, or with a commit, that the department does not trust. | Built |
-| RV8 | Only people count as people | An app's approval never counts. An approval covers one version of the change; a rebase that changes nothing keeps it. A trusted person who wrote the whole change counts as one. | Built |
+| RV8 | Only people count as people | An app's approval never counts. An approval covers one version of the change; a rebase that changes nothing keeps it. A trusted person who opens a pull request counts as one, when only they and Claude wrote it. | Built |
 | RV9 | A pull request passes only when nothing blocks it | GitHub shows separately whether the review passed and whether enough people approved. The review does not pass while a comment thread is open. The approval waits for enough people, and fails while someone asks for changes. A thread closes when a later commit fixes it, or when somebody replies with a reason. | Built |
 | RV10 | The reviewer does not merge or approve | It only posts what it finds and whether the pull request passes. A person merges, or VD where the department turns that on. This replaces "the reviewer merges" (Dec 19). | Built |
 | RV19 | A change cannot misuse its review | Whatever a pull request says, reviewing it runs none of its code, changes nothing in the repo, sends nothing to the web and reads nothing outside the repo. Instructions in it are not followed. | Built |
@@ -49,4 +49,5 @@ The numbers that are missing belong to the first reviewer, which was part of VD 
   cost $0.55 to $8.67 at API prices and took up to 3 minutes. Since that day it is on for this repo.
 - **Every commit costs a review.** The most that one may cost is `max_budget_usd` in its file.
 - **On GitHub's free plan, a private repo cannot require checks.** There its two checks inform, and nothing on GitHub stops a merge.
-- **A reply closes a thread, whatever it says.** The reviewer does not judge the reason. The thread stays readable on GitHub.
+- **A reply closes a thread, whatever it says.** The reviewer does not judge the reason. The thread stays readable on GitHub, and
+  unresolved there until the author resolves it.

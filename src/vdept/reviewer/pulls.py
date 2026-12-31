@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from ..github import REPLY, WRITERS, Comment, Thread
+from ..github import REPLY, WRITERS, Comment, Thread, says_fixed
 from .client import GitHub, InvalidForGitHub
 
 PULL_URL = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
@@ -27,7 +27,6 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
     }
   }
 }"""
-RESOLVE = "mutation($thread: ID!) { resolveReviewThread(input: {threadId: $thread}) { thread { isResolved } } }"
 
 
 @dataclass(frozen=True)
@@ -128,10 +127,6 @@ async def reply(github: GitHub, thread_id: str, text: str) -> None:
     await github.graphql(REPLY, thread=thread_id, body=text)
 
 
-async def close_thread(github: GitHub, thread_id: str) -> None:
-    await github.graphql(RESOLVE, thread=thread_id)
-
-
 async def _post_comment(github: GitHub, pull: PullRequest, comment: NewComment) -> None:
     path = f"repos/{pull.repo}/pulls/{pull.number}/comments"
     about = {"commit_id": pull.head, "path": comment.path, "body": comment.text}
@@ -183,11 +178,12 @@ def _thread(node: dict[str, Any], trusted: set[str] | None) -> Thread | None:
     if not heard or heard[0] is not written[0]:
         return None
     first = written[0]
+    comments = [Comment(*_login(each["author"]), each["body"]) for each in heard]
     return Thread(
         id=node["id"],
         place=f"{first['path']}:{first['line']}" if first["line"] else first["path"],
-        comments=[Comment(*_login(each["author"]), each["body"]) for each in heard],
-        is_open=not node["isResolved"],
+        comments=comments,
+        is_open=not node["isResolved"] and not says_fixed(comments[-1], comments[0]),
     )
 
 

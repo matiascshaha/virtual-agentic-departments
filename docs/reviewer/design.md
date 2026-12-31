@@ -64,6 +64,10 @@ Commits by GitHub's account `claude`, which Claude Code uses, count as those of 
 
 **The two checks.** `vd/review` says whether the review passed, and `vd/approval` whether enough people approved.
 
+**Open and closed.** One of the reviewer's threads is closed for `vd/review` once it has a second comment: "Fixed in" by the reviewer, or anybody's reason.
+GitHub still shows it as unresolved, because it lets only an App that can change code [resolve a thread](https://github.com/orgs/community/discussions/44650).
+Where the repo's branch rules ask for resolved conversations, the author resolves it.
+
 **Rounds.** Each new commit is a round. After the third, the sessions get what is new since the last one, and look only at that.
 
 ## What it remembers

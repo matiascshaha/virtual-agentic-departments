@@ -27,7 +27,6 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
     }
   }
 }"""
-RESOLVE = "mutation($thread: ID!) { resolveReviewThread(input: {threadId: $thread}) { thread { isResolved } } }"
 
 
 @dataclass(frozen=True)
@@ -126,10 +125,6 @@ async def post_review(github: GitHub, pull: PullRequest, text: str, comments: li
 
 async def reply(github: GitHub, thread_id: str, text: str) -> None:
     await github.graphql(REPLY, thread=thread_id, body=text)
-
-
-async def close_thread(github: GitHub, thread_id: str) -> None:
-    await github.graphql(RESOLVE, thread=thread_id)
 
 
 async def _post_comment(github: GitHub, pull: PullRequest, comment: NewComment) -> None:

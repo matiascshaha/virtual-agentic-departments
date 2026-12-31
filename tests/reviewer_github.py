@@ -105,10 +105,8 @@ class ReviewerGitHub(FakeGitHub):
     def query(self, query: str, given: dict) -> dict:
         if "thread" in given:
             [thread] = [t for threads in self.threads.values() for t in threads if t["id"] == given["thread"]]
-            if "resolveReviewThread" in query:
-                thread["isResolved"] = True
-            else:
-                thread["comments"]["nodes"].append(self.comment(ME, given["body"], "", None))
+            assert "addPullRequestReviewThreadReply" in query, "GitHub refuses to resolve a thread for an App that cannot change code"
+            thread["comments"]["nodes"].append(self.comment(ME, given["body"], "", None))
             return {}
         number = given["number"]
         shown = []

@@ -11,7 +11,7 @@ import contextlib
 import os
 import shutil
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import aiohttp
@@ -29,7 +29,6 @@ from .memory import Memory, Reviewed, read, write
 from .pulls import (
     PullActivity,
     PullRequest,
-    close_thread,
     read_activity,
     read_open_pulls,
     read_pull,
@@ -149,26 +148,21 @@ class ReviewerRunner:
             if memory is None:
                 return
             activity = await self._activity(github, pull)
-        activity = await self._close_answered(github, activity)
         gate = judge(pull, memory.reviewed, activity, self.me, set(self.rt.project.pull_reviews.trusted_authors))
         await self._show(github, pull, shown, {REVIEW: gate.review, APPROVAL: gate.approval}, memory)
 
     async def _activity(self, github: GitHub, pull: PullRequest) -> PullActivity:
-        return await read_activity(github, pull, {self.me, *self.rt.project.pull_reviews.trusted_authors})
+        """A second comment under one of the reviewer's own closes it: "Fixed in", or somebody's reason not to fix it. GitHub goes on showing
+        it as unresolved, because only an App that can change code may resolve a thread there."""
+        activity = await read_activity(github, pull, {self.me, *self.rt.project.pull_reviews.trusted_authors})
+        threads = [replace(t, is_open=t.is_open and not (t.author == self.me and len(t.comments) > 1)) for t in activity.threads]
+        return replace(activity, threads=threads)
 
     def _may_spend_on(self, pull: PullRequest, activity: PullActivity) -> bool:
         """Anyone can open a pull request in a public repo. A review of a stranger's commit starts once a writer has reviewed it."""
         if pull.author_can_write or pull.author in self.rt.project.pull_reviews.trusted_authors or not pull.repo_is_public:
             return True
         return any(opinion.commit == pull.head for opinion in activity.opinions)
-
-    async def _close_answered(self, github: GitHub, activity: PullActivity) -> PullActivity:
-        """A reply under one of its comments is the reason not to fix it."""
-        answered = [t for t in activity.threads if t.is_open and t.author == self.me and t.comments[-1].author != self.me]
-        for thread in answered:
-            await close_thread(github, thread.id)
-        left = [thread for thread in activity.threads if thread not in answered]
-        return PullActivity(left, activity.opinions, activity.commit_authors)
 
     async def _show(
         self, github: GitHub, pull: PullRequest, shown: dict[str, Check], wanted: dict[str, Check], memory: Memory | None

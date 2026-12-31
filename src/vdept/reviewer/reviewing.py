@@ -10,7 +10,7 @@ from ..git import Git
 from .client import GitHub
 from .comments import FIXED, MAX_ROUNDS, comment_on, summary, was_fixed
 from .memory import Memory, Reviewed, ToPost
-from .pulls import PullActivity, PullRequest, close_thread, post_review, reply
+from .pulls import PullActivity, PullRequest, post_review, reply
 from .review.asking import Asker
 from .review.change import Change, read_change
 from .review.diff_lines import commentable_lines
@@ -71,7 +71,6 @@ async def post(github: GitHub, pull: PullRequest, to_post: ToPost, activity: Pul
     for thread in activity.threads:
         if thread.is_open and thread.id in to_post.fixed_threads:
             await reply(github, thread.id, f"{FIXED}{pull.head[:7]}.")
-            await close_thread(github, thread.id)
     already_there = {thread.comments[0].text.strip() for thread in activity.threads if thread.is_open}
     comments = [comment for comment in to_post.comments if comment.text.strip() not in already_there]
     await post_review(github, pull, to_post.summary, comments)

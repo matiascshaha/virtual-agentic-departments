@@ -25,7 +25,7 @@ from .mail import next_message
 from .pauses import was_paused_since
 from .places import place_free_while_waiting
 from .plan import DECISIONS, REQUIREMENTS, Pushed, plan_file, push_context, section
-from .pull_news import RepoGone, look, note_gone, repo_on_github
+from .pull_news import RepoGone, look, note_gone, repo_on_github, waits_for_answer, who_hears
 from .pull_requests import hand_in, open_pulls
 from .repos import create_repo, find, open_repo, refresh
 from .shared import MOST_REPOS, Outcome, Turn
@@ -538,6 +538,13 @@ async def _own_change(turn: Turn, repo: str, title: str, summary: str) -> str:
     git, main = turn.repos[repo], turn.rt.repo(repo).branch
     if not await git.has_changes() and (await git("diff", "--quiet", f"origin/{main}", "HEAD", check=False)).ok:
         raise ToolError(f"there is no change of yours in {repo}: your branch {turn.me.branch} is the same as {main}")
+    for pull in await open_pulls(turn.rt, turn.me.request_id, turn.me.id):
+        if pull.repo == repo and await waits_for_answer(turn.rt, turn.me, pull):
+            who = "your manager" if turn.me.manager_id else "the person"
+            raise ToolError(
+                f"{pull.url} is stuck: {ROUNDS} fixes in a row did not get it through. Give the piece to a worker, or ask {who} and end your "
+                "turn. You can hand in one more fix after each answer."
+            )
     tries = turn.tries.setdefault(repo, [])
     if len(tries) >= ROUNDS:
         raise ToolError(f"your change did not pass in {ROUNDS} tries. Give it to a worker, or ask the person with message_human.")
@@ -600,9 +607,10 @@ def _answer_on_pull_request(turn: Turn) -> ToolSpec:
     )
 
 
-async def _not_merged(turn: Turn) -> list[Pull]:
-    """The scope's pull requests that are still open, as GitHub has them now."""
-    team, waiting = await turn.rt.records.team(turn.me.id), []
+async def _not_merged(turn: Turn) -> tuple[list[Pull], list[Pull]]:
+    """The scope's pull requests that are still open, as GitHub has them now, and those that were closed without this manager hearing it."""
+    team, waiting, closed = await turn.rt.records.team(turn.me.id), [], []
+    hears_itself = {m.agent.id for m in team if who_hears(turn.rt, m.agent) != turn.me.id}  # managers, about their own pull requests
     try:
         await refresh(turn.rt)
     except GitError as e:
@@ -610,30 +618,44 @@ async def _not_merged(turn: Turn) -> list[Pull]:
     for pull in await open_pulls(turn.rt, turn.me.request_id, turn.me.id, *(member.agent.id for member in team)):
         try:
             status = (await look(turn.rt, pull)).status
-        except RepoGone:  # this manager knows now, so it is not told again
-            await note_gone(turn.rt, pull)
+        except RepoGone:
+            if pull.agent_id not in hears_itself:  # this manager knows now, so it is not told again
+                await note_gone(turn.rt, pull)
             continue
         except (GitHubError, LookupError):
             status = "open"
         if status == "open":
             waiting.append(pull)
-        else:  # this manager knows now, so it is not told again
+        elif pull.agent_id not in hears_itself:  # finish tells this manager now, so it is not told again
             await turn.rt.records.update_pull(replace(pull, status=status), pull.told)
-    return waiting
+            closed += [pull] if status == "closed" else []
+    return waiting, closed
+
+
+def _listed(pulls: list[Pull]) -> str:
+    return "\n".join(f"- repos/{pull.repo}: {pull.url}" for pull in pulls)
 
 
 def _finish(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
         status = args["status"]
         if status == "done":
+            waiting, closed = await _not_merged(turn)  # first, so the criteria run on a main that has every merge
             ok, report = await check_criteria(turn)
-            if not ok:
-                raise ToolError("You cannot finish as done until the success criteria are met:\n" + report)
-            if waiting := await _not_merged(turn):
-                raise ToolError(
-                    "These pull requests are not merged yet:\n" + "\n".join(f"- repos/{p.repo}: {p.url}" for p in waiting) + "\n"
+            problems = [] if ok else ["You cannot finish as done until the success criteria are met:\n" + report]
+            if closed:
+                problems.append(
+                    "These pull requests were closed without being merged, so their work is not on main:\n" + _listed(closed) + "\n"
+                    "Find out why, for example from their comments, and decide what to do about each piece. Call finish again if it is done "
+                    "without them."
+                )
+            if waiting:
+                problems.append(
+                    "These pull requests are not merged yet:\n" + _listed(waiting) + "\n"
                     "End your turn: you hear when each one is merged, closed or stuck. If one is not needed any more, close it on GitHub."
                 )
+            if problems:
+                raise ToolError("\n\n".join(problems))
         turn.outcome = Outcome(status, args["summary"])
         if status == "done":
             turn.closed = True

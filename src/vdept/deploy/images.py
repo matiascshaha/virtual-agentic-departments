@@ -1,6 +1,6 @@
 """Images (R17, R18): one base image for the library, one per environment, one per agent, build and push.
 
-The base image holds Python, git, gh, uv and this library at the exact dependency versions
+The base image holds Python, git, gh, uv and this library, with all its dependencies at the exact versions
 installed here. An environment's image (R42) is the base image plus the environment's packages, or
 whatever its Dockerfile adds. An agent's image is its environment's image, or the base image when it
 names none, plus the department (project.yaml, the agent and environment files and the compiled
@@ -37,6 +37,9 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+
 from ..department.config import AgentSpec
 from ..department.environments import ENVIRONMENTS_DIR, Environment, Packages
 from ..department.registry import REGISTRY_PATH
@@ -49,6 +52,14 @@ TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 REGISTRY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:_/-]*[A-Za-z0-9]$")
 DEPT_DIR = "/dept"
 UV_VERSION = "0.11.32"  # uvx runs MCP servers
+# What differs in the base image from a machine that builds it, such as a Mac, for the dependencies that only some platforms need.
+IMAGE_PLATFORM = {
+    "sys_platform": "linux",
+    "platform_system": "Linux",
+    "os_name": "posix",
+    "python_version": "3.12",
+    "python_full_version": "3.12.0",
+}
 IMAGE_INPUTS = ("project.yaml", "agents", ENVIRONMENTS_DIR, "skills", LOCK_FILE)  # the department files that go into the images
 WORK_DIR = "/home/agent/work"
 SKILLS_DIR = Path(".vdept/skills")  # in an agent's image, under DEPT_DIR
@@ -203,14 +214,22 @@ def agent_images(project: str, agents: list[str], version: str, registry: str | 
 
 
 def _pinned_requirements() -> list[str]:
-    """The library's dependencies at the exact versions installed here, so the image matches (R5)."""
-    pins = []
-    for requirement in importlib.metadata.requires(DIST) or []:
-        if ";" in requirement and "extra" in requirement.split(";", 1)[1]:
+    """The library's dependencies, and what those need in turn, at the exact versions installed here, so the image matches (R5)."""
+    pins, seen, to_do = {}, set(), [(DIST, "")]
+    while to_do:
+        name, extra = each = to_do.pop()
+        if each in seen:
             continue
-        name = re.match(r"[A-Za-z0-9_.-]+", requirement).group(0)
-        pins.append(f"{name}=={importlib.metadata.version(name)}")
-    return sorted(pins)
+        seen.add(each)
+        try:
+            pins[name] = f"{name}=={importlib.metadata.version(name)}"
+        except importlib.metadata.PackageNotFoundError:
+            continue  # only Linux or its Python needs it, so there is no version here to match
+        for needed in map(Requirement, importlib.metadata.requires(name) or []):
+            if needed.marker is None or needed.marker.evaluate(IMAGE_PLATFORM | {"extra": extra}):
+                to_do += [(canonicalize_name(needed.name), wanted) for wanted in ("", *needed.extras)]
+    del pins[DIST]  # its code is copied in
+    return sorted(pins.values())
 
 
 def _copy_package(dest: Path) -> None:

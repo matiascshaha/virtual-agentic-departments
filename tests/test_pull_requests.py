@@ -12,9 +12,10 @@ from test_flow import TIMEOUT, collect_until_final, running, wait_closed
 from test_follow_up import reports
 
 from vdept.channels.status import render_request
-from vdept.channels.terminal import is_final, send_request
+from vdept.channels.terminal import is_final, send_reply, send_request
 from vdept.department.config import Repo
 from vdept.git import Git, clone, run
+from vdept.runtime import tools
 from vdept.runtime.department import start
 
 PASS = {"problems": [], "suggestions": []}
@@ -442,3 +443,212 @@ async def test_a_branch_whose_work_was_squashed_starts_again_from_main(departmen
     await again.commit_all("b")
     assert (await again("push", "origin", "req-1/a", check=False)).ok, "without a force-push"
     assert (await again("diff", "--name-only", "origin/main...HEAD")).output.split() == ["b.txt"]
+
+
+async def test_work_that_was_pushed_without_a_pull_request_is_handed_in_by_the_next_task(department, remotes, on_github, backend):
+    """The first task ended as blocked, so nothing opened its pull request. The next one finds nothing left to do."""
+    turns, working = [], []
+
+    async def manager(request, call):
+        turns.append(request.prompt)
+        if is_new(request):
+            return await call("assign_task", role="worker", task="Write a.txt", repos=["backend"], name="a")
+        if len(turns) == 2:
+            worker = (await rt.records.overview()).members[1].agent.id
+            return await call("assign_task", role="worker", task="It is fine as it is", repos=["backend"], agent=worker)
+        return "waiting"
+
+    async def worker(request, call):
+        working.append(request)
+        if len(working) == 1:
+            (request.cwd / "repos" / "backend" / "a.txt").write_text("a\n")
+            return await call("finish_task", status="blocked", summary="Is this the right file?")
+        return await call("finish_task", status="done", summary="it was there already", title="Write a")
+
+    rt = department_of(department, manager, worker, backend)
+    async with running(rt):
+        await send_request(rt.backend, rt.names, "manager", "x")
+        await until(lambda: len(turns) == 3)
+    [pull] = on_github.pulls.values()
+    assert "worker reports done" in turns[2] and "The code review passed" in turns[2] and pull["html_url"] in turns[2]
+
+
+async def test_work_that_a_failed_try_pushed_itself_is_handed_in_by_the_next_try(department, remotes, on_github, backend):
+    turns, working = [], []
+
+    async def worker(request, call):
+        working.append(request)
+        repo = request.cwd / "repos" / "backend"
+        if len(working) == 1:
+            (repo / "a.txt").write_text("a\n")
+            for command in (["add", "-A"], ["commit", "-qm", "a"], ["push", "-q", "origin", "HEAD"]):
+                result = await run(["git", *command], repo, request.env)
+                assert result.ok, result.output
+            raise RuntimeError("Claude cannot be reached")
+        assert (repo / "a.txt").exists()
+        return await call("finish_task", status="done", summary="it was there already", title="Write a")
+
+    rt = department_of(department, a_manager(turns, "a"), worker, backend)
+    async with running(rt):
+        await send_request(rt.backend, rt.names, "manager", "x")
+        await until(lambda: len(turns) == 2)
+    [pull] = on_github.pulls.values()
+    assert "worker reports done" in turns[1] and pull["html_url"] in turns[1]
+
+
+async def test_an_answer_does_not_hand_in_unfinished_work_but_says_that_it_is_there(department, remotes, on_github, backend):
+    turns, working = [], []
+
+    async def manager(request, call):
+        turns.append(request.prompt)
+        if is_new(request):
+            return await call("assign_task", role="worker", task="Write a.txt", repos=["backend"], name="a")
+        if len(turns) == 2:
+            worker = (await rt.records.overview()).members[1].agent.id
+            return await call("send_message", to=worker, text="How far are you?")
+        return "waiting"
+
+    async def worker(request, call):
+        working.append(request)
+        if len(working) == 1:
+            (request.cwd / "repos" / "backend" / "a.txt").write_text("half\n")
+            return await call("finish_task", status="blocked", summary="Which table?")
+        return await call("finish_task", status="done", summary="Half of it is there")
+
+    rt = department_of(department, manager, worker, backend)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "x")
+        await until(lambda: len(turns) == 3)
+        branch = (await member_named(rt, request_id, "a")).agent.branch
+    assert not on_github.pulls
+    assert "Half of it is there" in turns[2] and f"repos/backend: {branch} has work that is not handed in" in turns[2]
+
+
+async def test_a_merge_while_the_manager_finishes_is_still_checked_on_main(department, remotes, on_github, backend, monkeypatch):
+    """Main is right without the change, and the change breaks it. It is merged just after the criteria ran."""
+    log, check = [], tools.check_criteria
+
+    async def check_and_then_somebody_merges(turn):
+        found = await check(turn)
+        for pull in on_github.pulls.values():
+            if pull["state"] == "open":
+                on_github.merge(pull["number"])
+        return found
+
+    async def manager(request, call):
+        if is_new(request):
+            await call("update_plan", markdown="## Success criteria\n\n- [ ] run backend: test ! -f a.txt\n")
+            return await call("assign_task", role="worker", task="Write a.txt", repos=["backend"], name="a")
+        log.append(await call("finish", status="done", summary="done"))
+        return "ended"
+
+    monkeypatch.setattr(tools, "check_criteria", check_and_then_somebody_merges)
+    rt = department_of(department, manager, a_worker, backend)
+    async with running(rt):
+        await send_request(rt.backend, rt.names, "manager", "x")
+        await until(lambda: log)
+    assert log[0].startswith("ERROR") and "These pull requests are not merged yet" in log[0]
+
+
+async def test_a_manager_that_finishes_hears_that_a_pull_request_was_closed(department, remotes, on_github, backend):
+    """Somebody closes it, and the manager calls finish before VD looks at GitHub again."""
+    log = []
+
+    async def manager(request, call):
+        if is_new(request):
+            await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
+            return await call("assign_task", role="worker", task="Write a.txt", repos=["backend"], name="a")
+        [pull] = on_github.pulls.values()
+        on_github.close(pull["number"])
+        for _ in range(2):
+            log.append(await call("finish", status="done", summary="done without it"))
+        return "ended"
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": a_worker}, backend, pulls_every=TIMEOUT)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "x")
+        assert await reports(rt, request_id, 1) == ["done without it"]
+    [pull] = on_github.pulls.values()
+    assert log[0].startswith("ERROR") and "closed without being merged" in log[0] and pull["html_url"] in log[0]
+    assert log[1].startswith("Reported done"), "it is told once, and then the manager decides"
+
+
+async def test_a_managers_own_change_has_a_limit_of_fixes_until_the_person_answers(department, remotes, on_github, backend):
+    turns, log = [], []
+
+    async def manager(request, call):
+        turns.append(request.prompt)
+        with (request.cwd / "repos" / "backend" / "notes.txt").open("a") as notes:
+            notes.write(f"{len(turns)}\n")
+        log.append(await call("open_pull_request", repo="backend", title="Add notes", summary="Adds notes.txt"))
+        if "is stuck" in request.prompt:
+            await call("message_human", text="It keeps failing. What now?", expects_reply=True)
+        return "ended"
+
+    on_github.add_check("test", "FAILURE")
+    rt = department_of(department, manager, a_worker, backend)
+    async with running(rt, ["manager"]):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Add notes")
+        await until(lambda: len(log) == 5)
+        await asyncio.sleep(0.5)
+        assert len(turns) == 5, "the change, three fixes, and the news that it is stuck"
+        assert all("is open" in answer or "has the new work" in answer for answer in log[:4]), log
+        assert "Your own pull request is stuck" in turns[4] and "CI (push) / test" in turns[4]
+        assert log[4].startswith("ERROR") and "ask the person" in log[4]
+
+        manager_id = (await rt.records.first_manager(request_id)).id
+        await send_reply(rt.backend, rt.names, rt.registry.managers(), manager_id, "Try it once more")
+        await until(lambda: len(log) == 7)
+        await asyncio.sleep(0.5)
+    assert "has the new work" in log[5] and "is stuck" in turns[6] and log[6].startswith("ERROR"), "one more fix for each answer"
+    assert len(turns) == 7
+
+
+async def test_a_manager_that_does_nothing_about_its_stuck_pull_request_is_woken(department, remotes, on_github, backend):
+    turns = []
+
+    async def manager(request, call):
+        turns.append(request.prompt)
+        if "is stuck" not in request.prompt and "nothing is coming" not in request.prompt:
+            with (request.cwd / "repos" / "backend" / "notes.txt").open("a") as notes:
+                notes.write(f"{len(turns)}\n")
+            await call("open_pull_request", repo="backend", title="Add notes", summary="Adds notes.txt")
+        return "ended"
+
+    on_github.add_check("test", "FAILURE")
+    rt = department_of(department, manager, a_worker, backend)
+    async with running(rt, ["manager"]):
+        await send_request(rt.backend, rt.names, "manager", "Add notes")
+        await until(lambda: any("nothing is coming" in turn for turn in turns))
+    assert "is stuck" in turns[4] and "nothing is coming" in turns[5]
+
+
+@pytest.mark.parametrize("is_merged", [True, False])
+async def test_a_manager_below_another_one_hears_about_its_own_pull_request(department, remotes, on_github, backend, is_merged):
+    above, below = [], []
+
+    async def manager(request, call):
+        if "gave you the scope" not in request.prompt and not below:
+            above.append(request.prompt)
+            await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
+            return await call("delegate_scope", name="notes", task="Add notes.txt")
+        if "gave you the scope" in request.prompt or "Your own pull request" in request.prompt:
+            below.append(request.prompt)
+            if len(below) == 1:
+                (request.cwd / "repos" / "backend" / "notes.txt").write_text("one\n")
+                await call("update_plan", markdown="## Success criteria\n\n- [x] review: ok\n")
+                await call("open_pull_request", repo="backend", title="Add notes", summary="Adds notes.txt")
+            return await call("finish", status="done", summary="notes")
+        above.append(request.prompt)
+        return await call("finish", status="done", summary="all of it")
+
+    rt = department_of(department, manager, a_worker, backend)
+    async with running(rt, ["manager"]):
+        request_id = await send_request(rt.backend, rt.names, "manager", "x")
+        [pull] = await until(lambda: list(on_github.pulls.values()))
+        await until(lambda: rt.records.pulls(request_id))
+        await asyncio.sleep(0.5)
+        (on_github.merge if is_merged else on_github.close)(pull["number"])
+        assert await reports(rt, request_id, 1) == ["all of it"]
+    assert len(below) == 2 and ("was merged" if is_merged else "was closed without being merged") in below[1]
+    assert len(above) == 2 and "manager reports done" in above[1], "the manager above hears only the result"

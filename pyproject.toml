@@ -9,6 +9,7 @@ dependencies = [
     "asyncpg>=0.32.0",
     "claude-agent-sdk>=0.2.205",
     "nats-py>=2.17.0",
+    "packaging>=26.4",
     "pre-commit>=4.7.0",
     "pydantic>=2.14.4",
     "pyjwt[crypto]>=2.15.1",

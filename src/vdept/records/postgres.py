@@ -251,8 +251,20 @@ class PostgresRecords:
                     and agent_id in (select id from agents where request_id = any($1::text[])) order by created_at, url""",
                 [row["id"] for row in requests],
             )
+            reviews = await db.fetch(
+                f"""select {RUN} from runs where agent_id is null and $1::text is null and started_at > now() - make_interval(days => $2)
+                    order by started_at, id""",
+                request_id,
+                RECENT_DAYS,
+            )
             paused_for = await db.fetchval(PAUSE_ENDS_IN)
-        return Overview([Request(**dict(row)) for row in requests], members, [_pull(row) for row in pulls], max(paused_for or 0.0, 0.0))
+        return Overview(
+            [Request(**dict(row)) for row in requests],
+            members,
+            [_pull(row) for row in pulls],
+            [Run(**dict(row)) for row in reviews],
+            max(paused_for or 0.0, 0.0),
+        )
 
     @contextlib.asynccontextmanager
     async def _reading(self) -> AsyncIterator[asyncpg.Connection]:
@@ -584,6 +596,21 @@ class PostgresRecords:
                 cost_usd,
                 error,
             )
+
+    async def add_review(self, run: Run) -> None:
+        await self.pool.execute(
+            """insert into runs (id, role, version, about, machine, started_at, ended_at, result, cost_usd, error)
+               values ($1, $2, $3, $4, $5, $6, now(), $7, $8::float8, $9)""",
+            run.id,
+            run.role,
+            run.version,
+            run.about,
+            run.machine,
+            run.started_at,
+            run.result,
+            run.cost_usd,
+            run.error,
+        )
 
     async def save_session(self, lock: Lock, part: str, entries: list[dict[str, Any]]) -> None:
         if not entries:

@@ -9,11 +9,12 @@ from ..backends.base import Backend
 from ..department.registry import compile_registry, write_registry
 from ..department.validate import Issue, validate
 from ..harness.base import Harness
+from ..reviewer.runner import ReviewerRunner
 from .manager import ManagerRunner
 from .shared import Runtime
 from .worker import WorkerRunner
 
-RUNNERS = {"manager": ManagerRunner, "worker": WorkerRunner}
+RUNNERS = {"manager": ManagerRunner, "worker": WorkerRunner, "reviewer": ReviewerRunner}
 
 
 class InvalidDepartment(Exception):
@@ -36,12 +37,12 @@ def load_runtime(root: Path, backend: Backend, harness: Harness, workdir: Path, 
 
 def start(rt: Runtime, stop: asyncio.Event, roles: list[str] | None = None, copies: int | None = 1) -> list[asyncio.Task]:
     """Start ``copies`` runners for each role (all roles by default). None is as many as can be at work: a worker's runner does one
-    task at a time, and a manager's runs any number of managers."""
+    task at a time, and a manager's runs any number of managers. There is only one reviewer."""
     tasks = []
     for name in roles or list(rt.agents):
         agent = rt.agents[name]
-        most = 1 if agent.is_manager else rt.registry.limits.max_agents
-        for _ in range(most if copies is None else copies):
+        most = rt.registry.limits.max_agents if agent.header.kind == "worker" else 1
+        for _ in range(most if copies is None or agent.is_reviewer else copies):
             runner = RUNNERS[agent.header.kind](rt, agent)
             tasks.append(asyncio.create_task(runner.run_forever(stop), name=f"{name}-runner"))
     return tasks

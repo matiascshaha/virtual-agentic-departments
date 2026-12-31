@@ -1,7 +1,7 @@
 """How a change goes from an agent's branch to main (R51).
 
 The runner does this, not the agent: once a change has passed its checks and the code review (gate.py), its branch is
-pushed and its pull request opened. Nothing here merges on GitHub (merging.py does, until the PR bot is there). What did not pass is pushed too, so no work is lost,
+pushed and its pull request opened. Nothing here merges on GitHub (merging.py does). What did not pass is pushed too, so no work is lost,
 but a pull request that it changes becomes a draft first, so nobody merges it by mistake. A repo that is not on GitHub
 has no pull requests, so there the change goes straight to main.
 """

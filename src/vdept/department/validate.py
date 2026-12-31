@@ -163,6 +163,26 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
     if not managers:
         issues.append(Issue("project.yaml", "the department has no manager role (an agent with kind: manager is required)"))
 
+    reviewers = [n for n, a in active.items() if a.is_reviewer]
+    if len(reviewers) > 1:
+        issues.append(Issue("project.yaml", f"only one agent can have kind: reviewer, not {', '.join(reviewers)}"))
+    for name in reviewers:
+        if name in {end for rule in project.routes for end in (rule.from_, rule.to)} | {
+            end for rel in project.relationships or [] for end in (rel.agent, *rel.can_message)
+        }:
+            issues.append(
+                Issue("project.yaml", f"{name!r} is the reviewer: it finds its work on GitHub, so routes and relationships cannot name it")
+            )
+        given = agents[name].header
+        if given.always_on is False:
+            issues.append(Issue(f"agents/{name}.md", "the reviewer cannot scale to zero: nothing would look at GitHub then"))
+        if unused := [key for key in ("repos", "skills", "mcp_servers", "web") if getattr(given, key)]:
+            issues.append(
+                Issue(
+                    f"agents/{name}.md", f"the reviewer does not use {', '.join(unused)}: it reads the pull request's repo and nothing else"
+                )
+            )
+
     for repo in project.repos:
         if "github.com" in repo.url.lower() and github_name(repo.url) is None:
             issues.append(Issue("project.yaml", f"{repo.url!r} is not a GitHub repo address such as github.com/owner/name"))

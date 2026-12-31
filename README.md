@@ -214,7 +214,8 @@ schedules:
 ```
 
 That skill has two more jobs, `duplicates` (merges duplicated code) and `written-rules` (reports where the docs and the
-code disagree). Give each its own schedule, an hour apart, because they share one record.
+code disagree). Give each its own schedule, an hour apart, because they share one record. A new department's `project.yaml`
+lists all three, commented out.
 
 The worker needs the skill the request names, and a new department's worker has this one. Say that a worker does it:
 a manager does a small job itself, and it does not have the skill. For the Slack channel, add

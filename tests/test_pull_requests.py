@@ -153,12 +153,18 @@ async def test_a_finished_worker_fixes_what_is_found_with_its_memory(department,
         await until(lambda: len(thread["comments"]["nodes"]) == 2)
         await asyncio.sleep(0.5)
         assert len(working) == 3, "each piece of news is told once, and its own answer is not news"
+        on_github.add_check("test", "SUCCESS")
+        await until(lambda: no_failed_rounds(rt, request_id))
         on_github.merge(number)
         await reports(rt, request_id, 1)
     assert "These checks fail on GitHub: CI (push) / test" in working[1].prompt and pull["html_url"] in working[1].prompt
     assert "reviewer[bot]: Why this name?" in working[2].prompt
     assert len({request.session_id for request in working}) == 1
     assert len(on_github.pulls) == 1 and read_remote_file(remotes / "backend.git", "main", "a.txt") == "a\nfixed\n"
+
+
+async def no_failed_rounds(rt, request_id: str) -> bool:
+    return [pull.failed_rounds for pull in await rt.records.pulls(request_id)] == [0]
 
 
 async def test_a_conflict_with_main_is_told_to_the_worker_that_built_it(department, remotes, on_github, backend, tmp_path):

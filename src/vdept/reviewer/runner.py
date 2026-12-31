@@ -152,8 +152,7 @@ class ReviewerRunner:
         await self._show(github, pull, shown, {REVIEW: gate.review, APPROVAL: gate.approval}, memory)
 
     async def _activity(self, github: GitHub, pull: PullRequest) -> PullActivity:
-        """A second comment under one of the reviewer's own closes it: "Fixed in", or somebody's reason not to fix it. GitHub goes on showing
-        it as unresolved, because only an App that can change code may resolve a thread there."""
+        """A reply under one of its comments is the reason not to fix it, so it closes the thread."""
         activity = await read_activity(github, pull, {self.me, *self.rt.project.pull_reviews.trusted_authors})
         threads = [replace(t, is_open=t.is_open and not (t.author == self.me and len(t.comments) > 1)) for t in activity.threads]
         return replace(activity, threads=threads)

@@ -8,7 +8,7 @@ from pathlib import Path
 from conftest import git
 
 from vdept import github
-from vdept.github import github_name
+from vdept.github import Comment, github_name, says_fixed
 
 
 def push(remotes: Path, branch: str) -> None:
@@ -93,3 +93,11 @@ async def test_every_page_is_read_without_options_that_an_older_gh_lacks(monkeyp
 
     monkeypatch.setattr(github, "gh", older_gh)
     assert [pull.number for pull in await github.find_pulls("acme/backend", "change", "main")] == [1, 2, 3]
+
+
+def test_only_the_bot_that_started_a_thread_can_call_it_fixed():
+    bot, person = Comment("reviewer", False, "A bug"), Comment("ana", True, "A bug")
+    assert says_fixed(Comment("reviewer", False, "Fixed in abc1234."), bot)
+    assert not says_fixed(Comment("reviewer", True, "Fixed in abc1234."), bot), "a person with the App's name"
+    assert not says_fixed(Comment("other", False, "Fixed in abc1234."), bot)
+    assert not says_fixed(Comment("ana", True, "Fixed in abc1234."), person), "a person resolves their own thread"

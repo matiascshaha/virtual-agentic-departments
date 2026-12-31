@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, replace
 
 from ..git import GitError
-from ..github import FROM_US, GitHubError, PullActivity, github_name, read_activity
+from ..github import GitHubError, PullActivity, github_name, read_activity
 from ..records.base import FOR_PERSON, GITHUB, GONE, PERSON, Agent, Message, Pull, Task
 from .gate import ROUNDS
 from .merging import keys_for, merge_when_ready
@@ -164,7 +164,7 @@ def _rounds(pull: Pull, activity: PullActivity, news: list[News]) -> int:
         return 0
     if any(item.is_round for item in news):
         return pull.failed_rounds + 1
-    is_clean = activity.passing and not activity.failing and not activity.running and not any(t.is_open for t in activity.threads)
+    is_clean = activity.passing and not activity.failing and not activity.running and not any(t.is_unanswered for t in activity.threads)
     return 0 if is_clean else pull.failed_rounds
 
 
@@ -181,7 +181,7 @@ def find_news(activity: PullActivity, main: str) -> list[News]:
             )
         )
     for thread in activity.threads:
-        if thread.is_open and FROM_US not in thread.comments[-1].text:
+        if thread.is_unanswered:
             text = f"- An open comment (thread {thread.id}) at {thread.conversation}"
             news.append(News(f"{thread.id}:{len(thread.comments)}", text, by_person=thread.comments[-1].is_person))
     for remark in activity.remarks:

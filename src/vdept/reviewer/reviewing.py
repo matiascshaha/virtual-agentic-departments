@@ -7,8 +7,9 @@ import shutil
 from pathlib import Path
 
 from ..git import Git
+from ..github import FIXED, says_fixed
 from .client import GitHub
-from .comments import FIXED, MAX_ROUNDS, comment_on, summary, was_fixed
+from .comments import MAX_ROUNDS, comment_on, summary
 from .memory import Memory, Reviewed, ToPost
 from .pulls import PullActivity, PullRequest, post_review, reply
 from .review.asking import Asker
@@ -30,7 +31,8 @@ async def review_round(
 
     still_open = [thread for thread in activity.threads if thread.is_open and thread.author == me]
     # One that was fixed is not listed: when the bug comes back, it is news again.
-    posted_before = [thread.conversation for thread in activity.threads if not was_fixed(thread, me)]
+    were_fixed = [t for t in activity.threads if any(says_fixed(comment, t.comments[0]) for comment in t.comments)]
+    posted_before = [thread.conversation for thread in activity.threads if thread not in were_fixed]
     if change.files:
         review = await review_change(asker, change, posted_before, [thread.conversation for thread in still_open])
     else:

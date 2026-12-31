@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from ..github import REPLY, WRITERS, Comment, Thread
+from ..github import REPLY, WRITERS, Comment, Thread, says_fixed
 from .client import GitHub, InvalidForGitHub
 
 PULL_URL = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
@@ -178,11 +178,12 @@ def _thread(node: dict[str, Any], trusted: set[str] | None) -> Thread | None:
     if not heard or heard[0] is not written[0]:
         return None
     first = written[0]
+    comments = [Comment(*_login(each["author"]), each["body"]) for each in heard]
     return Thread(
         id=node["id"],
         place=f"{first['path']}:{first['line']}" if first["line"] else first["path"],
-        comments=[Comment(*_login(each["author"]), each["body"]) for each in heard],
-        is_open=not node["isResolved"],
+        comments=comments,
+        is_open=not node["isResolved"] and not says_fixed(comments[-1], comments[0]),
     )
 
 

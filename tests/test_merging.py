@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from conftest import git, make_backend, read_remote_file
+from conftest import add_reviewer, git, make_backend, read_remote_file
+from fake_github import REVIEWER_APP
 from test_agent_ids import edit_project, is_new
 from test_backlog import told, turn_on
 from test_code_review import push_to_main
@@ -16,8 +17,12 @@ from test_pull_requests import PASS, WRONG, a_manager, a_worker, change_main, de
 from vdept.channels.terminal import send_request
 from vdept.git import run
 from vdept.records.base import FOR_PERSON
+from vdept.reviewer.gate import UNFINISHED
+from vdept.runtime import merging
 from vdept.runtime.backlog import waits_for
 
+FAILED = ("FAILURE", "1 open thread(s): fix each one, or reply with a reason")
+PASSED, APPROVED = ("SUCCESS", "Reviewed, nothing open"), ("SUCCESS", "No person has to approve")
 REFUSED = "gh: Pull Request is not mergeable (HTTP 405)"
 
 
@@ -149,6 +154,84 @@ async def test_a_finding_that_its_reviewer_calls_fixed_does_not_hold_the_merge(d
         assert known.failed_rounds == 0, "what was fixed starts the count again"
     assert len(working) == 2 and "A bug" in working[1], "it hears about the finding, and not that it is fixed"
     assert on_main(remotes, "a.txt") == "a\nfixed\n"
+
+
+# With a reviewer (R40)
+
+
+@pytest.fixture
+def reviewed(department, vd_merges):
+    add_reviewer(department)
+    edit_project(department, pull_reviews={"app_id": REVIEWER_APP, "accounts": ["Acme"]})
+    return vd_merges
+
+
+async def test_it_waits_for_the_reviewer_and_the_worker_fixes_what_it_finds(department, remotes, reviewed, backend):
+    working = []
+
+    async def worker(request, call):
+        working.append(request.prompt)
+        reviewed.reviewer_says((None, "Reviewing the newest commit"))
+        return await a_worker(request, call)
+
+    rt = department_of(department, a_manager([], "a"), worker, backend)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        [pull] = await until(lambda: list(reviewed.pulls.values()))
+        reviewed.reviewer_says(None)
+        reviewed.add_check("vd/review", "SUCCESS")
+        reviewed.add_check("vd/approval", "SUCCESS")
+        await asyncio.sleep(0.5)
+        assert not reviewed.merge_tries, "nobody else can pass it, such as a job of the repo with the same name"
+        reviewed.checks.clear()
+        thread = reviewed.add_thread(pull["number"], "acme-reviewer[bot]", "A bug", path="a.txt")
+        reviewed.reviewer_says(FAILED)
+        await until(lambda: len(working) == 2)
+        await asyncio.sleep(0.5)
+        assert len(working) == 2, "the finding is not told again while the reviewer looks at the fix"
+        reviewed.reviewer_says(FAILED)
+        await until(lambda: len(working) == 3)
+        thread["comments"]["nodes"].append(reviewed.comment("acme-reviewer[bot]", "Fixed in abc1234.", "", None))
+        await asyncio.sleep(0.5)
+        [known] = await rt.records.pulls(request_id)
+        assert not reviewed.merge_tries and known.failed_rounds == 2, "only the reviewer's pass ends the count"
+        reviewed.reviewer_says(PASSED, APPROVED)
+        await reports(rt, request_id, 1)
+        [known] = await rt.records.pulls(request_id)
+        assert known.failed_rounds == 0
+    assert all("A bug" in prompt for prompt in working[1:]) and len(working) == 3
+    assert on_main(remotes, "a.txt") == "a\nfixed\nfixed\n"
+
+
+@pytest.mark.parametrize(
+    "review, approval, why",
+    [
+        (("SUCCESS", "Reviewed, nothing open"), (None, "0 of 1 approvals"), "its risk asks for a person (0 of 1 approvals)"),
+        (("FAILURE", UNFINISHED), (None, ""), "the reviewer could not finish its review"),
+        (None, (None, ""), "the reviewer did not start on it"),
+    ],
+)
+async def test_what_the_reviewer_did_not_pass_alone_is_for_the_person(
+    department, remotes, reviewed, backend, monkeypatch, review, approval, why
+):
+    monkeypatch.setattr(merging, "REVIEW_STARTS_IN", 1)
+    turns = []
+    reviewed.reviewer_says(review, approval)
+    rt = department_of(department, a_manager(turns, "a"), a_worker, backend)
+    async with running(rt):
+        await send_request(rt.backend, rt.names, "manager", "Write a")
+        await until(lambda: any(why in turn for turn in turns))
+        await asyncio.sleep(0.5)
+    assert not reviewed.merge_tries and sum(why in turn for turn in turns) == 1
+
+
+async def test_an_account_that_the_reviewer_does_not_cover_does_not_wait_for_it(department, remotes, reviewed, backend):
+    edit_project(department, pull_reviews={"app_id": REVIEWER_APP, "accounts": ["other"]})
+    rt = department_of(department, a_manager([], "a"), a_worker, backend)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Write a")
+        await reports(rt, request_id, 1)
+    assert on_main(remotes, "a.txt") == "a\n"
 
 
 async def test_a_conflict_is_fixed_first(department, remotes, vd_merges, backend, tmp_path):

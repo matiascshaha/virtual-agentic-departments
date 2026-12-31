@@ -6,11 +6,15 @@ commit, because GitHub needs a moment to start its checks. The next time it merg
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 from ..github import FROM_US, GitHubError, PullActivity, merge_pull
 from ..records.base import FOR_PERSON, VD_MERGES, Agent, Pull
+from ..reviewer.gate import APPROVAL, REVIEW, UNFINISHED
 from .shared import Runtime, log
+
+REVIEW_STARTS_IN = 3600  # seconds the reviewer has to show its first check on a commit; it can have others to review first
 
 
 @dataclass
@@ -34,6 +38,8 @@ async def merge_when_ready(rt: Runtime, repo: str, pull: Pull, author: Agent, ac
         return Step(for_person="it did not pass its checks and the code review, and its manager let it through")
     if _person_wrote(activity):
         return Step(for_person="a person wrote on it")
+    if reviewer_of(rt, repo) and (step := _heed_reviewer(pull, activity)):
+        return step
     ready, refused = f"ready:{pull.commit}", f"refused:{pull.commit}"
     if ready not in pull.told:
         return Step(note=ready)
@@ -46,6 +52,32 @@ async def merge_when_ready(rt: Runtime, repo: str, pull: Pull, author: Agent, ac
         # Once can be bad luck, such as another merge at the same moment.
         return Step(for_person=f"GitHub refuses to merge it: {e}") if refused in pull.told else Step(note=refused)
     return Step(is_merged=True)
+
+
+def reviewer_of(rt: Runtime, repo: str) -> int | None:
+    """The GitHub App of the department's reviewer (R40), when it reviews in this repo."""
+    asked = rt.project.pull_reviews
+    accounts = {account.lower() for account in asked.accounts}
+    is_on = any(name in rt.project.agents and agent.is_reviewer for name, agent in rt.agents.items())
+    return asked.app_id if is_on and (not accounts or repo.split("/")[0].lower() in accounts) else None
+
+
+def _heed_reviewer(pull: Pull, activity: PullActivity) -> Step | None:
+    """None when the reviewer passed the commit, and enough people approved it."""
+    review, approval = activity.verdicts.get(REVIEW), activity.verdicts.get(APPROVAL)
+    if review is None:
+        since = f"unreviewed:{pull.commit}:"
+        seen = [float(key.removeprefix(since)) for key in pull.told if key.startswith(since)]
+        if not seen:
+            return Step(note=f"{since}{time.time():.0f}")
+        if time.time() - seen[0] < REVIEW_STARTS_IN:
+            return Step()
+        return Step(for_person="the reviewer did not start on it. Its GitHub App may not be installed on this repo")
+    if review.title == UNFINISHED:
+        return Step(for_person="the reviewer could not finish its review")
+    if review.state != "success" or approval is None or approval.state == "failure":
+        return Step()
+    return None if approval.state == "success" else Step(for_person=f"its risk asks for a person ({approval.title})")
 
 
 async def _has_to_wait(rt: Runtime, pull: Pull, author: Agent, activity: PullActivity) -> bool:

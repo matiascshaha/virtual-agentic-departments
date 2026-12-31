@@ -15,8 +15,9 @@ from dataclasses import dataclass, replace
 from ..git import GitError
 from ..github import GitHubError, PullActivity, github_name, read_activity
 from ..records.base import FOR_PERSON, GITHUB, GONE, PERSON, Agent, Message, Pull, Task
+from ..reviewer.gate import REVIEW
 from .gate import ROUNDS
-from .merging import keys_for, merge_when_ready
+from .merging import keys_for, merge_when_ready, reviewer_of
 from .repos import refresh
 from .shared import Runtime, log
 
@@ -65,7 +66,8 @@ def repo_on_github(rt: Runtime, pull: Pull) -> str:
 async def look(rt: Runtime, pull: Pull) -> PullActivity:
     """Whoever calls this looked shortly before which repos there are."""
     try:
-        activity = await read_activity(repo_on_github(rt, pull), pull.number)
+        repo = repo_on_github(rt, pull)
+        activity = await read_activity(repo, pull.number, reviewer_of(rt, repo))
     except GitHubError as e:
         if rt.project.github_org and NO_REPO in str(e):
             raise RepoGone(f"The repo {pull.repo} is gone from GitHub, or VD may not see it any more") from e
@@ -113,7 +115,8 @@ async def tell_news(rt: Runtime, pull: Pull) -> list[Task | Message]:
         return await note_gone(rt, pull, Message(agent.request_id, GITHUB, manager_id, text))
     told, main = keys_for(rt, [key for key in pull.told if key != GONE]), activity.base
     whose = "Your own pull request" if agent.id == manager_id else f"The pull request of {agent.label}"
-    news = [item for item in find_news(activity, main) if item.key not in pull.told] if activity.status == "open" else []
+    is_reviewed = activity.status == "open" and reviewer_of(rt, repo_on_github(rt, pull)) is not None
+    news = [item for item in find_news(activity, main, is_reviewed) if item.key not in pull.told] if activity.status == "open" else []
     tell = []
     if activity.status == "open" and not news:
         step = await merge_when_ready(rt, repo_on_github(rt, pull), pull, agent, activity)
@@ -135,7 +138,7 @@ async def tell_news(rt: Runtime, pull: Pull) -> list[Task | Message]:
         return await rt.records.update_pull(
             replace(pull, status=activity.status), pull.told, [Message(agent.request_id, GITHUB, manager_id, text)]
         )
-    rounds = _rounds(pull, activity, news)
+    rounds = _rounds(pull, activity, news, is_reviewed)
     if not news and rounds == pull.failed_rounds and told == pull.told:
         return []
     updated = replace(pull, told=[*told, *(item.key for item in news)], failed_rounds=rounds)
@@ -159,16 +162,25 @@ async def tell_news(rt: Runtime, pull: Pull) -> list[Task | Message]:
     return await rt.records.update_pull(updated, pull.told, tell)
 
 
-def _rounds(pull: Pull, activity: PullActivity, news: list[News]) -> int:
+def _review_is(state: str, activity: PullActivity) -> bool:
+    return REVIEW in activity.verdicts and activity.verdicts[REVIEW].state == state
+
+
+def _rounds(pull: Pull, activity: PullActivity, news: list[News], is_reviewed: bool) -> int:
     if any(item.by_person for item in news):
         return 0
     if any(item.is_round for item in news):
         return pull.failed_rounds + 1
-    is_clean = activity.passing and not activity.failing and not activity.running and not any(t.is_open for t in activity.threads)
-    return 0 if is_clean else pull.failed_rounds
+    if is_reviewed:  # only the reviewer knows whether the last fix helped, and it passes nothing that has an open thread
+        is_fine = _review_is("success", activity)
+    else:
+        is_fine = activity.passing and not any(thread.is_open for thread in activity.threads)
+    return 0 if is_fine and not activity.failing and not activity.running else pull.failed_rounds
 
 
-def find_news(activity: PullActivity, main: str) -> list[News]:
+def find_news(activity: PullActivity, main: str, is_reviewed: bool = False) -> list[News]:
+    """``is_reviewed``: the department's reviewer looks at each commit (R40). What a bot found is then told once the reviewer has failed the
+    newest commit, and again when a later one still does not fix it."""
     news = []
     if activity.has_conflict and not activity.is_draft:
         how = f"In your clone, run `git fetch origin` and `git merge origin/{main}`, fix the files, and commit."
@@ -181,9 +193,12 @@ def find_news(activity: PullActivity, main: str) -> list[News]:
             )
         )
     for thread in activity.threads:
-        if thread.is_unanswered:
-            text = f"- An open comment (thread {thread.id}) at {thread.conversation}"
-            news.append(News(f"{thread.id}:{len(thread.comments)}", text, by_person=thread.comments[-1].is_person))
+        by_person, key = thread.comments[-1].is_person, f"{thread.id}:{len(thread.comments)}"
+        if not thread.is_unanswered or (is_reviewed and not by_person and not _review_is("failure", activity)):
+            continue
+        if is_reviewed and not by_person:
+            key += f":{activity.head}"
+        news.append(News(key, f"- An open comment (thread {thread.id}) at {thread.conversation}", by_person=by_person))
     for remark in activity.remarks:
         asks = "asks for changes" if remark.asks_for_changes else "wrote"
         news.append(News(remark.id, f"- {remark.author} {asks}: {remark.text or '(no text)'}", by_person=remark.is_person))

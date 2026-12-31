@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from ..github import REVIEW_SUMMARY
 from .pulls import NewComment
 from .review.diff_lines import DiffLine, closest
 from .review.findings import WORST_FIRST, Finding, Kind, Severity
@@ -57,6 +58,7 @@ def summary(review: ChangeReview, still_open: int, round_number: int, commit: st
         parts.append(STEP_BACK)
     parts.append(f"**Risk: {risk.tier}**, {people_needed(risk.people)}. {risk.reason}")
     parts.append(f"<sub>Round {round_number} · {commit[:7]} · about ${spent_usd:.2f} at API prices</sub>")
+    parts.append(REVIEW_SUMMARY)
     return "\n\n".join(parts)
 
 

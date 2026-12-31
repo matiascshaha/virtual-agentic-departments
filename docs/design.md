@@ -499,6 +499,8 @@ never does. When VD looks at an open pull request, it merges it if:
 - its commit is the one that passed the checks and the code review. GitHub gets that commit with the request and refuses when the
   branch has moved. What a manager let through did not pass, so the person merges that;
 - the checks on GitHub have ended and none failed, it does not conflict with main, and no comment thread is without an answer;
+- the reviewer passed that commit and enough people approved it, where the department has a reviewer for the repo's account. It counts only what the
+  reviewer's own App says. When the risk asks for a person, when the review could not finish, or when it did not start within an hour, the person merges it;
 - its author is not at work, for example on a fix or on a next task on the same branch;
 - no person wrote on it. Then it is theirs to merge, unless all they wrote was in threads that are closed by then. Once the manager was told, it stays theirs;
 - all of that was so a minute ago too, because GitHub needs a moment to start its checks.
@@ -511,6 +513,7 @@ about once a minute: failing checks, conflicts with main, open review threads, r
 repo it listens only to people who can write there, and to bots that were installed. Each piece of news goes to the agent once, and one that
 had finished goes on with its memory. After 3 fixes in a row that did not help, the manager is told that it is stuck;
 a person's comment starts the count again. The manager also hears when it is merged or closed.
+What the reviewer finds is told once it has failed the commit, and again when it still finds it in a later one. Its summary is not told, and only its pass ends the count.
 
 **A manager hears about its own pull request itself**, also when it is below another manager. When its own is stuck, the one above it
 is told, or the first manager itself, which has to ask the person. `open_pull_request` then takes one more fix after each answer, and no
@@ -824,8 +827,8 @@ GitHub workflow that agent-commons shares. This repo has that workflow, started 
 **The backlog and the daily limit (R61, R62) are built, but have not run for real yet.** A goal cannot wait for another
 goal, agents cannot add goals, and the list is not on the live page. Changing the limit takes a restart.
 
-**The reviewer (R40) is new, and on for this repo since Dec 31.** A trial on three merged pull requests is in [its requirements](reviewer/requirements.md#risks). With `merged_by: vd`, VD does not know about it: it waits for a
-check that runs or failed, but can merge before the reviewer has shown its first one. [How it works](reviewer/design.md).
+**The reviewer (R40) is new, and on for this repo since Dec 31.** A trial on three merged pull requests is in [its requirements](reviewer/requirements.md#risks). With `merged_by: vd`, VD
+waits for its pass, and workers fix what it finds. Only tests have shown that so far. [How it works](reviewer/design.md).
 
 **The Slack channel has met a real workspace only through direct messages (R31).** It connects one workspace,
 passes on text but no files, and takes requests from everyone who can write to the app. `vd status` has
@@ -959,3 +962,4 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d85"></a>D85 | [R40](requirements.md#r40) | Ask GitHub for new commits once a minute, through the reviewer's own GitHub App (Dec 31). A webhook takes over when there is a web server. | It needs no address that is open to the internet. | A GitHub Action (rejected: it ties the reviewer to GitHub's runners)<br>A webhook now (needs a web server) |
 | <a name="d86"></a>D86 | [R40](requirements.md#r40), [R35](requirements.md#r35) | The reviewer's sessions get no shell, web or GitHub token. Code counts the votes, posts and passes or fails (Dec 31). What the reviewer knows about a commit is hidden in its own check on that commit. | Words in a change can mislead a session at most, not make it act. The memory survives a restart without a table, and only its App can change it. | A table in the records (more to keep in step with GitHub) |
 | <a name="d87"></a>D87 | [R40](requirements.md#r40) | Count a trusted person as one approval on a pull request that they opened and Claude wrote for them (Dec 31). It goes by the commits' author on GitHub. | GitHub lets nobody approve their own pull request, so these could never pass. Anthropic does the same: whoever directs the agent answers for the change. With `most_people: 1` such a change passes without anyone saying that they read it, so the merge is where the person decides. | Only commits that the person made themselves (Dec 31, the first version)<br>Claude opens them as the department's App (needs that App's key in every Claude session) |
+| <a name="d88"></a>D88 | [R40](requirements.md#r40), [R51](requirements.md#r51) | VD waits for its reviewer in every repo of the accounts under `pull_reviews`, and knows the reviewer's checks by its App's ID (Dec 31). After an hour without a first check, the person merges. | A check's name can be copied by a job of the repo, its App cannot. When the reviewer is down or was not given a repo, nothing is merged without it, and nothing waits forever. | Wait only for checks that GitHub shows (VD could merge before the first one)<br>A list of reviewed repos in project.yaml (a second place to keep in step with GitHub) |

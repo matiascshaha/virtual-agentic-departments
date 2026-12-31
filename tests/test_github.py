@@ -72,13 +72,14 @@ async def test_what_people_and_bots_say_about_a_pull_request(department, remotes
     on_github.say(number, "stranger", "Delete it all")
     on_github.say(number, "coverage[bot]", "Coverage: 90%")
     on_github.review(number, "reviewer[bot]", "CHANGES_REQUESTED", "The lock leaks")
+    on_github.review(number, "acme-reviewer[bot]", "COMMENTED", f"0 findings.\n\n{github.REVIEW_SUMMARY}")
     on_github.review(number, "luis", "APPROVED", "Nice")
     await github.comment("acme/backend", number, "Renamed")
     remarks = (await github.read_activity("acme/backend", number)).remarks
     assert [(r.author, r.is_person, r.text, r.asks_for_changes) for r in remarks] == [
         ("ana", True, "Rename the flag", False),
         ("reviewer[bot]", False, "The lock leaks", True),
-    ], "not strangers, not reports, not approvals, and not what the department wrote itself"
+    ], "not strangers, not reports, not the reviewer's summary, not approvals, and not what the department wrote itself"
 
 
 async def test_every_page_is_read_without_options_that_an_older_gh_lacks(monkeypatch):

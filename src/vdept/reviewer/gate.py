@@ -11,6 +11,7 @@ from .pulls import PullActivity, PullRequest
 
 REVIEW = "vd/review"
 APPROVAL = "vd/approval"
+UNFINISHED = "The review could not finish. A new commit starts it again"
 CLAUDE = "claude"  # the GitHub account that Claude Code commits as
 
 

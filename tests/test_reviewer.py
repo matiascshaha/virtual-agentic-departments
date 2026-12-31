@@ -463,7 +463,7 @@ async def test_it_waits_while_the_other_agents_are_paused(reviewer, model, monke
 
     monkeypatch.setattr(reviewer.rt.records, "pause_ends_in", paused)
     await reviewer.look()
-    assert not model.asked
+    assert not model.asked and reviewer.github.shown(REVIEW) == ("pending", "Waiting for the usage limit of the Claude plan")
 
 
 async def test_a_new_commit_stops_the_review_of_the_old_one(reviewer, model, monkeypatch):

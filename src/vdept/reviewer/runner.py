@@ -24,7 +24,7 @@ from ..records.base import Run, RunResult
 from ..runtime.shared import Runtime, log
 from .checks import Check, read_checks, show_check
 from .client import GitHub, Installations
-from .gate import APPROVAL, REVIEW, judge
+from .gate import APPROVAL, REVIEW, UNFINISHED, judge
 from .memory import Memory, Reviewed, read, write
 from .pulls import (
     PullActivity,
@@ -179,9 +179,11 @@ class ReviewerRunner:
         """The review, posted. None when it failed or has to wait."""
         tries = self.tries.setdefault((pull.url, pull.head, pull.base_branch), Tries())
         now = datetime.now(UTC)
-        if now < tries.next_at or now < self.limited_until or tries.count > self.agent.header.retries:
+        if now < tries.next_at or tries.count > self.agent.header.retries:
             return None
-        if (paused := await self.rt.records.pause_ends_in()) and paused > 0:  # another agent reached the plan's limit
+        if now < self.limited_until or (await self.rt.records.pause_ends_in() or 0) > 0:  # or another agent reached the plan's limit
+            if REVIEW not in shown:  # so that nobody thinks the reviewer is gone
+                await self._show(github, pull, shown, {REVIEW: Check("pending", "Waiting for the usage limit of the Claude plan")}, None)
             return None
         async with self.free_reviewers:
             if (await read_pull(github, pull.repo, pull.number)).head != pull.head:
@@ -256,5 +258,5 @@ class ReviewerRunner:
             wait = MINUTES_BETWEEN_TRIES[min(tries.count, len(MINUTES_BETWEEN_TRIES)) - 1]
             tries.next_at = datetime.now(UTC) + timedelta(minutes=wait)
             return
-        problem = Check("failure", "The review could not finish. A new commit starts it again")
+        problem = Check("failure", UNFINISHED)
         await self._show(github, pull, shown, {REVIEW: problem}, memory)

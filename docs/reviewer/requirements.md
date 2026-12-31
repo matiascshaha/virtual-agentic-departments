@@ -46,7 +46,7 @@ The numbers that are missing belong to the first reviewer, which was part of VD 
 
 - **How good it is rests on one trial.** On Dec 31 it reviewed three merged pull requests (6, 18 and 54) without posting. It found two of the three
   bugs we knew of. It missed that the image tag of 6 ignored the library's version. Its 14 findings held up when read against the code. The three
-  cost $0.55 to $8.67 at API prices and took up to 3 minutes. It has not posted on GitHub yet.
+  cost $0.55 to $8.67 at API prices and took up to 3 minutes. Since that day it is on for this repo.
 - **Every commit costs a review.** The most that one may cost is `max_budget_usd` in its file.
 - **On GitHub's free plan, a private repo cannot require checks.** There its two checks inform, and nothing on GitHub stops a merge.
 - **A reply closes a thread, whatever it says.** The reviewer does not judge the reason. The thread stays readable on GitHub.

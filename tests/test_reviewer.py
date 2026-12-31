@@ -12,6 +12,7 @@ from aiohttp import ClientSession
 from aiohttp.test_utils import TestServer
 from conftest import REVIEWER, add_reviewer, git, make_runtime
 from reviewer_github import APP, DEPARTMENT, ME, ReviewerGitHub
+from test_agent_ids import edit_project
 from test_github_app import PEM
 
 from vdept.department.validate import validate
@@ -22,6 +23,7 @@ from vdept.harness.scripted import LimitReached
 from vdept.reviewer import runner as runner_module
 from vdept.reviewer import trial
 from vdept.reviewer.client import GitHub, Installations
+from vdept.reviewer.review.asking import ReviewFailed
 from vdept.reviewer.review.findings import Finding, Kind, Severity
 from vdept.reviewer.review.risk import Tier
 
@@ -595,6 +597,10 @@ async def test_a_trial_prints_the_review_and_posts_nothing(reviewer, model, monk
     await trial.try_review(github.pulls[number]["html_url"], "main", agent, None, reviewer.rt.harness, shown.append)
     assert "**1 finding: 1 Important.**" in shown[0] and "Important: Typo\nhello.txt:1" in shown[1] and not github.posted
     assert FROM_REVIEWER not in shown[0]
+
+    edit_project(reviewer.rt.root, pull_reviews={})
+    with pytest.raises(ReviewFailed, match="as app_id under pull_reviews"):
+        trial.reviewer_of(reviewer.rt.root)
 
     author = reviewer.remotes.parent / "author"
     (author / "hello.txt").write_text("not committed")

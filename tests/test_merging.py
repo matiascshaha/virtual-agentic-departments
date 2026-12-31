@@ -212,6 +212,7 @@ async def test_it_waits_for_the_reviewer_and_the_worker_fixes_what_it_finds(depa
         (("FAILURE", UNFINISHED), (None, ""), "the reviewer could not finish its review"),
         (None, (None, ""), "the reviewer did not start on it"),
         ((None, "Reviewing the newest commit"), (None, ""), "Its check says: Reviewing the newest commit"),
+        ((None, "Waiting for the usage limit of the Claude plan"), (None, ""), "Its check says: Waiting for the usage limit"),
         (("SUCCESS", "Reviewed, nothing open"), ("FAILURE", "Changes requested by x"), "Its check says: Changes requested by x"),
     ],
 )
@@ -220,6 +221,7 @@ async def test_what_the_reviewer_did_not_pass_alone_is_for_the_person(
     department, remotes, reviewed, monkeypatch, review, approval, why, has_finding
 ):
     monkeypatch.setattr(merging, "LONGEST_WAIT", 1)
+    monkeypatch.setattr(merging, "LONGEST_LIMIT", 1)
     turns, working = [], []
 
     async def worker(request, call):

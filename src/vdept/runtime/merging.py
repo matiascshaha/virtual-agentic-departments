@@ -15,6 +15,9 @@ from ..reviewer.gate import APPROVAL, REVIEW, UNFINISHED, WAITING
 from .shared import Runtime, log
 
 LONGEST_WAIT = 2 * 3600  # seconds that VD waits for the reviewer without news. A review that is tried again can take one
+LONGEST_LIMIT = (
+    24 * 3600
+)  # the same while its check says that the Claude plan is at its limit. A reviewer that stopped leaves that text too
 
 
 @dataclass
@@ -78,7 +81,7 @@ def _heed_reviewer(pull: Pull, activity: PullActivity) -> Step | None:
     _, since, waited_for = last_wait.split(":", 2)
     if waited_for != waits_for:  # each time that the check says something else, the wait starts again
         return Step(note=f"waits:{time.time():.0f}:{waits_for}")
-    if says.startswith(WAITING) or time.time() - float(since) < LONGEST_WAIT:  # everyone waits for the plan's limit
+    if time.time() - float(since) < (LONGEST_LIMIT if says.startswith(WAITING) else LONGEST_WAIT):
         return Step()
     if review is None:
         return Step(for_person="the reviewer did not start on it. Its GitHub App may not be installed on this repo")

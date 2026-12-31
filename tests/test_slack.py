@@ -34,6 +34,7 @@ class FakeSlack:
         self.reactions: dict[str, list[str]] = {}  # by the message's time
         self.files: dict[str, bytes | None] = {}  # None is one that the app may not read
         self.deleted: list[str] = []
+        self.sessions: list[dict] = []  # what the app said about them
         self.address = ""
         self._changed = asyncio.Condition()
         self._socket: web.WebSocketResponse | None = None
@@ -53,6 +54,8 @@ class FakeSlack:
         if method.startswith("reactions."):
             on_message = self.reactions.setdefault(sent["timestamp"], [])
             (on_message.append if method == "reactions.add" else on_message.remove)(sent["name"])
+        elif method == "agents.sessions.setStatus":
+            self.sessions.append(sent)
         elif method == "chat.update":
             next(post for post in self.posts if post["ts"] == sent["ts"]).update(sent)
         elif method == "chat.delete":
@@ -116,6 +119,12 @@ class FakeSlack:
             "message": {"text": post["text"], "blocks": post["blocks"]},
         }
         await self._socket.send_json({"type": "interactive", "envelope_id": f"envelope-{self._sent}", "payload": payload})
+
+    async def press_stop(self, channel: str, thread: str) -> None:
+        """The Stop button that Slack shows itself, for an agent."""
+        self._sent += 1
+        event = {"type": "agent_session_stopped", "channel": channel, "thread_ts": thread, "user": "U1", "streaming_message_ts": []}
+        await self._socket.send_json({"type": "events_api", "envelope_id": f"envelope-{self._sent}", "payload": {"event": event}})
 
     def texts(self, thread: str) -> list[str]:
         """What was said in a thread, without the checklists."""

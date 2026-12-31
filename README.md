@@ -169,6 +169,8 @@ message shows.
   shows the steps and changes by itself.
 - **Stop:** tap **Stop** on that message, or write "stop" in the thread. What was built so far is kept. Write in the thread to go on.
 - **Questions:** you are tagged only when VD needs you. Tap an answer, or write your own.
+- **Agent mode:** Slack labels the app as an agent, shows when it works with a Stop button of its own, and lists its threads as
+  sessions. Slack offers some of this only on a paid plan. VD works without it too.
 - **Files:** attach screenshots, PDFs or other files of up to 20 MB each. All agents on the request can open them.
 
 1. Add the channel to `project.yaml`:
@@ -201,7 +203,7 @@ A request that starts inside a thread brings the thread's earlier messages along
 
 ### Update the Slack app
 
-An app made before Dec 31, 2026 cannot react to messages, open files or show buttons. The rest works, and `vd slack` says in its log
+An app made before Dec 31, 2026 cannot react to messages, open files or show buttons, and is not an agent to Slack. The rest works, and `vd slack` says in its log
 what is missing. To add it:
 
 1. Open the app on [api.slack.com/apps](https://api.slack.com/apps) and go to **App Manifest**.

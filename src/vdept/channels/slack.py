@@ -4,7 +4,7 @@ A thread is a conversation (R47): a new message starts a request, and what is wr
 request's manager. Slack is reached with Socket Mode, a connection that the adapter opens itself, so it needs no
 public address and runs the same on a laptop as in a cluster.
 
-What needs a permission that an older app does not have is left out until the app has it: reactions, files, and buttons.
+What needs a permission that an older app does not have is left out until the app has it: reactions, files, buttons and agent mode.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import html
 import json
 import logging
 import re
+import time
 from collections.abc import Awaitable, Collection
 from importlib import resources
 from urllib.parse import quote
@@ -45,6 +46,9 @@ GONE = {"channel_not_found", "is_archived", "not_in_channel", "cannot_reply_to_m
 FOLLOW_SECONDS = 5  # between looks at the requests whose checklist is open
 SEEN, FINISHED = "eyes", "white_check_mark"  # reactions on the person's message
 CAN_REACT, CAN_READ_FILES = "reactions:write", "files:read"  # permissions that came later than the rest
+IS_AGENT = "assistant:write"  # the app is declared as an agent, so Slack shows its threads as sessions with a state
+SESSION_STATES = {"working": "processing", "blocked": "suspended"}  # by the checklist's. Any other is "active": nothing is going on
+RENEW_SECONDS = 30 * 60  # Slack takes a session that says "processing" for an hour as over
 ANSWER = "answer"  # how the ids of the buttons under a question begin
 STOP_WORDS = r"(?:please\s+)?stop(?:\s+(?:it|this|now|work|the work|everything|please))*[\s.!]*"
 STOPPED = "Stopped. What was built so far is kept. Write here when you want it to go on, or do something else."
@@ -80,13 +84,15 @@ class SlackChannel:
         self._one_at_a_time = asyncio.Lock()  # Slack sends a message again when we are slow, also while we handle it
         self._threads = asyncio.Lock()  # what we keep about a thread is read, changed and saved
         self._shown: dict[str, str] = {}  # request id to its checklist as Slack has it
+        self._sessions: dict[str, tuple[str, float]] = {}  # request id to what we told Slack about its session, and when
 
     # --- from Slack to the department ---
 
     async def on_request(self, client: SocketModeClient, request: SocketModeRequest) -> None:
         """Slack sends what we do not confirm again, so confirm only once it is saved, or the person was told that it is not."""
         if request.type == "events_api":
-            await self.receive(request.payload.get("event") or {})
+            event = request.payload.get("event") or {}
+            await (self.session_stopped(event) if event.get("type") == "agent_session_stopped" else self.receive(event))
         await client.send_socket_mode_response(SocketModeResponse(envelope_id=request.envelope_id))
         if request.type == "interactive":  # Slack never sends a tap again, and shows an error when we take long
             await self.tapped(request.payload)
@@ -191,6 +197,19 @@ class SlackChannel:
             log.exception("could not pass on a tap in Slack")
             await self._post(channel, thread, "That tap did not reach the department. Please write it here instead.")
 
+    async def session_stopped(self, event: dict) -> None:
+        """Someone pressed the Stop button that Slack itself shows for an agent."""
+        channel, thread = event["channel"], event["thread_ts"]
+        try:
+            async with self._one_at_a_time:
+                request_id = await self.backend.records.latest_request(f"slack:{self.team}:{channel}:{thread}")
+                answer = await self._stop(request_id, event.get("user")) if request_id else ""
+        except Exception:
+            log.exception("could not pass on a stop in Slack")
+            answer = "That did not reach the department, so the work goes on. Please write _stop_ here."
+        if answer:
+            await self._post(channel, thread, answer)
+
     async def _answered(self, channel: str, ts: str, user: str, action: dict, question: dict) -> None:
         """The first tap on a question is the answer. It then shows in place of the buttons."""
         tapped, message_id = json.loads(action["value"]), f"msg-{channel}-{ts}-answer"
@@ -291,13 +310,27 @@ class SlackChannel:
         elif self._shown.get(request_id) != json.dumps(blocks):
             await self.web.chat_update(channel=channel, ts=thread["ts"], text=now.text(), blocks=blocks)
         self._shown[request_id] = json.dumps(blocks)
+        await self._tell_session(request_id, SESSION_STATES.get(now.state, "active"), channel, thread_ts, thread["person"])
         if is_over:
             for ts in thread["asked"] if CAN_REACT in self.scopes else []:
                 await _try(self.web.reactions_remove(channel=channel, timestamp=ts, name=SEEN))
                 await self._react(channel, ts, FINISHED)
             del self._shown[request_id]
+            self._sessions.pop(request_id, None)
             thread = {"person": thread["person"], "is_open": False}
         await records.save_thread(request_id, thread)
+
+    async def _tell_session(self, request_id: str, state: str, channel: str, thread_ts: str, person: str | None) -> None:
+        """Agent mode: Slack shows by itself that VD is working, with a Stop button, and lists the thread among the person's sessions."""
+        told, at = self._sessions.get(request_id, ("", 0.0))
+        if IS_AGENT not in self.scopes or (told == state and (state != "processing" or time.monotonic() - at < RENEW_SECONDS)):
+            return
+        self._sessions[request_id] = state, time.monotonic()  # also when it fails: the thread itself says the same
+        session = {"channel_id": channel, "thread_ts": thread_ts, "status": state}
+        if not told:  # both count only for a new session
+            [request] = (await self.backend.records.overview(request_id)).requests
+            session |= {"title": first_line(request.text, 200)} | ({"initiator_user_id": person} if person else {})
+        await _try(self.web.api_call("agents.sessions.setStatus", json=session))
 
     async def _place(self, request_id: str) -> tuple[str, str]:
         """The channel of a request, and its thread there: empty while no message has opened one."""
@@ -457,7 +490,7 @@ async def connect(
     web = AsyncWebClient(token=bot_token)
     me = await web.auth_test()
     scopes = me.headers.get("x-oauth-scopes", "").replace(" ", "").split(",")
-    if missing := {CAN_REACT, CAN_READ_FILES} - set(scopes):
+    if missing := {CAN_REACT, CAN_READ_FILES, IS_AGENT} - set(scopes):
         log.warning("slack: this app cannot do everything yet, because it lacks %s. See 'Update the Slack app' in the README", missing)
     channel = SlackChannel(backend, project, managers, target, web, me["team_id"], me["user_id"], scopes)
     client = SocketModeClient(app_token=app_token, web_client=web)

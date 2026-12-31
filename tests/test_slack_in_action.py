@@ -109,6 +109,43 @@ async def test_a_person_stops_the_work_and_starts_it_again(department, workspace
     assert "1.4" not in workspace.reactions
 
 
+async def test_as_an_agent_slack_shows_its_state_and_its_own_stop_works(department, workspace, backend, monkeypatch):
+    workspace.scopes += ",assistant:write"
+    started = asyncio.Event()
+
+    async def manager(request, call):
+        if "Go on" in request.prompt:
+            return (
+                await asks(request, call)
+                if "Dollars" in request.prompt
+                else await call("message_human", text="In what?", expects_reply=True)
+            )
+        started.set()
+        await asyncio.sleep(3600)
+
+    def states():
+        return [session["status"] for session in workspace.sessions]
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend=backend, stop_every=0.05)
+    async with running(rt, ["manager"]), connected(rt):
+        await workspace.say("Build a shop\nwith a cart", "1.0")
+        await asyncio.wait_for(started.wait(), 20)
+        await workspace.until(lambda: states() == ["processing"])
+        [first] = workspace.sessions
+        assert (first["channel_id"], first["thread_ts"], first["initiator_user_id"]) == ("D1", "1.0", "U1")
+        assert first["title"].startswith("Build a shop")
+        await workspace.press_stop("D1", "1.0")
+        await workspace.until(lambda: any("What was built so far is kept" in text for text in workspace.texts("1.0")))
+        assert states() == ["processing", "active"]
+        await workspace.say("Go on", "1.1", thread="1.0")
+        await workspace.until(lambda: states()[2:] == ["processing", "suspended"])
+        monkeypatch.setattr(slack, "RENEW_SECONDS", 0)
+        await workspace.say("Go on, in Dollars", "1.2", thread="1.0")
+        await workspace.until(lambda: "Not euros." in workspace.texts("1.0"))
+        await workspace.until(lambda: states()[-1] == "active")
+    assert "processing" in states()[4:], "said again, because Slack forgets it after an hour"
+
+
 async def test_a_message_that_only_begins_with_stop_is_passed_on(department, workspace):
     rt, _ = make_runtime(department, {})
     async with connected(rt):

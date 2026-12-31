@@ -85,7 +85,8 @@ class PullReviews(_Strict):
     accounts: list[str] = Field(
         default_factory=list
     )  # reviews only in these; a public App can be installed by strangers, and they would spend
-    trusted_authors: list[str] = Field(default_factory=list)  # their Low changes need no approval; a GitHub App's name ends in [bot]
+    # Their Low changes need no approval, and a person counts as one on what they or Claude wrote. A GitHub App's name ends in [bot]
+    trusted_authors: list[str] = Field(default_factory=list)
     most_people: Literal[1, 2] = 2  # what a High change needs; 1 for a team of one
 
 

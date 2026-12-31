@@ -113,6 +113,8 @@ def describe(overview: Overview, messages: Sequence[Message], entries: dict[str,
             team = [other for other in members if other.agent.manager_id == agent.id]
             waits_for = (sum(other.is_open for other in team), sum(other.agent.id in pulls for other in team))
             state, doing = _state(member, waits_for, questions.get(agent.id), pulls.get(agent.id), entries.get(agent.id, []))
+            if request.status == "stopped" and state != "done" and not _live_run(member):
+                state, doing = "idle", "Stopped by the person"
             agents.append(
                 {
                     "id": agent.id,

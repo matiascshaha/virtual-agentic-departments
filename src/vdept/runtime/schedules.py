@@ -32,7 +32,8 @@ async def start_due(project: Project, backend: Backend, names: Names) -> list[st
         last = await backend.records.latest_dated(prefix)
         if f"{now:%H:%M}" < schedule.at or (last and last >= request_id):
             continue
-        if last and await backend.records.request_status(last) != "done":
+        is_over = last is None or await backend.records.request_status(last) == "done" or (await backend.records.stopped(last)).is_stopped
+        if not is_over:
             log.info("%s does not start: %s is still open", schedule.name, last)
             continue
         await send_request(backend, names, schedule.target, schedule.request, "schedule", schedule.conversation, request_id, by_itself=True)

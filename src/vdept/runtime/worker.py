@@ -22,17 +22,19 @@ from ..github import GitHubError
 from ..harness.base import HarnessRequest, HarnessResult
 from ..messages.envelope import Envelope, new_id
 from ..messages.naming import token
-from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Task
+from ..records.base import GITHUB, PERSON, STOPPED, Agent, Lock, LockLost, Task
 from ..records.describe import first_line
 from ..records.sessions import AgentSession
+from .attached import bring_files
 from .daily_limit import is_held
 from .gate import not_handed_in, starting_points, until_it_passes
 from .heartbeat import while_locked
 from .mail import acknowledge_mail, new_mail
-from .pauses import run_through_limits
+from .pauses import run_through_limits, save_work
 from .pull_requests import hand_in, open_pulls, push_unfinished
 from .repos import checkout_repos, refresh
 from .shared import UNWATCHED, Outcome, Runtime, Turn, log, system_prompt
+from .stopping import Stopped, end_run, until_stopped
 from .tools import worker_tools
 from .unpushed import put_back
 
@@ -67,6 +69,7 @@ class Work:
     task: Task
     manager: Agent
     merged: list[str] = field(default_factory=list)  # the repos whose change is on main already
+    turn: Turn | None = None  # once its workspace is ready
     gone: list[str] = field(default_factory=list)  # repos of its earlier tasks that the project no longer has
 
 
@@ -105,6 +108,9 @@ class WorkerRunner:
             log.error("%s: dropping a message about task %s, which is not in the records", self.role, env.task_id)
             await delivery.ack()
             return
+        stop = await records.stopped(me.request_id)  # before the task is read: a stop after this cuts the work off
+        if stop.is_stopped:
+            await records.stop(me.request_id, rt.registry.managers())  # a manager can have given out this task just before it stopped
         task = await records.get_task(env.task_id)
         if not task.is_finished and await is_held(rt, me.request_id):
             await records.hold_task(task.id)  # first, so that it is never nowhere. Not nak: that would count as a try
@@ -130,7 +136,13 @@ class WorkerRunner:
             await rt.agent_event("started", me, work.task.id)
             try:
                 async with while_locked(rt, lock, delivery):
-                    result, outcome = await self.execute(work, workspace)
+                    try:
+                        async with until_stopped(rt, me.request_id, stop):
+                            result, outcome = await self.execute(work, workspace)
+                    except Stopped:
+                        await self.cut_off(work)
+                        await delivery.ack()
+                        return
             except GitError as e:
                 result, outcome = HarnessResult(text="", is_error=True, error=str(e)), None
             await self.settle(delivery, work, result, outcome)
@@ -166,13 +178,14 @@ class WorkerRunner:
             plan_branch=work.manager.branch,
             task=task,
         )
+        work.turn = turn
         turn.start = await starting_points(turn)
         is_back = await put_back(turn)
         session = AgentSession(rt.records, work.lock)
         request = HarnessRequest(
             agent=self.agent,
             system_prompt=system_prompt(rt, self.agent),
-            prompt=await self.prompt(work, repos, is_back),
+            prompt=await self.prompt(work, repos, is_back, await bring_files(rt, me.request_id, workspace)),
             cwd=workspace,
             session_id=session.id,
             resume=await session.exists(),
@@ -195,6 +208,13 @@ class WorkerRunner:
                 turn.outcome.summary += f"\n\nNote: could not push the context repo: {pushed.output.strip()[-500:]}"
         await acknowledge_mail(turn)
         return result, turn.outcome
+
+    async def cut_off(self, work: Work) -> None:
+        """The person stopped the request. The records have ended the task already, and here its work so far is pushed."""
+        if work.turn:
+            await end_run(work.turn)
+            await save_work(work.turn, "work so far, when the person stopped it")
+        await self.rt.agent_event("blocked", work.me, work.task.id, STOPPED)
 
     async def deliver_changes(self, turn: Turn, work: Work, result: HarnessResult) -> None:
         """Open a pull request for each change that passed, keep the rest on its branch, and say in the report what happened."""
@@ -226,7 +246,7 @@ class WorkerRunner:
             outcome.status = "blocked"
             outcome.summary += f"\n\nThe work on {me.branch} could not be delivered:\n" + "\n".join(failed)
 
-    async def prompt(self, work: Work, repos: dict[str, Git], is_back: list[str]) -> str:
+    async def prompt(self, work: Work, repos: dict[str, Git], is_back: list[str], attached: str) -> str:
         me, task, manager = work.me, work.task, work.manager
         lines = []
         if task.details.get("from") == GITHUB:
@@ -266,6 +286,8 @@ class WorkerRunner:
             f"Your branch: {me.branch}, checked out in each repo under repos/ ({', '.join(repos) or 'none'}). Commit your work there. When "
             "you finish as done, the runner checks and reviews it, pushes it and opens its pull request."
         )
+        if attached:
+            lines.append(attached)
         if work.gone:
             lines.append(f"These repos of your earlier work are not in the project any more: {', '.join(work.gone)}.")
         if pulls := await open_pulls(self.rt, me.request_id, me.id):
@@ -310,6 +332,8 @@ class WorkerRunner:
         await self.tell(me, await self.rt.records.get_task(work.task.id))
 
     async def tell(self, me: Agent, task: Task) -> None:
+        if task.details.get("stopped"):
+            return  # the manager sees it when the request goes on
         if "from" in task.details:
             return  # its result was saved as messages, and those go out later by themselves
         await self.rt.report_back(me, task)

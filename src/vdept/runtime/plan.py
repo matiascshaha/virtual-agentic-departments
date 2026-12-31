@@ -19,12 +19,13 @@ when it starts, and the code review reads the newest one.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..git import Git
 from ..harness.base import ToolError
-from ..records.base import Agent
+from ..records.base import Agent, Step, StepStatus
 from .shared import Runtime, Turn
 
 REQUIREMENTS = "requirements.md"  # in the context repo: how the project's software should behave (R60)
@@ -103,6 +104,62 @@ def section(markdown: str, title: str) -> str:
     """What a plan has under one of its `##` headings, without the heading."""
     found = re.search(rf"^##\s+{re.escape(title)}\s*$(.*?)(?=^##\s|\Z)", markdown, re.IGNORECASE | re.MULTILINE | re.DOTALL)
     return found[1].strip() if found else ""
+
+
+def steps(markdown: str) -> list[Step]:
+    """The rows of the table under '## Steps', which the person follows (R67)."""
+    return [
+        Step(_words(row[found["step"]]), _status(row[found["status"]]), row.get(found.get("owner"), ""))
+        for found, row, _ in _rows(markdown)
+    ]
+
+
+def with_status(markdown: str, number: int, status: StepStatus) -> str:
+    """The plan with another status in one row of its steps, counted from 1."""
+    rows = list(_rows(markdown))
+    if not 1 <= number <= len(rows):
+        raise ToolError(f"the plan has {len(rows)} steps, so there is no step {number}")
+    found, cells, at = rows[number - 1]
+    lines = markdown.splitlines()
+    cells = cells | {found["status"]: status}
+    lines[at] = "| " + " | ".join(cells[column] for column in sorted(cells)) + " |"
+    return "\n".join(lines) + "\n"
+
+
+def _rows(markdown: str) -> Iterator[tuple[dict[str, int], dict[int, str], int]]:
+    """Each row: where the columns are, its cells by column, and its line in the plan."""
+    columns: dict[str, int] | None = None
+    is_there = False
+    for at, line in enumerate(markdown.splitlines()):
+        if _HEADING.match(line):
+            is_there = bool(re.match(r"^##\s+steps\s*$", line, re.IGNORECASE))
+        if not is_there or not line.strip().startswith("|"):
+            continue
+        cells = dict(enumerate(cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().removeprefix("|").removesuffix("|"))))
+        if columns is None:
+            columns = {name.lower(): column for column, name in cells.items()}
+            if not {"step", "status"} <= columns.keys():
+                return
+        elif not all(re.fullmatch(r":?-+:?", cell) for cell in cells.values()) and len(cells) > max(columns["step"], columns["status"]):
+            if cells[columns["step"]]:
+                yield columns, cells, at
+
+
+def _words(cell: str) -> str:
+    """Without Markdown, because a channel has its own."""
+    return re.sub(r"[*`~]", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", cell)).replace("\\|", "|").strip()
+
+
+def _status(cell: str) -> StepStatus:
+    """Managers write other words than the three they are asked for."""
+    said = _words(cell).lower()
+    if re.search(r"\bto be merged\b|\b(for|un)\s?merge", said):
+        return "working"
+    if re.search(r"\bnot\b|\bto ?do\b|\bpending\b|\bwait", said):
+        return "to do"
+    if re.search(r"\b(done|merged|complete|completed|finished|dropped)\b|✓|✅|^x$", said):
+        return "done"
+    return "working" if re.search(r"\b(working|progress|started|building|review|open|assigned|doing)\b|✱", said) else "to do"
 
 
 def parse_criteria(markdown: str) -> list[Criterion]:

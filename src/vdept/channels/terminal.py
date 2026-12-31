@@ -80,9 +80,12 @@ def render(env: Envelope) -> str:
     if env.type == "human.question":
         text = p.get("text", "")
         if p.get("expects_reply"):
+            text += "".join(f"\n  - {option}" for option in p.get("options") or [])
             return f'[{env.request_id}] {env.from_} asks:\n{text}\n  reply with: vd reply --to {env.reply_to} "..."'
         return f"[{env.request_id}] {env.from_}: {text}"
     status = env.type.removeprefix("task.")
+    if not p.get("summary"):  # the manager has said everything in a message before this
+        return f"[{env.request_id}] {status.capitalize()}."
     return f"[{env.request_id}] {env.from_} reports {status}:\n{p.get('summary', '')}"
 
 

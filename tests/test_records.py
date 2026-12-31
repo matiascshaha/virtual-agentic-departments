@@ -891,12 +891,23 @@ async def test_a_database_from_before_the_backlog_gets_what_it_lacks(database):
         "alter table requests drop column by_itself, drop column asked_at",
         "alter table tasks drop column resend_at",
         "alter table runs drop column max_usd, drop column max_seconds",
+        "drop table files",
+        "alter table requests drop column is_stopped, drop column stops, drop column resumed_by, drop column thread",
+        "alter table agents drop column steps",
+        "alter table messages drop column options",
+        "alter table runs drop constraint runs_result_check",
+        "alter table runs add constraint runs_result_check check (result in ('done', 'blocked', 'failed', 'crashed'))",
         "comment on schema vd_demo is 'an older version'",
     ):
         await records.pool.execute(change)
     await records.aclose()
     records = await open_records(database, "vd_demo")
     assert await records.goals() == [] and await records.spent_today(ZONE) == 0 and not await records.may_wait("req-1", ZONE)
+    lock = await records.take(BOSS.id, "a")
+    run = Run("manager", "abc", "a", BOSS.id)
+    await records.start_run(run, lock)
+    await records.end_run(run.id, "stopped", None, lock=lock)
+    assert await records.stop("req-1", ["manager"]) and await records.files("x") == [] and await records.open_threads("x") == []
     await records.aclose()
 
 

@@ -19,14 +19,26 @@ RENEW_SECONDS = 10.0
 RESEND_AFTER_SECONDS = 5.0  # a task without sent_at is younger than this while its sender is still at it
 PERSON = "person"  # who sends or gets a message, when it is not an agent
 GITHUB = "github"  # who sends the news about a pull request (R51)
+NEW_HOURS = 24  # an older request without a thread is from before channels kept one
 RECENT_DAYS = 7  # how long the overview shows what is finished
 MAIN = "main"  # the part of a session that is the agent itself
 UNKNOWN_RESET_SECONDS = 5 * 3600.0  # how long a usage limit of the Claude plan lasts when Claude does not say it
+STOPPED = "The person stopped this before it was done. What was built so far is on the branch."
 SAME_LIMIT_SECONDS = 30 * 60.0  # reset times closer than this are about the same limit
 
 Status = Literal["waiting", "working", "blocked", "done"]
-RunResult = Literal["done", "blocked", "failed", "crashed"]
+RunResult = Literal["done", "blocked", "failed", "crashed", "stopped"]
+StepStatus = Literal["to do", "working", "done"]
 Place = Literal["turn", "task", "waiting"]  # a manager's turn, a worker's task, or a worker that waits for an answer
+
+
+@dataclass
+class Step:
+    """One line of a manager's plan, as the person sees it (R67)."""
+
+    name: str
+    status: StepStatus
+    owner: str = ""  # as the plan says it: an agent's id, or words
 
 
 @dataclass
@@ -42,6 +54,7 @@ class Agent:
     status: Status = "waiting"
     failed_starts: int = 0  # times in a row its workspace could not be prepared
     machine: str | None = None  # which machine holds the lock now
+    steps: list[Step] = field(default_factory=list)  # of a manager's plan
 
     @property
     def label(self) -> str:
@@ -94,6 +107,7 @@ class Message:
     is_sent: bool = False
     is_read: bool = False  # never set for the person: VD cannot know
     created_at: datetime | None = field(default=None, compare=False)
+    options: list[str] = field(default_factory=list)  # the answers that the person can choose from
 
     def as_task(self, earlier: list[Task]) -> Task:
         """The next task of an agent that had finished, in the repos and files of its earlier tasks. ``answer_to`` is who gets the
@@ -169,10 +183,28 @@ class Member:
 
 
 @dataclass
+class File:
+    """Something a person attached to a message."""
+
+    id: str
+    name: str
+    content: bytes = b""
+
+
+@dataclass
+class Stop:
+    """Whether a person stopped a request (R68)."""
+
+    is_stopped: bool = False
+    count: int = 0  # times it was stopped, so work that is going can tell that this happened meanwhile
+    resumed_by: str | None = None  # the message after which it last went on
+
+
+@dataclass
 class Request:
     id: str
     text: str
-    status: str
+    status: str  # "stopped" while a person has stopped it
     by_itself: bool = False  # nobody asked for it at that moment: a goal, a schedule or an event started it
 
 
@@ -267,6 +299,32 @@ class Records(Protocol):
     async def set_conversation(self, request_id: str, conversation: str) -> None:
         """Where a request goes on, when it did not start from a person's message."""
 
+    # Stop (R68). What a person writes to a stopped request makes it go on, in ``add_message``.
+    async def stop(self, request_id: str, managers: Collection[str]) -> bool:
+        """End the open tasks of the request's workers as blocked, and let nobody start on it. The machines at work see it and cut their
+        runs off. False when it was done or stopped already."""
+
+    async def stopped(self, request_id: str) -> Stop: ...
+
+    # What a channel keeps about a request, such as the message that shows its progress (R67). Only the channel reads it.
+    async def save_thread(self, request_id: str, thread: dict[str, Any]) -> None: ...
+
+    async def thread(self, request_id: str) -> dict[str, Any] | None: ...
+
+    async def open_threads(self, prefix: str) -> list[str]:
+        """The requests in conversations that start with ``prefix`` whose thread has a true ``is_open``, and new ones without a thread."""
+
+    async def last_writer(self, prefix: str) -> str | None:
+        """The ``person`` of the newest thread in these conversations that has one."""
+
+    # Files that people attach, by conversation. One is saved once.
+    async def save_files(self, conversation: str, files: Sequence[File]) -> None: ...
+
+    async def files(self, conversation: str) -> list[File]:
+        """Without their content, oldest first."""
+
+    async def file_content(self, conversation: str, file_id: str) -> bytes: ...
+
     async def latest_dated(self, prefix: str) -> str | None:
         """The newest request id made of this prefix and a date, such as req-maintenance-2026-12-23 (R39)."""
 
@@ -346,7 +404,8 @@ class Records(Protocol):
     async def get_message(self, message_id: str) -> Message | None: ...
 
     async def add_message(self, message: Message, lock: Lock | None = None) -> Task | Message:
-        """An agent needs its lock to write. The person has none, and what they write counts as asking for the work today (R62)."""
+        """An agent needs its lock to write. The person has none, and what they write counts as asking for the work today (R62). It
+        also makes a stopped request go on."""
 
     # The lock: it runs out unless it is renewed. A run that has not ended when the lock changes hands has crashed.
     async def take(self, agent_id: str, machine: str) -> Lock | None: ...
@@ -360,6 +419,8 @@ class Records(Protocol):
         """Give a task to an agent, new or known. Raises TooManyOpen when ``limit`` others have not reported back."""
 
     async def mark_read(self, lock: Lock, message_ids: list[str]) -> None: ...
+
+    async def save_steps(self, lock: Lock, steps: Sequence[Step]) -> None: ...
 
     async def begin(self, lock: Lock, task_id: str) -> None:
         """Mark the agent, its task and, for a first manager, the request as being worked on."""
@@ -422,7 +483,7 @@ class Records(Protocol):
 
     async def due_pulls(self, every: float) -> list[Pull]:
         """The open pull requests nobody has looked at for ``every`` seconds. They count as looked at from now on, so
-        however many machines ask, GitHub is asked about each one once."""
+        however many machines ask, GitHub is asked about each one once. Those of a stopped request are left alone."""
 
     async def update_pull(self, pull: Pull, told_before: list[str], tell: Sequence[Message] = ()) -> list[Task | Message]:
         """Save the news about a pull request together with the messages that tell it, and return what to send now.

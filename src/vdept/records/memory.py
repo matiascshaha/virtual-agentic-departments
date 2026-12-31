@@ -17,8 +17,10 @@ from .base import (
     PERSON,
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
+    STOPPED,
     Agent,
     AtWork,
+    File,
     Goal,
     Lock,
     LockLost,
@@ -32,6 +34,8 @@ from .base import (
     Run,
     RunResult,
     Status,
+    Step,
+    Stop,
     Task,
     TooManyOpen,
     has_place_for_task,
@@ -64,6 +68,9 @@ class MemoryRecords:
         self._asked: dict[str, datetime] = {}  # request id to when the person last wrote to it
         self._resend: dict[str, datetime] = {}  # the tasks on hold, and when each is due
         self._unpushed: dict[str, dict[str, bytes]] = {}  # task id and repo to bundle
+        self._stops: dict[str, Stop] = {}  # by request id
+        self._threads: dict[str, dict[str, Any]] = {}  # by request id
+        self._files: dict[str, dict[str, File]] = {}  # by conversation and file id
         self._sessions: dict[tuple[str, str], list[dict[str, Any]]] = {}  # agent id and part to entries
 
     def _is_locked(self, agent_id: str) -> bool:
@@ -108,6 +115,53 @@ class MemoryRecords:
     async def set_conversation(self, request_id: str, conversation: str) -> None:
         self._conversations[conversation] = request_id
         self._sent_from[request_id] = conversation
+
+    async def stop(self, request_id: str, managers: Collection[str]) -> bool:
+        stop = self._stops.setdefault(request_id, Stop())
+        is_new = not stop.is_stopped and self._requests[request_id].status != "done"
+        if is_new:
+            stop.is_stopped, stop.count = True, stop.count + 1
+        if stop.is_stopped:
+            for task in self._tasks.values():
+                agent = self._agents[task.agent_id]
+                if agent.request_id == request_id and agent.role not in managers and not task.is_finished:
+                    task.status, task.result, task.is_finished, task.is_sent = "blocked", STOPPED, True, True
+                    task.details["stopped"], agent.status = True, "blocked"
+                    self._resend.pop(task.id, None)
+                    self._unpushed.pop(task.id, None)
+        return is_new
+
+    async def stopped(self, request_id: str) -> Stop:
+        return replace(self._stops.get(request_id, Stop()))
+
+    async def save_thread(self, request_id: str, thread: dict[str, Any]) -> None:
+        self._threads[request_id] = deepcopy(thread)
+
+    async def thread(self, request_id: str) -> dict[str, Any] | None:
+        return deepcopy(self._threads.get(request_id))
+
+    def _in(self, prefix: str) -> list[str]:
+        return [id_ for id_ in self._requests if self._sent_from.get(id_, "").startswith(prefix)]
+
+    async def open_threads(self, prefix: str) -> list[str]:
+        new = {id_ for id_, request in self._requests.items() if id_ not in self._threads and request.status != "done"}
+        return [id_ for id_ in self._in(prefix) if id_ in new or self._threads.get(id_, {}).get("is_open")]
+
+    async def last_writer(self, prefix: str) -> str | None:
+        found = [id_ for id_ in self._in(prefix) if self._threads.get(id_, {}).get("person")]
+        return (
+            self._threads[max(found, key=lambda id_: self._asked.get(id_, datetime.min.replace(tzinfo=UTC)))]["person"] if found else None
+        )
+
+    async def save_files(self, conversation: str, files: Sequence[File]) -> None:
+        for file in files:
+            self._files.setdefault(conversation, {}).setdefault(file.id, replace(file))
+
+    async def files(self, conversation: str) -> list[File]:
+        return [File(file.id, file.name) for file in self._files.get(conversation, {}).values()]
+
+    async def file_content(self, conversation: str, file_id: str) -> bytes:
+        return self._files[conversation][file_id].content
 
     async def latest_dated(self, prefix: str) -> str | None:
         return max((id_ for id_ in self._requests if re.fullmatch(rf"{prefix}-\d{{4}}-\d\d-\d\d", id_)), default=None)
@@ -241,7 +295,11 @@ class MemoryRecords:
         open_pulls = [p for r in requests for p in await self.pulls(r.id) if p.status == "open"]
         reviews = [r for r in self._runs.values() if request_id is None and r.agent_id is None and r.started_at > since]
         paused_for = max(await self.pause_ends_in() or 0.0, 0.0)
-        return Overview([replace(r) for r in reversed(requests)], members, open_pulls, reviews, paused_for)
+        requests = [replace(r, status="stopped" if self._is_stopped(r.id) and r.status != "done" else r.status) for r in requests]
+        return Overview(requests[::-1], members, open_pulls, reviews, paused_for)
+
+    def _is_stopped(self, request_id: str) -> bool:
+        return self._stops.get(request_id, Stop()).is_stopped
 
     async def unfinished(self, role: str) -> list[str]:
         return [a.id for a in self._agents.values() if a.role == role and a.status != "done" and not self._is_locked(a.id)]
@@ -269,6 +327,9 @@ class MemoryRecords:
             self._check(lock)
         elif message.sender == PERSON:
             self._asked[message.request_id] = datetime.now(UTC)
+            if self._is_stopped(message.request_id):
+                stop = self._stops[message.request_id]
+                stop.is_stopped, stop.resumed_by = False, message.id
         return self._deliver(message)
 
     def _has_open_task(self, agent_id: str) -> bool:
@@ -348,6 +409,9 @@ class MemoryRecords:
         for message_id in message_ids:
             if message_id in self._messages:
                 self._messages[message_id].is_read = True
+
+    async def save_steps(self, lock: Lock, steps: Sequence[Step]) -> None:
+        self._check(lock).steps = [replace(step) for step in steps]
 
     async def begin(self, lock: Lock, task_id: str) -> None:
         agent = self._check(lock)
@@ -463,6 +527,7 @@ class MemoryRecords:
     async def due_pulls(self, every: float) -> list[Pull]:
         now = time.monotonic()
         due = [pull for pull in self._pulls.values() if pull.status == "open" and now - self._looked.get(pull.url, -every) >= every]
+        due = [pull for pull in due if not self._is_stopped(self._agents[pull.agent_id].request_id)]
         self._looked |= {pull.url: now for pull in due}
         return deepcopy(due)
 

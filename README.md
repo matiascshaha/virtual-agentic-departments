@@ -50,6 +50,7 @@ When an agent asks you a question, `vd ask` prints the command to answer it:
 ```sh
 uv run vd reply --to manager-1a2b3c4d5e "Yes, return the build version too"
 uv run vd reply "Also add it to the docs"   # go on with your latest request from this folder, also when it is done
+uv run vd stop                              # stop that request; what was built so far is kept, and `vd reply` goes on with it
 uv run vd backlog add "Add refunds"     # for later: it starts by itself, see Backlog
 uv run vd status                        # who is working on what, how it went, and the cost
 uv run vd status req-1a2b3c4d5e         # every run of one request
@@ -161,8 +162,14 @@ github_org: acme
 
 Send the app a direct message, or mention it in a channel it was added to, and that starts a request. The
 agents answer in the message's thread, and what you write in that thread goes to the request's manager,
-also after it is done. When another agent asks you something, start your answer with its id, as its
+also after it is done. When another agent asks you something, tap an answer or start yours with its id, as its
 message shows.
+
+- **How it is going:** your message gets 👀 when VD has it, and ✅ when the work is done. In between, one message in the thread
+  shows the steps and changes by itself.
+- **Stop:** tap **Stop** on that message, or write "stop" in the thread. What was built so far is kept. Write in the thread to go on.
+- **Questions:** you are tagged only when VD needs you. Tap an answer, or write your own.
+- **Files:** attach screenshots, PDFs or other files of up to 20 MB each. All agents on the request can open them.
 
 1. Add the channel to `project.yaml`:
    ```yaml
@@ -187,10 +194,23 @@ kubectl create secret generic slack-token --from-literal=SLACK_BOT_TOKEN=... --f
 ```
 
 Everyone in the workspace who can write to the app can start requests, and each one costs money. The app connects one
-workspace, passes on text but not files, and ignores later edits to a message. It can read every message in the
+workspace and ignores later edits to a message. It can read every message in the
 channels it is added to, because that is how it hears replies in its threads.
 
 A request that starts inside a thread brings the thread's earlier messages along (the first 50).
+
+### Update the Slack app
+
+An app made before Dec 31, 2026 cannot react to messages, open files or show buttons. The rest works, and `vd slack` says in its log
+what is missing. To add it:
+
+1. Open the app on [api.slack.com/apps](https://api.slack.com/apps) and go to **App Manifest**.
+2. Replace the YAML there with [the manifest](src/vdept/channels/slack-manifest.yaml) and save.
+3. Install the app again: Slack asks for it at the top of the page, and shows the new permissions.
+4. Compare the bot token under **Install App** with the one you use. It normally stays the same.
+5. Restart `vd slack`.
+
+### Slack for agents
 
 **To let an agent use Slack itself**, such as to read what was discussed in a channel or post in one, give it the
 [slack plugin](https://github.com/matiascshaha/agent-commons/tree/main/plugins/slack): its skill and its MCP server. It

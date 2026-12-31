@@ -150,6 +150,30 @@ outbox, so what agents say while it is down is posted when it is back. If a mess
 the person is told in the thread. A request that starts inside a thread brings the earlier messages of
 that thread along, so an answer to something an agent posted there by itself makes sense.
 
+**One message in the thread shows how the work stands (R67).** The steps are the rows of the manager's plan, read from its
+`## Steps` table each time the plan is pushed or the manager calls `mark_step`. For a step with an agent, the agent's own state
+and its open pull request count for more than what the plan says. Without steps, the names of the agents are shown. `vd slack`
+compares this with what Slack has every 5 seconds, and changes the message only when something is different. What it needs for that
+is in the records, so it goes on after a restart. The person's messages get 👀 when they are saved, and ✅ when the request is done.
+A request that started by itself has no checklist, unless the person added it as a goal in Slack.
+
+**A person stops a request (R68)** with the button on that message, the word "stop" in its thread, or `vd stop`. This does not
+go through an agent:
+
+- **Everything ends in one step in the records:** the open tasks of its workers and lower managers end as blocked, and nothing new can start.
+  The machines ask every 2 seconds whether their request was stopped. If so, they cut Claude off and push what is there.
+- **Its first manager keeps its scope open, but gets no turn.** Mail for it waits, and VD leaves the request's pull requests alone.
+- **It goes on when a person writes to it.** The manager then hears that the work was stopped, which tasks were cut off and what the
+  person wrote. Mail from before the stop comes with a warning that it may be out of date.
+
+**What reaches the person is short (R69).** The agents' prompts say how to write. Besides that, `message_human` and `finish` send a
+text back once when it holds VD's ids or more than 200 words. Once, because the person can have asked for just that. A question
+can have up to 5 answers to choose from, which Slack shows as buttons. VD tags whoever wrote last in the thread, and only on a message that waits for them.
+
+**Attached files are kept in the records (R70),** by conversation, because a goal has files before it has a request. Before each
+turn and each task, VD puts the ones that are not there yet in `files/` of the agent's workspace, outside its repos, and lists them in the prompt. A
+file can have at most 20 MB.
+
 **A schedule starts a request every day (R39).** The nightly cleanup is ordinary work: a manager gets the
 request, gives each repo to a worker with the `codebase-maintenance` skill, and the change goes through the
 same checks, code review and pull request as any other. Only the start is different:
@@ -828,8 +852,8 @@ goal, agents cannot add goals, and the list is not on the live page. Changing th
 check that runs or failed, but can merge before the reviewer has shown its first one. [How it works](reviewer/design.md).
 
 **The Slack channel has met a real workspace only through direct messages (R31).** It connects one workspace,
-passes on text but no files, and takes requests from everyone who can write to the app. `vd status` has
-no Slack version.
+and takes requests from everyone who can write to the app. `vd status` has no Slack version. The checklist, Stop, buttons and
+files (R67 to R70) are tested with a pretend Slack only.
 
 **The central database (R48) is built, apart from backups.** Postgres keeps the requests, agents,
 tasks, runs, messages, locks and sessions; [Database design](database.md) has the tables. Agents cannot read its password on Linux; on
@@ -958,3 +982,8 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d84"></a>D84 | [R40](requirements.md#r40) | Look for problems in four Claude sessions at the same time, each with one question: does it solve its problem, does it fit the system, does it break something else, does it open a security hole. Three others vote on each finding, and two must agree (Dec 31). | A session with one question looks deeper, and the votes drop false alarms. Anthropic's article does it this way. | One session that finds and judges (rejected: it defends its own findings) |
 | <a name="d85"></a>D85 | [R40](requirements.md#r40) | Ask GitHub for new commits once a minute, through the reviewer's own GitHub App (Dec 31). A webhook takes over when there is a web server. | It needs no address that is open to the internet. | A GitHub Action (rejected: it ties the reviewer to GitHub's runners)<br>A webhook now (needs a web server) |
 | <a name="d86"></a>D86 | [R40](requirements.md#r40), [R35](requirements.md#r35) | The reviewer's sessions get no shell, web or GitHub token. Code counts the votes, posts and passes or fails (Dec 31). What the reviewer knows about a commit is hidden in its own check on that commit. | Words in a change can mislead a session at most, not make it act. The memory survives a restart without a table, and only its App can change it. | A table in the records (more to keep in step with GitHub) |
+| <a name="d87"></a>D87 | [R67](requirements.md#r67) | Show progress as one ordinary message that VD edits, made by code from the manager's plan and the agents' records (Dec 31). | The manager keeps those steps anyway, and the records are right also when the manager is not awake. No model writes it, so it costs nothing. An edit notifies nobody. | Slack's own agent mode with its task cards (more permissions, and it changes how the app works for everyone)<br>The manager posts updates (each one costs a turn and a notification) |
+| <a name="d88"></a>D88 | [R68](requirements.md#r68) | Stop a request in the records, and let each machine cut off its own agent (Dec 31). | It works for every channel, also when the manager is in the middle of something or its machine is gone. | Tell the manager to stop (it takes a turn, and the workers go on meanwhile)<br>The Stop button of Slack's agent mode (Slack only, and VD would still need all of this) |
+| <a name="d89"></a>D89 | [R69](requirements.md#r69) | Ask for short messages in the prompt, and let code send one back once when it is long or holds ids (Dec 31). | A prompt alone is forgotten in a long session. The check costs nothing when the message is fine, and cannot block one for good. | A second model that rewrites messages (cost, and it can change the meaning)<br>Cut long messages off (loses what matters) |
+| <a name="d90"></a>D90 | [R70](requirements.md#r70) | Keep attached files in Postgres and copy them into the workspaces (Dec 31). | Agents run on any machine, and Postgres is what all of them reach. The agents need no Slack token, and Claude opens images and PDFs from disk. | A cloud bucket (one more thing to set up)<br>Agents fetch files with Slack's token (they would get to read everything the app can) |
+| <a name="d91"></a>D91 | [R31](requirements.md#r31), [R67](requirements.md#r67), [R69](requirements.md#r69), [R70](requirements.md#r70) | Look up what the Slack app may do when `vd slack` starts, and leave out what needs a newer app (Dec 31). | Updating VD should not break a Slack app that a person has to update by hand. | Refuse to start until the app is updated (rejected) |

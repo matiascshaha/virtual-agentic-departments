@@ -383,7 +383,7 @@ async def test_it_gets_a_thread_in_slack(department, on_github, backend, workspa
     on_github.add_run("failure", linux="failure")
     async with running(rt, ["manager"]), connected(rt):
         await start(rt)
-        await workspace.until(lambda: "I am looking at it" in workspace.texts("9.9"))
+        await workspace.until(lambda: "I am looking at it" in workspace.texts("9.0"))
     assert workspace.posts[0]["channel"] == "C7" and "started by itself" in workspace.posts[0]["markdown_text"]
 
 

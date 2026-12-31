@@ -20,8 +20,9 @@ from ..git import Git, GitError, clone, git_env
 from ..github import GitHubError
 from ..harness.base import HarnessRequest, ToolError
 from ..messages.envelope import Envelope
-from ..records.base import GITHUB, PERSON, Agent, Lock, LockLost, Message, Task
+from ..records.base import GITHUB, PERSON, STOPPED, Agent, Lock, LockLost, Message, Task
 from ..records.sessions import AgentSession
+from .attached import bring_files
 from .daily_limit import is_held
 from .heartbeat import heartbeat, while_locked
 from .pauses import run_through_limits
@@ -32,6 +33,8 @@ from .pull_requests import open_pulls, push_unfinished
 from .repos import checkout_repos, merged_commits, refresh
 from .sending import send_unsent, tell_person_once
 from .shared import UNWATCHED, Runtime, Turn, log, system_prompt
+from .stopping import Stopped, end_run, until_stopped
+from .stopping import words as about_stop
 from .team import describe
 from .tools import manager_tools, share_context
 from .wake_ups import MOST_WAKE_UPS, count, give_up, has_something_coming, wake, words
@@ -101,7 +104,8 @@ class ManagerRunner:
     async def take_mail(self, delivery: Delivery, agent_id: str) -> None:
         """Keep the notice on the queue until the mailbox is empty, so the last copy is not scaled away before that."""
         me = await self.rt.records.get_agent(agent_id)
-        if me and me.status != "done" and await self.rt.backend.bus.has_messages(self.rt.names.mailbox(agent_id)):
+        has_mail = me and me.status != "done" and await self.rt.backend.bus.has_messages(self.rt.names.mailbox(agent_id))
+        if has_mail and not (await self.rt.records.stopped(me.request_id)).is_stopped:  # when it goes on, there is a new notice
             self.try_take(agent_id)
             await delivery.nak(delay=self.rt.renew_every)
         else:
@@ -156,6 +160,8 @@ class ManagerAtWork:
         mailbox, consumer = rt.names.mailbox(self.id), rt.names.mailbox_consumer(self.id)
         closed = False
         try:
+            if (await records.stopped((await records.get_agent(self.id)).request_id)).is_stopped:
+                return  # its mail stays in the mailbox until a person writes again (R68)
             self.lock = await records.take(self.id, rt.copy_id)
             if self.lock is None:
                 return
@@ -171,7 +177,7 @@ class ManagerAtWork:
                 if not await self.try_prepare(me, task):
                     return
                 await rt.agent_event("started", me, summary="took the scope")
-                while not closed:
+                while not closed and not (await records.stopped(me.request_id)).is_stopped:
                     if await is_held(rt, me.request_id):
                         await asyncio.sleep(rt.poll_timeout)
                         continue
@@ -300,6 +306,11 @@ class ManagerAtWork:
                 await delivery.ack()
                 return False
         me, task = await records.get_agent(self.id), await records.latest_task(self.id)
+        stop = await records.stopped(me.request_id)
+        if stop.is_stopped:  # just now. The message waits, sent anew so that this does not count as a try
+            await rt.send(rt.names.mailbox(self.id), env)
+            await delivery.ack()
+            return False
         if env.type in ("request.new", "task.assigned") and env.task_id != task.id:
             await delivery.ack()  # an earlier task of this manager, which it has finished
             return False
@@ -342,8 +353,14 @@ class ManagerAtWork:
             env=git_env(self.agent.name),
             skills=rt.skills_of(self.agent.name),
         )
-        async with heartbeat(rt, delivery, None):
-            result = await run_through_limits(turn, request, task.id if env.task_id == task.id else None)
+        try:
+            async with heartbeat(rt, delivery, None), until_stopped(rt, me.request_id, stop):
+                result = await run_through_limits(turn, request, task.id if env.task_id == task.id else None)
+        except Stopped:
+            async with heartbeat(rt, delivery, None):
+                await self.cut_off(me, task, env, turn)
+            await delivery.ack()
+            return False
         try:
             await self.save_context(f"{me.label}: plan update after {env.type} from {env.from_}", turn)
         except (GitError, ToolError) as e:
@@ -387,6 +404,17 @@ class ManagerAtWork:
         summary = outcome.summary if outcome else f"handled {env.type} from {env.from_}"
         await rt.agent_event(outcome.status if outcome else "turn", me, env.task_id, summary, result.cost_usd or 0.0)
         return turn.closed
+
+    async def cut_off(self, me: Agent, task: Task, env: Envelope, turn: Turn) -> None:
+        """The person stopped the request during this turn. What it did so far is kept, and the scope stays open for what they write next."""
+        await end_run(turn)
+        try:
+            await self.save_context(f"{me.label}: plan so far, when the person stopped the work", turn)
+        except (GitError, ToolError) as e:
+            log.warning("%s: %s", self.id, e)
+        await self.push_repos(me)
+        await self.rt.records.report(self.lock, task.id, "blocked", STOPPED, finished=False, agent_status="blocked", read=env.message_id)
+        await self.rt.agent_event("blocked", me, env.task_id, STOPPED)
 
     async def waits_out(self, me: Agent, env: Envelope, attempts: int, error: str) -> bool:
         """Whether to go on trying, slowly. An outage would otherwise end one goal of the backlog after the other within minutes,
@@ -482,6 +510,8 @@ class ManagerAtWork:
                 "\n\nYou were given this message before, but that turn did not finish. Some of its work may be done already: "
                 "check the agents below and the plan before you assign anything again."
             )
+        if stopped := await about_stop(self.rt, me, task, message, env.sent_at):
+            head = stopped + head
         where = [
             f"Your agent id: {me.id}. Parent: {me.manager_id or 'the person (channel)'}.",
             f"Your branch: {me.branch}, for the plan and for changes you make yourself.",
@@ -493,6 +523,8 @@ class ManagerAtWork:
             where.append(
                 "Pull requests that are not merged yet:\n" + "\n".join(f"- repos/{p.repo}: {p.url}, by {p.agent_id}" for p in pulls)
             )
+        if attached := await bring_files(self.rt, me.request_id, self.workspace):
+            where.append(attached)
         if in_use := await self.rt.records.files_in_use():
             where.append(
                 "Files that workers are in now, over all requests. A task that needs one of them waits, and do not change them yourself:\n"

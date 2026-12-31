@@ -7,7 +7,7 @@ In short:
 
 - **Five tables hold the work:** what was asked, who is on it, what each agent was told to do, what
   happened each time, and who said what to whom. A sixth holds the sessions: each agent's memory.
-  Three more hold the pull requests that wait, the goals that have not started yet and the work that is not pushed yet.
+  Four more hold the pull requests that wait, the goals that have not started yet, the work that is not pushed yet and the files people attached.
 - **NATS is the doorbell, Postgres is the notebook.** A NATS message says that something happened.
   The database says how things stand now. If a message is out of date, the database is right.
 - **An agent is not a machine.** `worker-1a2b3c4d5e` is an identity that a machine takes on while it works. If
@@ -21,7 +21,7 @@ Related decisions include [D03](design.md#d03), [D04](design.md#d04), [D58](desi
 
 | Place | What it holds |
 | --- | --- |
-| Postgres | Goals, requests, agents, tasks, runs, messages, locks, sessions, copies of work that is not pushed yet |
+| Postgres | Goals, requests, agents, tasks, runs, messages, locks, sessions, copies of work that is not pushed yet, attached files |
 | NATS | Messages on their way: the queue of each role, and the inbox of each agent |
 | Git | Code, each manager's plan, and the roles (`agents/*.md`) |
 
@@ -62,6 +62,10 @@ session is its memory across runs.
 | `conversation` | `terminal:my-mac:/Users/me/shop` | Where the person wrote it (section 5) |
 | `by_itself` | `true` | Nobody asked for it at that moment: it came from the backlog, a schedule or an event. Such a request waits at the daily limit (R62) |
 | `asked_at` | | When the person last wrote to one of its agents. After that, it does not wait at the limit that day |
+| `is_stopped` | `false` | The person stopped it (R68), and has not written to it since |
+| `stops` | `1` | How often it was stopped |
+| `resumed_by` | `msg-1` | The person's message after which it went on |
+| `thread` | `{"person": "U1", "is_open": true, "ts": "9.1"}` | What the Slack adapter keeps about its thread: who wrote last, and its checklist (R67) |
 | `created_at`, `finished_at` | | |
 
 ### `goals`: what comes next?
@@ -92,6 +96,7 @@ The backlog (R61). A goal becomes a request when it starts. It is on the list un
 | `branch` | `req-42/api-1a2b3c4d5e` | Where its code goes, each agent's its own. A manager's plan is in a folder of the same name |
 | `machine`, `locked_until`, `lock_number` | | The lock (section 4) |
 | `place` | `task` | Its place among the agents at work (R64): `turn` for a manager, `task` for a worker, `waiting` for a worker that waits for an answer. Empty otherwise. It counts only while the lock is held |
+| `steps` | `[{"name": "Cart", "status": "done"}]` | The steps in a manager's plan, as it was last pushed (R67) |
 | `failed_starts` | `0` | How often in a row a manager's workspace could not be prepared |
 | `created_at` | | |
 
@@ -133,7 +138,7 @@ again, and `told_reset_at` is the reset time that the person was told about, so 
 | `about` | `code review` | Only when the run reviewed the agent's change (R50) |
 | `machine` | `pod-c` | |
 | `started_at`, `ended_at` | | No `ended_at` means that it is still running, or that it crashed and nobody has taken over yet |
-| `result` | `done` | Empty while it runs, then `done`, `blocked`, `failed` or `crashed` |
+| `result` | `done` | Empty while it runs, then `done`, `blocked`, `failed`, `crashed` or `stopped` (by the person, R68) |
 | `error` | `overloaded` | Why it failed |
 | `cost_usd` | `0.80` | Empty when unknown, never 0: Claude reports the cost at the end, so a crash loses it |
 | `max_usd`, `max_seconds` | `5`, `1800` | Its own limits. They give an estimate for today's spending when `cost_usd` is empty |
@@ -183,6 +188,7 @@ Repos that are not on GitHub have none.
 | `sender`, `recipient` | | An agent's id, or `person` |
 | `text` | Use Postgres instead | |
 | `expects_reply` | `true` | Whether the sender waits for an answer, and did not only tell something |
+| `options` | `["Euros", "Dollars"]` | Answers the person can choose from (R69) |
 | `created_at`, `sent_at`, `read_at` | | `sent_at` works as in `tasks`. `read_at` stops the same message from being shown twice. It stays empty for a message to the person, since VD cannot know |
 
 This covers messages between agents, questions to the person, and the person's answers and
@@ -233,6 +239,17 @@ The last copy of what a worker has not pushed yet, one row for each repo of its 
 | `saved_at` | | |
 
 Only the machine that holds the agent's lock can write it. It is deleted in the step that finishes the task.
+
+### `files`: what did people attach?
+
+One row for each file that a person attached to a message in Slack (R70). VD copies them into the workspace of each agent on the request.
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `conversation`, `id` | `slack:T1:D1:1.0`, `F1` | Where it was written, because a goal has files before it has a request, and Slack's id for the file |
+| `name` | `bug.png` | |
+| `content` | | At most 20 MB |
+| `created_at` | | |
 
 ## 3. From a request to a result
 
@@ -362,6 +379,6 @@ On a cluster, also one on your own machine, Postgres has a password, which agent
 ## 9. Not decided yet
 
 - **Backups** of the Postgres that the chart runs. For work you cannot lose, use a managed one for now.
-- **How long to keep things:** finished requests, sessions and the history (R44).
+- **How long to keep things:** finished requests, sessions, attached files and the history (R44).
 - **Work that waits for other work (R49).** It needs a way to say "start this after that", most
   likely one more column on `tasks`.

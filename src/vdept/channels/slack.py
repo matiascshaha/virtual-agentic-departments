@@ -223,7 +223,7 @@ class SlackChannel:
             return None
         message = await records.get_message(f"msg-{channel}-{before['ts']}")
         [request] = (await records.overview(request_id)).requests
-        has_started_it = message is None and bool(was) and request.text.startswith(was)
+        has_started_it = message is None and before["ts"] in (await records.thread(request_id) or {}).get("asked", [])
         if request.status in ("done", "stopped") or not (message or has_started_it):
             return None  # what is over does not start again because of a typo
         if now is None and has_started_it:

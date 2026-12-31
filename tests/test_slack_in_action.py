@@ -500,6 +500,19 @@ async def test_a_changed_message_reaches_whoever_got_it(department, workspace, b
     assert workspace.texts("1.0") == [], "the person sees nothing new"
 
 
+async def test_an_earlier_post_in_the_thread_is_not_what_started_the_request(department, workspace):
+    rt, _ = make_runtime(department, {})
+    async with connected(rt):
+        workspace.earlier = [{"ts": "1.0", "user": "U2", "text": "Build"}]
+        await workspace.say("<@UBOT> Build a shop", "1.1", thread="1.0", channel="C1")
+        await workspace.change("1.0", "Build", None, channel="C1", user="U2")
+        [request] = (await rt.records.overview()).requests
+        assert request.status == "working"
+        await workspace.change("1.1", "<@UBOT> Build a shop", None, channel="C1", thread="1.0")
+        [request] = (await rt.records.overview()).requests
+        assert request.status == "stopped"
+
+
 async def test_what_is_over_does_not_start_again_because_of_a_typo(department, workspace, backend):
     async def manager(request, call):
         await call("update_plan", markdown=DONE)

@@ -714,6 +714,8 @@ To add it to the department:
 
 1. [Create a GitHub App](https://github.com/settings/apps/new) for it, **not the one the other agents work as**, with the webhook off and these repository
    permissions: Checks and Pull requests read and write, Contents read-only. Install it on the repos it should review. Make a private key.
+   Only its owner can install a private App. One for more than one account has to be public, and then strangers can install it too: name your
+   accounts in step 3, or they spend your Claude plan.
 2. Write `agents/reviewer.md` and list `reviewer` under `agents` in project.yaml. What you write below the header is added to its instructions:
 
    ```markdown
@@ -725,15 +727,18 @@ To add it to the department:
    max_budget_usd: 15   # the most one review may cost
    ---
    ```
-3. Say in `project.yaml` whose changes can pass without a person when their risk is low. An App's name ends in `[bot]`:
+3. Say in `project.yaml` which App it is, where it reviews, and whose changes can pass without a person when their risk is low. An App's name
+   ends in `[bot]`:
 
    ```yaml
    pull_reviews:
+     app_id: 123456
+     accounts: ["my-github-name", "my-organization"]   # without it, every account that installed the App
      trusted_authors: ["my-department[bot]", "my-github-name"]
      most_people: 1   # a High change needs two approvals, or one for a team of one
    ```
-4. Start `vd run` with the App's ID in `VD_REVIEWER_APP_ID` and the whole private key in `VD_REVIEWER_APP_KEY`. In a cluster, put both in the secret
-   `<project>-reviewer-secrets`, which only its pod gets. Without a cluster, run it apart from the others,
+4. Start `vd run` with the whole private key in `VD_REVIEWER_APP_KEY`. In a cluster, put it in the secret `<project>-reviewer-secrets`,
+   which only its pod gets. Without a cluster, run it apart from the others,
    with `vd run --role reviewer` in a container or an account of its own: agents have a shell, and whoever has the key can pass any change. Run one copy.
 
 To make its checks count, require both on `main` in the repo's branch rules. In each repo, `.github/RISK.md` can say what is Low, Medium and High and which paths always need a

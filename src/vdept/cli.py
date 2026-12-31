@@ -323,7 +323,7 @@ def run(
 async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None, copies: int | None, workdir: Path | None) -> None:
     from .deploy.images import SKILLS_DIR
     from .harness.claude import ClaudeHarness
-    from .reviewer.runner import APP_ID, APP_KEY, take_app
+    from .reviewer.runner import APP_KEY, take_app
     from .runtime.department import InvalidDepartment, load_runtime, start
     from .runtime.repos import refresh
 
@@ -332,7 +332,7 @@ async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None
     except ConfigError as e:
         _fail(str(e))
     backend = await _connect(nats_url, database, Names(project.project))
-    reviewer_app = take_app()  # out of the environment before an agent starts
+    reviewer_app = take_app(project.pull_reviews.app_id)  # out of the environment before an agent starts
     keep_from_agents()
     work = workdir or Path(tempfile.mkdtemp(prefix="vdept-"))
     try:
@@ -348,7 +348,10 @@ async def _run(root: Path, nats_url: str, database: str, roles: list[str] | None
     for name in roles or rt.agents:
         if rt.agents[name].is_reviewer and reviewer_app is None:
             await backend.close()
-            _fail(f"Set {APP_ID} and {APP_KEY} for the {name}: the ID of its own GitHub App, and a private key made on the App's page.")
+            _fail(
+                f"The {name} needs a GitHub App of its own: put its ID in project.yaml, as app_id under pull_reviews, "
+                f"and a private key made on the App's page in {APP_KEY}."
+            )
         for server, spec in rt.agents[name].header.mcp_servers.items():
             if missing := sorted(spec.variables - os.environ.keys()):
                 await backend.close()

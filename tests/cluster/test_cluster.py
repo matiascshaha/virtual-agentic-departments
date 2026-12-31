@@ -137,6 +137,9 @@ def shipped(department, tmp_path):
 
 def test_work_goes_on_when_a_worker_and_then_every_machine_dies(shipped):
     until("there is nothing to do, so no worker runs", lambda: not pods("worker"), 90)
+    # The chart starts one, and it is told to stop at once, often before it is up. Left behind, it would take one of the three tasks.
+    left = ("get", "pods", "-l", "vdept/agent=worker", "-o", "name")
+    until("the worker that was told to stop is gone", lambda: not kubectl(*left).strip(), 90)
     sent = kubectl("exec", "deploy/demo-desk", "--", "vd", "ask", "--no-wait", "Build three parts")
     request = re.search(r"req-\w+", sent).group()
 

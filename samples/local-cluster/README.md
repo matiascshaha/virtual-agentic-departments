@@ -19,7 +19,7 @@ network and rights.
 ## Start it
 
 You need Docker and three tools. On macOS: `brew install kind kubectl helm`. Give Docker at least 8 GB of memory for a manager and three workers
-(Docker Desktop: Settings, Resources).
+(Docker Desktop: Settings, Resources; Colima: `colima start --memory 8`).
 
 ```sh
 samples/local-cluster/up.sh     # a cluster named vd, its registry and KEDA. Also after a restart of the computer
@@ -57,6 +57,9 @@ kubectl -n <project> logs deploy/<project>-manager -f
 
 Try to break it: `kubectl -n <project> delete pod <a worker> --force` in the middle of a task. Another copy goes on with the same conversation and
 files, at most a minute old.
+
+Workers start when there is work, and an idle one stays for `cooldownSeconds` in the chart's `values.yaml`, 30 minutes at first. That is expected.
+The empty cluster takes about 0.8 GB of memory, and about 5 GB of disk.
 
 ## Stop it
 

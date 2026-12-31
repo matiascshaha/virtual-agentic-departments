@@ -8,6 +8,13 @@ features:
     messages_tab_read_only_enabled: false
   agent_view:
     agent_description: Give it something to build. It plans the work, builds it with a team of agents, and shows how it goes in the thread.
+    suggested_prompts:
+      - title: What is going on?
+        message: status
+      - title: What do you do by yourself?
+        message: routines
+      - title: What do you remember?
+        message: What do you remember?
   bot_user:
     display_name: vd
     always_online: true
@@ -20,6 +27,7 @@ oauth_config:
       - groups:history
       - reactions:write
       - files:read
+      - files:write
       - assistant:write
       # for an agent that uses Slack itself, through the slack plugin of agent-commons
       - channels:read

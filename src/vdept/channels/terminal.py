@@ -37,11 +37,12 @@ async def send_request(
     conversation: str | None = None,
     request_id: str | None = None,
     by_itself: bool = False,
+    time_zone: str | None = None,
 ) -> str:
     """Start a request. With the id of one that already started, nothing happens. ``by_itself``: nobody asked for it right now, so
     it waits when the daily limit is reached (R62)."""
     manager, task = new_request(target, text, channel, request_id)
-    if await backend.records.create_request(text, manager, task, conversation, by_itself):
+    if await backend.records.create_request(text, manager, task, conversation, by_itself, time_zone):
         await send_saved(backend, names, (), task)
     return manager.request_id
 
@@ -79,6 +80,8 @@ def render(env: Envelope) -> str:
     p = env.payload
     if env.type == "human.question":
         text = p.get("text", "")
+        if files := p.get("files"):
+            text += f"\n(With {', '.join(files)}. Files are shown in Slack only.)"
         if p.get("expects_reply"):
             text += "".join(f"\n  - {option}" for option in p.get("options") or [])
             return f'[{env.request_id}] {env.from_} asks:\n{text}\n  reply with: vd reply --to {env.reply_to} "..."'

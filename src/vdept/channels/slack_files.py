@@ -1,4 +1,4 @@
-"""The files that people attach in Slack (R70): fetched when their message comes, and kept in the records for the agents."""
+"""Files in Slack: those that people attach are fetched when their message comes (R70), and those that agents send are put in the thread (R71)."""
 
 from __future__ import annotations
 
@@ -27,6 +27,11 @@ async def fetch(web: AsyncWebClient, files: list[dict]) -> tuple[list[File], lis
         except (aiohttp.ClientError, TimeoutError, OSError) as e:
             problems.append(f"{name}: Slack did not give it to me ({type(e).__name__})")
     return fetched, problems
+
+
+async def share(web: AsyncWebClient, channel: str, thread: str, files: list[File]) -> None:
+    uploads = [{"filename": file.name, "title": file.name, "content": file.content} for file in files]
+    await web.files_upload_v2(file_uploads=uploads, channel=channel, thread_ts=thread)
 
 
 async def _content(web: AsyncWebClient, file: dict) -> bytes:

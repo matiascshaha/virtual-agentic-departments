@@ -2,7 +2,8 @@
 
 Every agent: list_agents, describe_agent, send_message, message_human.
 Workers: answer_on_pull_request, finish_task.
-Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, mark_step, open_pull_request, answer_on_pull_request, check_criteria, finish,
+Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, mark_step, remember, forget (notes.py), set_routine,
+remove_routine (routines.py), open_pull_request, answer_on_pull_request, check_criteria, finish,
 and for a GitHub organization open_repo and create_repo.
 """
 
@@ -20,16 +21,19 @@ from ..github import GitHubError, comment, reply_in_thread
 from ..harness.base import ToolError, ToolSpec, schema
 from ..messages.envelope import new_id
 from ..messages.naming import token
-from ..records.base import PERSON, Agent, LockLost, Message, Pull, Task, TooManyOpen
+from ..records.base import PERSON, Agent, File, LockLost, Message, Pull, Task, TooManyOpen
 from .criteria import check_criteria
 from .gate import ROUNDS, changed_repos, feedback, in_words, try_change
 from .mail import next_message
+from .notes import forget, remember
 from .pauses import was_paused_since
 from .places import place_free_while_waiting
 from .plan import DECISIONS, REQUIREMENTS, Pushed, plan_file, push_context, section, steps, with_status
 from .pull_news import RepoGone, look, note_gone, repo_on_github, waits_for_answer, who_hears
 from .pull_requests import hand_in, open_pulls
 from .repos import create_repo, find, open_repo, refresh
+from .routines import CHANNEL as ROUTINE
+from .routines import remove_routine, set_routine
 from .shared import MOST_REPOS, Outcome, Turn
 from .team import describe
 
@@ -47,9 +51,11 @@ async def _start(turn: Turn, agent: Agent, task: Task, limit: int | None = None)
     await turn.rt.send_saved(task)
 
 
-async def _send(turn: Turn, to: str, text: str, expects_reply: bool = False, options: Sequence[str] = ()) -> Task | Message:
+async def _send(
+    turn: Turn, to: str, text: str, expects_reply: bool = False, options: Sequence[str] = (), files: Sequence[File] = ()
+) -> Task | Message:
     """Save the message, then send it. If sending fails, the message goes out later. An agent that had finished gets it as a task."""
-    message = Message(turn.me.request_id, turn.me.id, to, text, expects_reply, options=list(options))
+    message = Message(turn.me.request_id, turn.me.id, to, text, expects_reply, options=list(options), files=list(files))
     try:
         saved = await turn.rt.records.add_message(message, turn.lock)
     except LockLost as e:
@@ -177,17 +183,19 @@ def in_plain_words(turn: Turn, text: str) -> None:
         )
 
 
-async def _ask_human(turn: Turn, text: str, expects_reply: bool, wait: float = 0, options: Sequence[str] = ()) -> str:
+async def _ask_human(
+    turn: Turn, text: str, expects_reply: bool, wait: float = 0, options: Sequence[str] = (), files: Sequence[File] = ()
+) -> str:
     rt = turn.rt
     if not can_message(rt.registry, turn.agent.name, HUMAN):
         raise ToolError("you may not message people (relationships in project.yaml)")
-    if not (expects_reply or turn.agent.is_manager or await _person_wrote_to(turn)):
+    if not (expects_reply or files or turn.agent.is_manager or await turn.person_wrote()):
         raise ToolError(
-            "a worker writes to the person only to ask a question, or to answer them. Put this in your finish_task summary: your manager "
+            "a worker writes to the person only to ask a question, to answer them, or to send them a file. Put this in your finish_task summary: your manager "
             "tells the person what they need to know. If it is a question, set expects_reply."
         )
     in_plain_words(turn, text)
-    await _send(turn, PERSON, text, expects_reply, options)
+    await _send(turn, PERSON, text, expects_reply, options, files)
     turn.wrote_to_person = True
     if wait > 0:
         return await _wait_for_reply(turn, wait)
@@ -201,8 +209,22 @@ async def _ask_human(turn: Turn, text: str, expects_reply: bool, wait: float = 0
     )
 
 
-async def _person_wrote_to(turn: Turn) -> bool:
-    return any(m.sender == PERSON and m.recipient == turn.me.id for m in await turn.rt.records.messages([turn.me.request_id]))
+MOST_FILES, MOST_MB = 5, 20  # with one message
+
+
+def _to_send(turn: Turn, paths: Sequence[str]) -> list[File]:
+    """The files at these paths, which have to be in the agent's own workspace."""
+    if len(paths) > MOST_FILES:
+        raise ToolError(f"give at most {MOST_FILES} files with one message")
+    files, home = [], turn.workspace.resolve()
+    for path in paths:
+        file = (home / path).resolve()
+        if not file.is_relative_to(home) or not file.is_file():
+            raise ToolError(f"there is no file {path!r} in your workspace, {home}")
+        if not 0 < file.stat().st_size <= MOST_MB * 1024 * 1024:
+            raise ToolError(f"{path!r} is empty or over {MOST_MB} MB")
+        files.append(File(path, file.name, file.read_bytes()))
+    return files
 
 
 def _message_human(turn: Turn) -> ToolSpec:
@@ -210,18 +232,21 @@ def _message_human(turn: Turn) -> ToolSpec:
         options = [option.strip() for option in args.get("options") or [] if option.strip()]
         if len(options) > MOST_OPTIONS or any(len(option) > LONGEST_OPTION for option in options):
             raise ToolError(f"give at most {MOST_OPTIONS} options, each of at most {LONGEST_OPTION} characters")
-        return await _ask_human(turn, args["text"], bool(options or args.get("expects_reply")), options=options)
+        files = _to_send(turn, args.get("files") or [])
+        return await _ask_human(turn, args["text"], bool(options or args.get("expects_reply")), options=options, files=files)
 
     return ToolSpec(
         "message_human",
         "Write to the person who made the request, through their channel: a question only they can settle (with expects_reply), an answer, "
         "a failure that stops the work, or something they have to do. Not for progress, which they can see. For a question with a few likely "
-        f"answers, give those as options, the one you recommend first: they answer with one tap, or in words. At most {LONGEST_OPTION} characters each.",
+        f"answers, give those as options, the one you recommend first: they answer with one tap, or in words. At most {LONGEST_OPTION} characters each. files are paths of pictures, PDFs or other files in your workspace, which they get with the message: "
+        f"at most {MOST_FILES}, of {MOST_MB} MB each. Make them outside repos/, unless they belong in one.",
         schema(
             {
                 "text": {"type": "string"},
                 "expects_reply": {"type": "boolean"},
                 "options": {"type": "array", "items": {"type": "string"}},
+                "files": {"type": "array", "items": {"type": "string"}},
             },
             required=["text"],
         ),
@@ -703,12 +728,19 @@ async def _has_told_person(turn: Turn) -> bool:
     return bool(said) and said[-1].sender == turn.me.id
 
 
+async def _may_be_silent(turn: Turn, status: str) -> bool:
+    """Whether the person needs no summary: they have the result, or a routine found nothing to tell them."""
+    if turn.me.manager_id or status == "blocked":
+        return False
+    return (await turn.rt.records.latest_task(turn.me.id)).details.get("channel") == ROUTINE or await _has_told_person(turn)
+
+
 def _finish(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
         status = args["status"]
         if turn.me.manager_id is None:
             in_plain_words(turn, args["summary"])
-        if not args["summary"].strip() and (turn.me.manager_id or status == "blocked" or not await _has_told_person(turn)):
+        if not args["summary"].strip() and not await _may_be_silent(turn, status):
             raise ToolError("the summary is empty: say what whoever gave you the work has now, or what you need")
         if status == "done":
             waiting, closed = await _not_merged(turn)  # first, so the criteria run on a main that has every merge
@@ -766,6 +798,10 @@ def manager_tools(turn: Turn) -> list[ToolSpec]:
         _save_requirements(turn),
         _update_plan(turn),
         _mark_step(turn),
+        remember(turn),
+        forget(turn),
+        set_routine(turn),
+        remove_routine(turn),
         *([_open_repo(turn), _create_repo(turn)] if turn.rt.project.github_org else []),
         _open_pull_request(turn),
         _answer_on_pull_request(turn),

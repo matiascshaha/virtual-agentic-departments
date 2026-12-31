@@ -17,7 +17,7 @@ from ..department.config import AgentSpec, FoundRepo, Project, Repo
 from ..department.registry import Registry
 from ..git import Git, GitError
 from ..github_app import App
-from ..harness.base import Harness, HarnessRequest, HarnessResult
+from ..harness.base import Harness, HarnessRequest, HarnessResult, ToolError
 from ..messages.envelope import Envelope, Event, EventType
 from ..messages.naming import Names
 from ..records.base import GITHUB, PERSON, RENEW_SECONDS, Agent, Lock, LockLost, Message, Records, Run, RunResult, Task
@@ -191,6 +191,16 @@ class Turn:
     run: Run | None = None  # the one that is going
     opening: asyncio.Lock = field(default_factory=asyncio.Lock)  # a repo, for a manager
 
+    async def person_wrote(self) -> bool:
+        """Whether a person wrote to this agent."""
+        said = await self.rt.records.messages([self.me.request_id])
+        return any(message.sender == PERSON and message.recipient == self.me.id for message in said)
+
+    async def must_be_asked(self, what: str) -> None:
+        """For what stays after the request is done. Agents read text from anywhere, so such a thing needs a person who is there."""
+        if self.me.manager_id or (await self.rt.records.started_by_itself(self.me.request_id) and not await self.person_wrote()):
+            raise ToolError(f"only the manager that a person is writing with can change {what}. Say in your result what you would change")
+
 
 async def run_agent(turn: Turn, request: HarnessRequest, task_id: str | None) -> HarnessResult:
     """Start Claude once, and keep in the records how it went and what it cost."""
@@ -215,7 +225,9 @@ HOW_TO_WRITE = (
     "requests, tasks and agents, names of tools, and words such as 'Done' or 'Status' at the start: the channel shows that. When there "
     "is more that they need, put it after that in a few short lines. Send one message and not two: the summary of finish is sent to them, so do "
     "not also write it with message_human. If you have told them everything already, give finish an empty summary. Ask one question per "
-    "message, with what you recommend, and give the answers to choose from as options."
+    "message, with what you recommend, and give the answers to choose from as options. When a picture or a file says it better than words, such "
+    "as a screenshot of the page you built, a chart or the report they asked for, attach it with the files of message_human. When a worker "
+    "is the one that can make it, say in its task that it sends the file to the person."
 )
 
 MOST_REPOS = 200  # in a manager's prompt

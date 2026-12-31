@@ -111,10 +111,12 @@ async def test_a_person_stops_the_work_and_starts_it_again(department, workspace
 
 async def test_as_an_agent_slack_shows_its_state_and_its_own_stop_works(department, workspace, backend, monkeypatch):
     workspace.scopes += ",assistant:write"
-    started = asyncio.Event()
+    started, was_told = asyncio.Event(), asyncio.Event()
 
     async def manager(request, call):
         if "Go on" in request.prompt:
+            if "Dollars" in request.prompt:
+                await was_told.wait()
             return (
                 await asks(request, call)
                 if "Dollars" in request.prompt
@@ -141,9 +143,10 @@ async def test_as_an_agent_slack_shows_its_state_and_its_own_stop_works(departme
         await workspace.until(lambda: states()[2:] == ["processing", "suspended"])
         monkeypatch.setattr(slack, "RENEW_SECONDS", 0)
         await workspace.say("Go on, in Dollars", "1.2", thread="1.0")
+        await workspace.until(lambda: "processing" in states()[4:])
+        was_told.set()
         await workspace.until(lambda: "Not euros." in workspace.texts("1.0"))
         await workspace.until(lambda: states()[-1] == "active")
-    assert "processing" in states()[4:], "said again, because Slack forgets it after an hour"
 
 
 async def test_a_message_that_only_begins_with_stop_is_passed_on(department, workspace):
@@ -328,3 +331,163 @@ def test_stop_words():
         assert re.fullmatch(slack.STOP_WORDS, text, re.IGNORECASE), text
     for text in ("stop the server", "don't stop", "stop and think", "non-stop", "unstoppable"):
         assert not re.fullmatch(slack.STOP_WORDS, text, re.IGNORECASE), text
+
+
+async def test_an_agent_sends_files_and_they_appear_under_its_message(department, workspace, backend):
+    workspace.scopes += ",files:write"
+    refused = []
+
+    async def manager(request, call):
+        if "A person sent" in request.prompt:
+            return await call("assign_task", role="worker", task="Build it and send a picture", name="page", repos=["backend"], files=[])
+        (request.cwd / "report.pdf").write_bytes(b"%PDF")
+        await call("message_human", text="And the report.", files=["report.pdf"])
+        await call("update_plan", markdown=DONE)
+        return await call("finish", status="done", summary="")
+
+    async def worker(request, call):
+        (request.cwd / "shots").mkdir()
+        (request.cwd / "shots" / "page.png").write_bytes(b"\x89PNG page")
+        (request.cwd / "empty.txt").touch()
+        (request.cwd / "link").symlink_to("/etc/hostname")
+        for path in ("nowhere.png", "../../../etc/hostname", "/etc/hostname", "link", "empty.txt", "shots"):
+            refused.append(await call("message_human", text="Look", files=[path]))
+        refused.append(await call("message_human", text="Look", files=["shots/page.png"] * 6))
+        await call("message_human", text="This is the page.", files=["shots/page.png"])
+        return await call("finish_task", status="done", summary="did it")
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend)
+    async with running(rt), connected(rt):
+        await workspace.say("Build a page", "1.0")
+        await workspace.until(lambda: len(workspace.shared) == 2)
+        await workspace.until(lambda: workspace.reactions == {"1.0": ["white_check_mark"]})
+    assert workspace.shared == [("D1", "1.0", "page.png", b"\x89PNG page"), ("D1", "1.0", "report.pdf", b"%PDF")]
+    assert workspace.texts("1.0") == ["This is the page.", "And the report."]
+    assert len(refused) == 7 and all(answer.startswith("ERROR") for answer in refused), refused
+
+
+@pytest.mark.parametrize("why", ["an older app", "Slack refuses"])
+async def test_a_file_that_cannot_be_sent_is_named_once(department, workspace, why):
+    async def manager(request, call):
+        (request.cwd / "report.pdf").write_bytes(b"%PDF")
+        await call("message_human", text="The report.", files=["report.pdf"])
+        await call("update_plan", markdown=DONE)
+        return await call("finish", status="done", summary="")
+
+    if why == "Slack refuses":
+        workspace.scopes += ",files:write"
+        workspace.refuse_files = "file_uploads_disabled"
+    rt, _ = make_runtime(department, {"manager": manager})
+    async with running(rt, ["manager"]), connected(rt):
+        await workspace.say("Report", "1.0")
+        await workspace.until(lambda: workspace.reactions == {"1.0": ["white_check_mark"]})
+    text, problem = workspace.texts("1.0")
+    assert text == "The report." and problem.startswith("I could not attach report.pdf: ")
+    assert ("Update the Slack app" if why == "an older app" else "file uploads disabled") in problem
+
+
+async def test_status_says_at_once_what_goes_on_without_a_model(department, workspace, backend):
+    started = asyncio.Event()
+
+    async def manager(request, call):
+        if "Build a shop" in request.prompt:
+            await call("update_plan", markdown=PLAN.format("done"))
+            started.set()
+            await asyncio.sleep(3600)
+        return await asks(request, call)
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend=backend, stop_every=0.05)
+    async with running(rt, ["manager"]), connected(rt):
+        await workspace.say("status", "0.1")
+        assert workspace.texts("0.1") == ["Nothing is going on right now."]
+        await workspace.say("Build a shop", "1.0")
+        await asyncio.wait_for(started.wait(), 20)
+        await workspace.say("<@UBOT> Add a [cart]", "2.0", channel="C1")
+        await workspace.until(lambda: any("Which currency" in text for text in workspace.texts("2.0")))
+        await workspace.until(lambda: workspace.checklists("2.0")[0].startswith("*Waiting for you*"))
+        await workspace.say("Status?", "3.0")
+        [text] = workspace.texts("3.0")
+        assert "**Working on**\n- [Build a shop](https://acme.slack.com/archives/D1/p10): 1 of 2 steps done" in text
+        assert "**Waiting for you**\n- [Add a (cart)](https://acme.slack.com/archives/C1/p20): asks: Which currency" in text
+        await workspace.say("what's going on", "1.1", thread="1.0")
+        [text] = workspace.texts("1.0")
+        assert text.startswith("1 of 2 steps done.\n- The manager, for ") and "Spent on it" in text
+        await workspace.say("stop", "1.2", thread="1.0")
+        await workspace.say("status", "4.0")
+        assert "**Stopped**\n- [Build a shop]" in workspace.texts("4.0")[0]
+    assert len((await backend.records.overview()).requests) == 2, "asking started nothing"
+
+
+def test_only_a_plain_question_is_a_status_question():
+    from vdept.channels.at_a_glance import is_notes, is_routines, is_status
+
+    for text in (
+        "status",
+        "Status?",
+        "!status",
+        "whats going on",
+        "What’s going on?",
+        "what is happening right now",
+        "What are you working on?",
+    ):
+        assert is_status(text), text
+    for text in ("status page is down", "what's going on with the cart", "fix the status", "what are you", "routines"):
+        assert not is_status(text), text
+    assert is_routines("Routines") and not is_routines("add routines to the app")
+    assert is_notes("what do you remember?") and not is_notes("what do you remember about the cart")
+
+
+async def test_a_changed_message_reaches_whoever_got_it(department, workspace, backend):
+    rt, _ = make_runtime(department, {}, backend=backend)
+    async with connected(rt):
+        await workspace.say("Build a shop in red", "1.0")
+        await workspace.say("With a cart", "1.1", thread="1.0")
+        await workspace.change("1.0", "Build a shop in red", "Build a shop in blue")
+        await workspace.change("1.0", "Build a shop in red", "Build a shop in blue")  # Slack says it again
+        await workspace.change("1.1", "With a cart", "With two carts", thread="1.0")
+        await workspace.change("1.1", "With two carts", None, thread="1.0")
+        await workspace.change("1.1", "With two carts", "With two carts", thread="1.0")  # only a preview was added
+        await workspace.change("7.0", "Never seen", "Still not for us", channel="C1")
+        await workspace.change("1.0", "Build a shop in red", "x", bot_id="B1")
+        [request] = (await backend.records.overview()).requests
+        boss = await backend.records.first_manager(request.id)
+        said = [message.text for message in await backend.records.messages([request.id]) if message.recipient == boss.id]
+    assert len(said) == 4, said
+    assert "It now says:\n\nBuild a shop in blue" in said[1] and "Before, it said:\n\nBuild a shop in red" in said[1]
+    assert "With two carts" in said[2] and "deleted an earlier message" in said[3]
+    assert workspace.texts("1.0") == [], "the person sees nothing new"
+
+
+async def test_what_is_over_does_not_start_again_because_of_a_typo(department, workspace, backend):
+    async def manager(request, call):
+        await call("update_plan", markdown=DONE)
+        return await call("finish", status="done", summary="Built.")
+
+    rt, harness = make_runtime(department, {"manager": manager}, backend=backend)
+    async with running(rt, ["manager"]), connected(rt):
+        await workspace.say("Biuld a shop", "1.0")
+        await workspace.until(lambda: workspace.reactions == {"1.0": ["white_check_mark"]})
+        await workspace.change("1.0", "Biuld a shop", "Build a shop")
+        await workspace.change("1.0", "Build a shop", None)
+        [request] = (await backend.records.overview()).requests
+        assert request.status == "done" and await backend.records.messages([request.id]) == []
+
+
+async def test_deleting_the_message_that_started_the_work_stops_it(department, workspace, backend):
+    rt, _ = make_runtime(department, {}, backend=backend)
+    async with connected(rt):
+        await workspace.say("Build a shop", "1.0")
+        await workspace.change("1.0", "Build a shop", None)
+        await workspace.say("Build a zoo", "2.0")
+        await workspace.change("2.0", "Build a zoo", "stop")
+        assert {request.status for request in (await backend.records.overview()).requests} == {"stopped"}
+    assert workspace.texts("1.0")[0].startswith("You deleted the message that started this, so I stopped.")
+    assert workspace.texts("2.0")[0].startswith("Stopped.")
+
+
+async def test_a_mention_that_was_forgotten_and_added_later_starts_the_request(department, workspace):
+    rt, _ = make_runtime(department, {})
+    async with connected(rt):
+        await workspace.say("Build a shop", "1.0", channel="C1")
+        await workspace.change("1.0", "Build a shop", "<@UBOT> Build a shop", channel="C1")
+    assert [request.text for request in (await rt.records.overview()).requests] == ["Build a shop"]

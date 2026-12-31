@@ -18,6 +18,8 @@ alter table requests add column if not exists resumed_by text;
 alter table requests add column if not exists thread jsonb;
 create index if not exists requests_thread_open on requests (created_at) where thread @> '{"is_open": true}';
 
+alter table requests add column if not exists time_zone text;
+
 create table if not exists goals (
     number integer primary key generated always as identity,
     text text not null,
@@ -135,6 +137,34 @@ alter table messages add column if not exists options jsonb not null default '[]
 create index if not exists messages_request_id on messages (request_id, created_at);
 create index if not exists messages_unread on messages (recipient) where read_at is null;
 create index if not exists messages_unsent on messages (created_at) where sent_at is null;
+
+-- What an agent attached to a message for the person.
+create table if not exists sent_files (
+    message_id text not null references messages,
+    position integer not null,
+    name text not null,
+    content bytea not null,
+    primary key (message_id, position)
+);
+
+create table if not exists routines (
+    name text primary key,
+    request text not null,
+    times jsonb not null,
+    days jsonb not null,
+    on_day date,
+    time_zone text not null,
+    target text not null,
+    conversation text not null,
+    next_at timestamptz not null,
+    last_request text
+);
+
+create table if not exists notes (
+    number integer primary key generated always as identity,
+    text text not null,
+    created_at timestamptz not null default now()
+);
 
 -- json, not jsonb: entries are kept as Claude wrote them, and jsonb refuses some text that tool output can hold.
 create table if not exists session_entries (

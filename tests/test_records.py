@@ -398,7 +398,7 @@ async def test_mail_that_a_worker_got_too_late_is_its_next_task(records):
 async def test_a_database_from_an_earlier_version_is_brought_up_to_date(database):
     records = await open_records(database, "vd_demo")
     await records.create_request("x", BOSS, Task(BOSS.id, "x"))
-    await records.pool.execute("drop table runs; drop table messages; alter table requests drop column conversation")
+    await records.pool.execute("drop table runs; drop table sent_files, messages; alter table requests drop column conversation")
     await records.pool.execute("comment on schema vd_demo is null")
     await records.aclose()
     records = await open_records(database, "vd_demo")
@@ -895,6 +895,8 @@ async def test_a_database_from_before_the_backlog_gets_what_it_lacks(database):
         "alter table requests drop column is_stopped, drop column stops, drop column resumed_by, drop column thread",
         "alter table agents drop column steps",
         "alter table messages drop column options",
+        "drop table sent_files, routines, notes",
+        "alter table requests drop column time_zone",
         "alter table runs drop constraint runs_result_check",
         "alter table runs add constraint runs_result_check check (result in ('done', 'blocked', 'failed', 'crashed'))",
         "comment on schema vd_demo is 'an older version'",

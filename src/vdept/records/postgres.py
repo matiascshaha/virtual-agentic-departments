@@ -34,10 +34,12 @@ from .base import (
     MainFailure,
     Member,
     Message,
+    Note,
     Overview,
     Place,
     Pull,
     Request,
+    Routine,
     Run,
     RunResult,
     Status,
@@ -59,13 +61,14 @@ PULL = "url, agent_id, repo, number, branch, commit, status, is_held, told, fail
 TASK = "id, agent_id, instructions, details, status, result, sent_at is not null as is_sent, finished_at is not null as is_finished, tries"
 MESSAGE = (
     "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read, created_at, "
-    "options"
+    "options, (select coalesce(jsonb_agg(f.name order by f.position), '[]') from sent_files f where f.message_id = messages.id) as files"
 )
 RUN = """id, agent_id, task_id, role, version, about, machine, started_at, result, error, cost_usd::float8 as cost_usd,
     max_usd::float8 as max_usd, max_seconds::float8 as max_seconds,
     case when result is null or ended_at is not null then extract(epoch from coalesce(ended_at, now()) - started_at)::float8 end as seconds"""
 
 GOAL = "number, text, conversation, request_id"
+ROUTINE = "name, request, times, days, on_day as on, time_zone, target, conversation, next_at, last_request"
 STOPS_AT_LIMIT = "(by_itself and (asked_at is null or asked_at < date_trunc('day', now() at time zone $1) at time zone $1))"
 
 
@@ -81,11 +84,16 @@ def _agent(row: asyncpg.Record) -> Agent:
 
 
 def _message(row: asyncpg.Record) -> Message:
-    return Message(**{**dict(row), "options": json.loads(row["options"])})
+    files = [File(str(number), name) for number, name in enumerate(json.loads(row["files"]))]
+    return Message(**{**dict(row), "options": json.loads(row["options"]), "files": files})
 
 
 def _task(row: Mapping[str, Any]) -> Task:
     return Task(**{**dict(row), "details": json.loads(row["details"])})
+
+
+def _routine(row: asyncpg.Record) -> Routine:
+    return Routine(**{**dict(row), "times": json.loads(row["times"]), "days": json.loads(row["days"])})
 
 
 def _pull(row: asyncpg.Record) -> Pull:
@@ -96,9 +104,20 @@ class PostgresRecords:
     def __init__(self, pool: asyncpg.Pool, lock_seconds: float = LOCK_SECONDS):
         self.pool, self.lock_seconds = pool, lock_seconds
 
-    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None, by_itself: bool = False) -> bool:
+    async def create_request(
+        self,
+        text: str,
+        manager: Agent,
+        task: Task,
+        conversation: str | None = None,
+        by_itself: bool = False,
+        time_zone: str | None = None,
+    ) -> bool:
         async with self._changing() as db:
-            return await _create_request(db, text, manager, task, conversation, by_itself)
+            return await _create_request(db, text, manager, task, conversation, by_itself, time_zone)
+
+    async def time_zone(self, request_id: str) -> str | None:
+        return await self.pool.fetchval("select time_zone from requests where id = $1", request_id)
 
     async def latest_request(self, conversation: str) -> str | None:
         return await self.pool.fetchval("select id from requests where conversation = $1 order by created_at desc limit 1", conversation)
@@ -176,6 +195,61 @@ class PostgresRecords:
 
     async def file_content(self, conversation: str, file_id: str) -> bytes:
         return await self.pool.fetchval("select content from files where conversation = $1 and id = $2", conversation, file_id)
+
+    async def message_files(self, message_id: str) -> list[File]:
+        rows = await self.pool.fetch("select position, name, content from sent_files where message_id = $1 order by position", message_id)
+        return [File(str(row["position"]), row["name"], row["content"]) for row in rows]
+
+    async def save_routine(self, routine: Routine) -> None:
+        await self.pool.execute(
+            """insert into routines (name, request, times, days, on_day, time_zone, target, conversation, next_at)
+               values ($1, $2, $3::jsonb, $4::jsonb, $5, $6, $7, $8, $9)
+               on conflict (name) do update set request = excluded.request, times = excluded.times, days = excluded.days,
+                   on_day = excluded.on_day, time_zone = excluded.time_zone, target = excluded.target,
+                   conversation = excluded.conversation, next_at = excluded.next_at""",
+            routine.name,
+            routine.request,
+            json.dumps(routine.times),
+            json.dumps(routine.days),
+            routine.on,
+            routine.time_zone,
+            routine.target,
+            routine.conversation,
+            routine.next_at,
+        )
+
+    async def routines(self) -> list[Routine]:
+        return [_routine(row) for row in await self.pool.fetch(f"select {ROUTINE} from routines order by next_at, name")]
+
+    async def remove_routine(self, name: str) -> bool:
+        return bool(await self.pool.fetchval("delete from routines where name = $1 returning true", name))
+
+    async def pass_routine(self, routine: Routine, next_at: datetime | None, run: tuple[Agent, Task] | None) -> bool:
+        which, this = "where name = $1 and next_at = $2 returning true", (routine.name, routine.next_at)
+        async with self._changing() as db:
+            if next_at is None:
+                is_ours = await db.fetchval(f"delete from routines {which}", *this)
+            else:
+                request_id = run[0].request_id if run else routine.last_request
+                is_ours = await db.fetchval(f"update routines set next_at = $3, last_request = $4 {which}", *this, next_at, request_id)
+            if is_ours and run:
+                manager, task = run
+                text, zone = task.instructions, routine.time_zone
+                await _create_request(db, text, manager, task, routine.conversation, by_itself=True, time_zone=zone)
+            return bool(is_ours)
+
+    async def save_note(self, text: str, number: int | None = None) -> Note | None:
+        if number is None:
+            row = await self.pool.fetchrow("insert into notes (text) values ($1) returning number, text", text)
+        else:
+            row = await self.pool.fetchrow("update notes set text = $1 where number = $2 returning number, text", text, number)
+        return row and Note(**dict(row))
+
+    async def notes(self) -> list[Note]:
+        return [Note(**dict(row)) for row in await self.pool.fetch("select number, text from notes order by number")]
+
+    async def remove_note(self, number: int) -> bool:
+        return bool(await self.pool.fetchval("delete from notes where number = $1 returning true", number))
 
     async def latest_dated(self, prefix: str) -> str | None:
         return await self.pool.fetchval("select id from requests where id like $1 order by id desc limit 1", f"{prefix}-____-__-__")
@@ -777,13 +851,23 @@ class PostgresRecords:
         await self.pool.close()
 
 
-async def _create_request(db: asyncpg.Connection, text: str, manager: Agent, task: Task, conversation: str | None, by_itself: bool) -> bool:
+async def _create_request(
+    db: asyncpg.Connection,
+    text: str,
+    manager: Agent,
+    task: Task,
+    conversation: str | None,
+    by_itself: bool,
+    time_zone: str | None = None,
+) -> bool:
     is_new = await db.fetchval(
-        "insert into requests (id, text, conversation, by_itself) values ($1, $2, $3, $4) on conflict (id) do nothing returning true",
+        """insert into requests (id, text, conversation, by_itself, time_zone) values ($1, $2, $3, $4, $5)
+           on conflict (id) do nothing returning true""",
         manager.request_id,
         text,
         conversation,
         by_itself,
+        time_zone,
     )
     if is_new:
         await _add(db, manager, task)
@@ -835,6 +919,14 @@ async def _add_message(db: asyncpg.Connection, message: Message) -> None:
         message.expects_reply,
         json.dumps(message.options),
     )
+    for position, file in enumerate(message.files):
+        await db.execute(
+            "insert into sent_files (message_id, position, name, content) values ($1, $2, $3, $4)",
+            message.id,
+            position,
+            file.name,
+            file.content,
+        )
 
 
 async def _mark_read(db: asyncpg.Connection, message_ids: list[str]) -> None:

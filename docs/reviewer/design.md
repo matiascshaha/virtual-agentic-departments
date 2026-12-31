@@ -60,8 +60,14 @@ cannot hide code: the diff is taken before the checkout. Text of the pull reques
 
 **Risk.** One question puts the change in a tier from `.github/RISK.md`. On a Low change a second one can still ask for a person. `trusted_authors` and
 `most_people` in project.yaml set whose changes can pass without a person, and the most people that a change needs.
+Commits by GitHub's account `claude`, which Claude Code uses, count as those of the person who opened the pull request ([D87](../design.md#d87)).
 
 **The two checks.** `vd/review` says whether the review passed, and `vd/approval` whether enough people approved.
+
+**Open and closed.** One of the reviewer's threads is closed for `vd/review` once it has a second comment: "Fixed in" by the reviewer, or anybody's reason.
+VD's other agents take "Fixed in" as closed too, so it wakes no worker and holds no merge of VD's.
+GitHub still shows it as unresolved, because it lets only an App that can change code [resolve a thread](https://github.com/orgs/community/discussions/44650).
+Where the repo's branch rules ask for resolved conversations, the author resolves it.
 
 **Rounds.** Each new commit is a round. After the third, the sessions get what is new since the last one, and look only at that.
 

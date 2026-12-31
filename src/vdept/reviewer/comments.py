@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import Counter
 
-from ..github import Thread
 from .pulls import NewComment
 from .review.diff_lines import DiffLine, closest
 from .review.findings import WORST_FIRST, Finding, Kind, Severity
@@ -12,7 +11,6 @@ from .review.logic import ChangeReview
 
 MAX_ROUNDS = 3
 BADGES = {Severity.IMPORTANT: "🔴 **Important**", Severity.NIT: "🟡 **Nit**", Severity.PRE_EXISTING: "🟣 **Pre-existing**"}
-FIXED = "Fixed in "
 STEP_BACK = (
     f"**This change has had {MAX_ROUNDS} rounds of review.** Before pushing another fix, step back and reconsider the "
     "approach. Problems that keep coming back usually mean the design has to change, not one more line. "
@@ -37,10 +35,6 @@ def comment_on(finding: Finding, lines: list[DiffLine], files: list[str]) -> New
         return NewComment(path=place.path, line=place.line, side=place.side, text=finding_comment(finding, place))
     file = finding.file if finding.file in files else files[0]
     return NewComment(path=file, line=None, side="RIGHT", text=finding_comment(finding))
-
-
-def was_fixed(thread: Thread, me: str) -> bool:
-    return any(comment.author == me and comment.text.startswith(FIXED) for comment in thread.comments[1:])
 
 
 def summary(review: ChangeReview, still_open: int, round_number: int, commit: str, spent_usd: float) -> str:

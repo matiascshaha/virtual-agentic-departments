@@ -51,7 +51,7 @@ async def merge_when_ready(rt: Runtime, repo: str, pull: Pull, author: Agent, ac
 async def _has_to_wait(rt: Runtime, pull: Pull, author: Agent, activity: PullActivity) -> bool:
     if pull.is_held or activity.is_draft or activity.head != pull.commit or activity.has_conflict or activity.failing or activity.running:
         return True
-    if any(thread.is_open and FROM_US not in thread.comments[-1].text for thread in activity.threads):
+    if any(thread.is_unanswered for thread in activity.threads):
         return True
     if author.role in rt.registry.managers():
         return author.status != "done" and await rt.backend.bus.has_messages(rt.names.mailbox(author.id))

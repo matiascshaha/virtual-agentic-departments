@@ -814,7 +814,7 @@ GitHub workflow that agent-commons shares. This repo has that workflow, started 
 **The backlog and the daily limit (R61, R62) are built, but have not run for real yet.** A goal cannot wait for another
 goal, agents cannot add goals, and the list is not on the live page. Changing the limit takes a restart.
 
-**The reviewer (R40) is built, but has not reviewed a real pull request yet.** With `merged_by: vd`, VD does not know about it: it waits for a
+**The reviewer (R40) is built, but has not posted on a pull request yet.** A trial on three merged ones is in [its requirements](reviewer/requirements.md#risks). With `merged_by: vd`, VD does not know about it: it waits for a
 check that runs or failed, but can merge before the reviewer has shown its first one. [How it works](reviewer/design.md).
 
 **The Slack channel has met a real workspace only through direct messages (R31).** It connects one workspace,

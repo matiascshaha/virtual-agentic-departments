@@ -690,6 +690,7 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    or VD does if you [turn that on](#let-vd-merge). A [reviewer](#the-reviewer) can check it first. `vd status` lists the pull requests that wait. About once a minute, VD looks at each
    one. The worker that built it is told about failing checks, conflicts with main and comments, and fixes them with its memory,
    also when it had finished. After 3 fixes in a row that did not help, its manager decides.
+   For a change that the first manager made itself, you do: it asks you, and makes one more fix after each answer.
    A repo that is not on GitHub has no pull requests: there, the runner merges a change into main as soon as it passes.
 5. The manager hears when each piece is merged. When all of them are, `check_criteria` runs on main, and the manager reports done:
    to its parent manager, or to you.

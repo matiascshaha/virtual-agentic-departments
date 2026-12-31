@@ -512,6 +512,15 @@ repo it listens only to people who can write there, and to bots that were instal
 had finished goes on with its memory. After 3 fixes in a row that did not help, the manager is told that it is stuck;
 a person's comment starts the count again. The manager also hears when it is merged or closed.
 
+**A manager hears about its own pull request itself**, also when it is below another manager. When its own is stuck, the one above it
+is told, or the first manager itself, which has to ask the person. `open_pull_request` then takes one more fix after each answer, and no
+more, so it cannot go on spending by itself.
+
+**Work that was pushed but not handed in is not forgotten.** A task can end as blocked, or a try can fail after it pushed. The next try
+or assigned task on that branch counts that work as its own change, also when the agent finds nothing left to do, so it is checked,
+reviewed and gets its pull request. A message to an agent that had finished can be just a question, so its answer hands in nothing
+old: the report says that the work is there.
+
 **A manager splits work when that is faster (R22).** What a split saves is the time of all pieces together, minus the
 longest one. What it costs is a brief, a worker that reads the repo from the start, and a review for each piece: about 3 minutes. So
 small pieces are put together until there are no more than places for workers. How to decide it is in the `parallelize-agents` skill, so that agents outside
@@ -587,7 +596,8 @@ the code, and the other tried its Together case only by hand. The instructions n
 A `run` item is a command that must pass within 30 minutes. A `review` item passes only when the
 manager ticks it. `check_criteria` checks out the latest main, runs the commands, then
 resets the clones so files the checks create are never pushed. `finish(done)`
-refuses unless the criteria pass (R33) and every pull request of the scope is merged or closed.
+refuses unless every pull request of the scope is merged or closed and the criteria pass (R33). It looks at the pull requests first, so
+the criteria run on a main that has all of them. One that was closed without the manager hearing it makes it refuse once, and says so.
 
 ## 7. One folder is built into images and run on Kubernetes
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 from ..messages.envelope import Envelope
 from ..records.base import PERSON, Agent, Message, Task
 from .criteria import check_criteria
+from .pull_news import waits_for_answer
 from .pull_requests import open_pulls
 from .shared import Outcome, Runtime, Turn, log
 
@@ -28,8 +29,11 @@ async def has_something_coming(rt: Runtime, me: Agent) -> bool:
     # Its agent could not fix what was found on it, and reported that. One that this manager let through is as good as it gets.
     stuck = {member.agent.id for member in team if member.agent.status == "blocked"}
     pulls = await open_pulls(rt, me.request_id, me.id, *(member.agent.id for member in team))
-    if any(not pull.is_held and not (pull.has_passed and pull.agent_id in stuck) for pull in pulls):
-        return True
+    for pull in pulls:
+        if pull.is_held or (pull.has_passed and pull.agent_id in stuck):
+            continue
+        if pull.agent_id != me.id or not await waits_for_answer(rt, me, pull):
+            return True
     messages = await rt.records.messages([me.request_id])
     for other in _asked(messages, me.id, {member.agent.id: member.agent.status != "done" for member in team}):
         agent = await rt.records.get_agent(other)  # None for the person

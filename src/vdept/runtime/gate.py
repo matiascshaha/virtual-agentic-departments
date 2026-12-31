@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 
 from ..git import CommandResult, Git, conflicts_with_main, discard_leftovers, has_unmerged_work, merge_main, run
 from ..harness.base import HarnessRequest, HarnessResult
-from ..records.base import Task
+from ..records.base import GITHUB, Task
 from .code_review import Problem, Review, describe_change, instructions_for, review_change, reviewed_until, standard_file, suggestions
 from .pauses import run_through_limits
 from .shared import CHECK_SCRIPT, WHAT_IT_RUNS, Outcome, Turn
@@ -73,7 +73,32 @@ async def starting_points(turn: Turn) -> dict[str, str]:
         if name in before and await git.contains(before[name]):
             if await has_unmerged_work(git, turn.me.branch, turn.rt.repo(name).branch):
                 points[name] = before[name]
+        elif not _is_message(turn.task) and (start := await not_handed_in(turn, name)):
+            points[name] = start
     return points
+
+
+def _is_message(task: Task) -> bool:
+    """Whether an agent or the person wrote to an agent that had finished, which can be a question. Then only what it changes now is
+    handed in. In a second try, what the first one pushed can be on the branch already, so that is handed in too."""
+    return task.details.get("from", GITHUB) != GITHUB and task.tries <= 1
+
+
+async def not_handed_in(turn: Turn, repo: str) -> str | None:
+    """Where the work starts that is on the agent's branch, and that was never handed in: an earlier task or try ended before that.
+    None when there is no such work."""
+    git, branch, main = turn.repos[repo], turn.me.branch, turn.rt.repo(repo).branch
+    if not await has_unmerged_work(git, branch, main):
+        return None
+    pushed = await git.commit_at(f"origin/{branch}")
+    handed_in = [p.commit for p in await turn.rt.records.pulls(turn.me.request_id) if (p.repo, p.branch) == (repo, branch)]
+    if pushed in handed_in:
+        return None
+    for commit in reversed(handed_in):
+        if await git.contains(commit, pushed):
+            return commit
+    base = await git("merge-base", f"origin/{main}", pushed, check=False)
+    return base.output.strip() if base.ok else None
 
 
 async def changed_repos(turn: Turn) -> list[str]:

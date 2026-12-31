@@ -66,6 +66,7 @@ async def test_a_change_with_a_problem_goes_back_to_its_worker_until_the_review_
     assert "<task>\nAdd refunds" in first and "+refunds" in first and "repos/backend/refunds1.txt" in first
     assert "repos/backend/refunds2.txt" in second, "the work it left uncommitted is reviewed too"
     assert "<earlier_problems>" not in first and "There is no refund endpoint." in second.split("<earlier_problems>")[1]
+    assert "blocks now only when the software does something wrong" in second and "blocks now only" not in first
     assert "<worker_reply>" not in first and "<worker_reply>\nrun 2\n</worker_reply>" in second, "the next review hears the writer"
     assert all(q.cwd == runs[0].cwd and "cannot edit anything" in q.system_prompt for q in asked)
 

@@ -363,12 +363,26 @@ skills:
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/code-standard/skills/code-standard
 ```
 
-A new department's manager also starts with two more skills: `requirements-doc`, for the project's `requirements.md` (R60), and
-`test-plan`, for the cases that must be tested (R59). An older department adds these links to its manager's file:
+A new department's manager also starts with three more skills: `requirements-doc`, for the project's `requirements.md` (R60),
+`test-plan`, for the cases that must be tested (R59), and `parallelize-agents`, for when to split work between workers and how (R22). An
+older department adds these links to its manager's file. For the last one it also copies the part "Aim to finish sooner" from the
+[new manager's file](src/vdept/templates/department/agents/manager.md), which says when to open it:
 
 ```yaml
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/requirements-doc/skills/requirements-doc
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/test-plan/skills/test-plan
+  - https://github.com/matiascshaha/agent-commons/tree/main/plugins/parallelize-agents/skills/parallelize-agents
+```
+
+A new department's manager and worker also start with Anthropic's
+[`frontend-design`](https://github.com/anthropics/skills/tree/main/skills/frontend-design) skill, for pages and screens that do not
+look like a template. The manager decides the look once, in its plan, and the workers keep to it. The skill says to confirm the subject
+with the client; the agents' files tell them to choose instead, and to say what they chose. An older department adds the link to
+both files, and copies "When people will see the result" from the [new manager's file](src/vdept/templates/department/agents/manager.md)
+and "Design what people will see" from the [new worker's file](src/vdept/templates/department/agents/worker.md):
+
+```yaml
+  - https://github.com/anthropics/skills/tree/main/skills/frontend-design
 ```
 
 The first `vd` command that sees a link records its exact commit in `vd.lock`. Keep that file in git:
@@ -657,7 +671,7 @@ is copied in within `refreshInterval`, and the agents pick it up when their pods
    A repo's hooks, permissions, MCP servers and skills stay off. If you set `--workdir`, pick a folder with no `CLAUDE.md` in it or
    above it: agents would follow that one too, and miss each repo's `AGENTS.md`.
    When several pieces of work must do something the same way, such as the shape of API errors, the manager decides it first and
-   writes it in its plan. It is then added to the repo's own instructions, so later requests follow it too (R38).
+   writes it in its plan. One that it adds later is sent to every worker at work. It is then added to the repo's own instructions, so later requests follow it too (R38).
    Before a change is reported done, the runner merges the latest main into it and runs each changed repo's `scripts/check.sh`
    itself, as it is on main (R53), and the code standard's checks (R38).
    A worker is asked to read its own change once before that. Files that tools leave behind, such as `__pycache__`, are never committed.

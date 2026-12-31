@@ -78,7 +78,11 @@ correct it while it works.
 ### How many agents at once
 
 `limits.max_agents` in `project.yaml` says how many agents work at the same time, over all requests and machines (default 6). It is the
-only number to change on your own machine; on Kubernetes, also raise the role's most copies in `values.yaml`. One place is always left for managers, so at most 5 of the 6 are workers. More work waits its turn.
+only number to change on your own machine; on Kubernetes, also raise the role's `maxReplicas` in `values.yaml` if that file exists already. One place is always left for managers, so at most 5 of the 6 are workers. More work waits its turn.
+
+For 20 workers at once, set `max_agents: 21`. One manager can have 10 agents out at a time (`limits.max_reports`), so raise that to 20 too if one request
+should keep them all busy, or let several requests run at once (`at_once` in the [backlog](#backlog)). The [daily limit](#daily-limit) counts
+all of them: at $6 to $8 an hour for a busy worker at API prices, 20 of them reach $20 in under 10 minutes.
 
 Raise it when work is often waiting, and one step at a time. The usage limit of your Claude plan is what you reach first: check
 `vd status` for a pause. At the limit all agents pause, you get one message with the time it resets, and they go on by themselves with nothing lost.
@@ -508,7 +512,7 @@ starts at `minReplicas: 1`, any other at 0: KEDA starts a copy when a message ar
 seconds to a minute, and stops it after `cooldownSeconds` without one. Managers are always on by
 default and workers are not. Changing `always_on` resets that agent's
 `minReplicas` the next time you run `vd generate`, which prints the change. Until then, a `minReplicas`
-you set yourself is kept. `maxReplicas` starts at 3 for workers and 1 for the others.
+you set yourself is kept. `maxReplicas` starts at `max_agents` minus one for workers, and at 1 for the others.
 
 More than one copy of a manager helps only when there are separate requests or scopes, because one copy
 at a time is a given manager and handles its messages in order. KEDA counts messages, not managers, so

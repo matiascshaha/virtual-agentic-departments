@@ -134,6 +134,24 @@ async def test_the_number_holds_over_requests_and_machines(department, backend):
     assert everyone.most == 4 and workers.most == 3, "one place is left for managers"
 
 
+async def test_one_manager_keeps_twenty_workers_busy(department, backend):
+    limits(department, max_agents=21, max_reports=20)
+    workers, may_finish = AtOnce(), asyncio.Event()
+
+    async def worker(request, call):
+        with workers():
+            await may_finish.wait()
+            return await call("finish_task", status="done", summary="ok")
+
+    plan = a_manager(*({"task": f"part {i}", "name": f"w{i}"} for i in range(20)))
+    rt, _ = make_runtime(department, {"manager": plan, "worker": worker}, backend)
+    async with all_running(rt):
+        request_id = await send_request(backend, rt.names, "manager", "x")
+        await until_most(workers, 20)
+        may_finish.set()
+        await until_done(rt, request_id)
+
+
 async def test_a_worker_that_waits_for_its_manager_gets_its_answer_while_tasks_queue(department, backend):
     limits(department, max_agents=2)
     replies, finished = [], []

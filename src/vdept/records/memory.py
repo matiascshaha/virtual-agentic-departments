@@ -40,6 +40,7 @@ from .base import (
     TooManyOpen,
     has_place_for_task,
     has_place_for_turn,
+    note_for_manager,
     which_limit,
 )
 
@@ -124,7 +125,12 @@ class MemoryRecords:
         if stop.is_stopped:
             for task in self._tasks.values():
                 agent = self._agents[task.agent_id]
-                if agent.request_id == request_id and agent.role not in managers and not task.is_finished:
+                if agent.request_id != request_id or agent.manager_id is None or task.is_finished:
+                    continue
+                if agent.role in managers:
+                    if task.status == "working":  # one that has not begun has its task still on its way
+                        task.status, task.result, agent.status = "blocked", STOPPED, "blocked"
+                else:
                     task.status, task.result, task.is_finished, task.is_sent = "blocked", STOPPED, True, True
                     task.details["stopped"], agent.status = True, "blocked"
                     self._resend.pop(task.id, None)
@@ -329,14 +335,20 @@ class MemoryRecords:
             if self._is_stopped(message.request_id):
                 stop = self._stops[message.request_id]
                 stop.is_stopped, stop.resumed_by = False, message.id
+                boss = await self.first_manager(message.request_id)
+                if message.recipient != boss.id:  # a running manager sends it within seconds
+                    self._save(note_for_manager(message, boss.id))
         return self._deliver(message)
 
     def _has_open_task(self, agent_id: str) -> bool:
         return any(not task.is_finished for task in self._tasks_of(agent_id))
 
-    def _deliver(self, message: Message) -> Task | Message:
+    def _save(self, message: Message) -> None:
         self._messages[message.id] = replace(message, created_at=datetime.now(UTC))
         self._created[message.id] = time.monotonic()
+
+    def _deliver(self, message: Message) -> Task | Message:
+        self._save(message)
         agent = self._agents.get(message.recipient)
         # A manager without an open task that is still "working" is about to close, and finds the message then.
         if agent is None or agent.status == "working" or self._has_open_task(agent.id):
@@ -429,7 +441,7 @@ class MemoryRecords:
 
     async def start_task(self, lock: Lock, task_id: str, most: int) -> Task | None:
         agent, task = self._check(lock), self._tasks[task_id]
-        first = next(each for each in self._tasks_of(agent.id) if not each.is_finished)
+        first = next((each for each in self._tasks_of(agent.id) if not each.is_finished), None)  # none: stopped just now
         if first is not task or not has_place_for_task(task, [other for other in self._at_work() if other.id != agent.id], most):
             return None
         self._places[agent.id] = "task"

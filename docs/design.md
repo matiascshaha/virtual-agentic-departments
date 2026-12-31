@@ -161,11 +161,12 @@ When the app is declared as an agent, VD also tells Slack the state of each thre
 **A person stops a request (R68)** with the button on that message, the word "stop" in its thread, or `vd stop`. This does not
 go through an agent:
 
-- **Everything ends in one step in the records:** the open tasks of its workers and lower managers end as blocked, and nothing new can start.
+- **Everything ends in one step in the records:** the open tasks of its workers end as blocked, a lower manager is blocked until its manager
+  writes to it, and nothing new can start.
   The machines ask every 2 seconds whether their request was stopped. If so, they cut Claude off and push what is there.
 - **Its first manager keeps its scope open, but gets no turn.** Mail for it waits, and VD leaves the request's pull requests alone.
 - **It goes on when a person writes to it.** The manager then hears that the work was stopped, which tasks were cut off and what the
-  person wrote. Mail from before the stop comes with a warning that it may be out of date.
+  person wrote, also when they wrote to another of its agents. Mail from before the stop comes with a warning that it may be out of date.
 
 **What reaches the person is short (R69).** The agents' prompts say how to write. Besides that, `message_human` and `finish` send a
 text back once when it holds VD's ids or more than 200 words. Once, because the person can have asked for just that. A question

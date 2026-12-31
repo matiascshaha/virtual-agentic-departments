@@ -307,7 +307,10 @@ class ManagerAtWork:
                 return False
         me, task = await records.get_agent(self.id), await records.latest_task(self.id)
         stop = await records.stopped(me.request_id)
-        if stop.is_stopped:  # just now. The message waits, sent anew so that this does not count as a try
+        if stop.is_stopped and delivery.num_delivered > 1:  # just now. The message waits, and stays one that was tried before
+            await delivery.nak(delay=rt.poll_timeout)
+            return False
+        if stop.is_stopped:  # sent anew, so that this does not count as a try
             await rt.send(rt.names.mailbox(self.id), env)
             await delivery.ack()
             return False

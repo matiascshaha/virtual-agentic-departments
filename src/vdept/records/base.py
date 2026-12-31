@@ -191,6 +191,16 @@ class File:
     content: bytes = b""
 
 
+def note_for_manager(message: Message, manager_id: str) -> Message:
+    """What the first manager hears when the person makes a stopped request go on by writing to another of its agents."""
+    text = f"(They wrote this to agent {message.recipient}, which sees to it. The rest of the work is yours.)\n\n{message.text}"
+    return Message(message.request_id, PERSON, manager_id, text, id=note_id(message.id))
+
+
+def note_id(message_id: str) -> str:
+    return f"{message_id}-for-the-manager"
+
+
 @dataclass
 class Stop:
     """Whether a person stopped a request (R68)."""
@@ -299,10 +309,11 @@ class Records(Protocol):
     async def set_conversation(self, request_id: str, conversation: str) -> None:
         """Where a request goes on, when it did not start from a person's message."""
 
-    # Stop (R68). What a person writes to a stopped request makes it go on, in ``add_message``.
+    # Stop (R68). What a person writes to a stopped request makes it go on, in ``add_message``, and its first
+    # manager always hears of it.
     async def stop(self, request_id: str, managers: Collection[str], is_late: bool = False) -> bool:
-        """End the open tasks of the request's workers as blocked, and let nobody start on it. The machines at work see it and cut their
-        runs off. False when it was done or stopped already. ``is_late`` only ends tasks that were given out just before the stop, and
+        """End the open tasks of the request's workers as blocked, and let nobody start on it. A lower manager keeps its scope, blocked until
+        its manager writes to it. The machines at work see it and cut their runs off. False when it was done or stopped already. ``is_late`` only ends tasks that were given out just before the stop, and
         does nothing when the person wrote again since."""
 
     async def stopped(self, request_id: str) -> Stop: ...

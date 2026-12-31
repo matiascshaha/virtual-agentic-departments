@@ -106,6 +106,12 @@ async def test_a_task_that_should_end_blocked_ends_at_once():
     assert not sent
 
 
+async def test_what_was_said_before_an_empty_summary_is_the_report():
+    talk = conversation([], [])
+    await talk.read(message("human.question", "It is 42"))
+    assert await talk.read(message("task.done", "")) == "done" and talk.report == "It is 42"
+
+
 async def test_follow_ups_go_to_the_request_one_by_one():
     sent = []
     talk = conversation([], sent, follow_ups=["and this"])

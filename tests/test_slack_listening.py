@@ -634,6 +634,76 @@ async def test_what_vd_does_by_itself_needs_no_judgment(department, workspace, b
         assert [goal.text for goal in await here.rt.records.goals()] == ["Faster cart"]
 
 
+async def test_what_vd_does_by_itself_stays_that_under_a_message_that_was_passed_on(department, workspace, backend):
+    rules = {"Cart": ("start",), "the blue": ("thread", "Cart"), "I mean": ("same", 1), "hm": ("unsure",)}
+    async with office(department, workspace, backend, rules) as here:
+        await here.say("Cart: which colour?")
+        await until(here.requests)
+        await here.quiet()
+        blue = await here.say("the blue one")
+        await here.say("I mean the dark one")
+        await until(lambda: here.told("Cart: which colour?"), lambda told: len(told) == 2)
+        await here.say("hm", thread=blue)
+        await workspace.until(lambda: any("Is this about" in text for text in here.under(blue)))
+        before = len(here.under(blue))
+        await here.say("status", thread=blue)
+        await workspace.until(lambda: len(here.under(blue)) == before + 1)
+        await here.say("backlog: Faster cart", thread=blue)
+        await workspace.until(lambda: len(here.under(blue)) == before + 2)
+        await here.say("!listen off", thread=blue)
+        await until(lambda: here.slack.listener.is_on(C), lambda is_on: not is_on)
+        await here.quiet()
+        assert len(await here.requests()) == 1 and len(await here.told("Cart: which colour?")) == 2
+        assert [goal.text for goal in await here.rt.records.goals()] == ["Faster cart"]
+
+
+async def test_a_manager_that_has_no_copy_while_it_is_idle_is_woken(department, workspace, backend):
+    rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
+    rt.harness.answers = Judge({"cart": ("start",)})
+    notices = rt.names.mail_notices("manager")
+    async with connected(rt) as slack_:
+        here = Office(rt, slack_, workspace, rt.harness.answers)
+        on = await here.say("<@UBOT> !listen")
+        await workspace.until(lambda: workspace.texts(on) == [ON])
+        cart = await here.say("The cart is broken")
+        await until(lambda: rt.backend.bus.has_messages(notices))
+        async with running(rt, ["manager"]):
+            await workspace.until(lambda: here.under(cart) == ["Did that."])
+            await until(lambda: rt.backend.bus.has_messages(notices), lambda has_any: not has_any)
+
+
+@pytest.mark.parametrize("backend", ["memory"], indirect=True)
+async def test_trouble_with_the_records_does_not_end_the_channel(department, workspace, backend, monkeypatch):
+    async with office(department, workspace, backend, {"cart": ("start",)}) as here:
+        here.judge.fail = [ValueError("nonsense")] * 5
+        keep, failed = here.slack.listener._keep, []
+
+        async def down(*about):
+            if "commands" in about[1] and not failed:
+                failed.append(about)
+                raise ConnectionError("the records are down")
+            return await keep(*about)
+
+        monkeypatch.setattr(here.slack.listener, "_keep", down)
+        await here.say("The cart is broken")
+        await workspace.until(lambda: failed)
+        await here.quiet()
+        cart = await here.say("The cart is broken again")
+        await workspace.until(lambda: here.under(cart) == ["Did that."])
+
+
+@pytest.mark.parametrize("backend", ["memory"], indirect=True)
+async def test_at_the_start_vd_leaves_old_threads_alone(department, workspace, backend):
+    rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
+    old, new = f"{time.time() - 15 * 24 * 3600:.6f}", f"{time.time() - 3600:.6f}"
+    for ts, todo in ((old, []), (new, []), (f"{old}1", [{"do": "start", "messages": [old]}])):
+        await rt.records.listen(f"slack:T1:{C}:{ts}", {"until": ts, "todo": todo})
+    await rt.records.listen(f"slack:T1:{C}:", {"until": new, "todo": []})
+    async with connected(rt) as slack_:
+        looks = {place: await slack_.listener._may_have_news(place) for place in await rt.records.all_listening("slack:T1:")}
+    assert [place.rpartition(":")[2] for place, looks_there in looks.items() if not looks_there] == [old]
+
+
 @pytest.mark.parametrize("error", [ConnectionError("down"), ValueError("nonsense")])
 async def test_what_vd_does_by_itself_does_not_wait_for_claude(department, workspace, backend, error):
     async with office(department, workspace, backend, {"cart": ("start",)}) as here:

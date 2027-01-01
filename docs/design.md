@@ -221,7 +221,8 @@ after 20 at most.
 
 An edit or a deletion goes where the message is by then, also after it was moved. What was judged already under a message is not done again when that message gets a
 thread of its own. When another company joins the channel, VD stops reading it and the threads in it. When Claude cannot be reached, VD tries again for up to a day,
-at least every 15 minutes. After five answers that it cannot use, it leaves those messages alone.
+at least every 15 minutes. After five answers that it cannot use, it leaves those messages alone. When no manager runs, because it scales to zero, VD puts a notice on the queue
+that KEDA watches, as for mail, and asks again every 30 seconds at most until a copy is up.
 
 **Only some people may use VD (R80),** when `people` is set. `vd slack` checks it for messages, buttons, Stop, changes and
 who adds VD to a channel, before anything else is done. What others write in a channel is shown to the model that sorts, marked as theirs, and reaches no agent.

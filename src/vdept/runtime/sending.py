@@ -94,6 +94,13 @@ async def send_to_agent(backend: Backend, names: Names, managers: Collection[str
     await _notify_manager(backend, names, managers, agent_id)
 
 
+async def wake_manager(backend: Backend, names: Names, role: str) -> None:
+    """Start a copy of a manager that has none while it is idle, by putting a notice about nothing where autoscalers look."""
+    if not await backend.bus.has_messages(names.mail_notices(role)):
+        notice = Envelope(type="mail.waiting", request_id="", from_="channel", to=role)
+        await backend.bus.publish(names.mail_notices(role), notice.to_bytes())
+
+
 async def _notify_manager(backend: Backend, names: Names, managers: Collection[str], agent_id: str) -> None:
     agent = await backend.records.get_agent(agent_id)
     if agent and agent.role in managers and agent.status != "done":

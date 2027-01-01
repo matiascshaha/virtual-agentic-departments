@@ -106,9 +106,9 @@ class ManagerRunner:
                 log.exception("%s: intake error; continuing", self.role)
                 await asyncio.sleep(1)
 
-    async def take_mail(self, delivery: Delivery, agent_id: str) -> None:
+    async def take_mail(self, delivery: Delivery, agent_id: str | None) -> None:
         """Keep the notice on the queue until the mailbox is empty, so the last copy is not scaled away before that."""
-        me = await self.rt.records.get_agent(agent_id)
+        me = await self.rt.records.get_agent(agent_id or "")  # none when it only had to start this copy
         has_mail = me and me.status != "done" and await self.rt.backend.bus.has_messages(self.rt.names.mailbox(agent_id))
         if has_mail and not (await self.rt.records.stopped(me.request_id)).is_stopped:  # when it goes on, there is a new notice
             self.try_take(agent_id)

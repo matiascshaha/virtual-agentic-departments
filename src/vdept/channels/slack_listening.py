@@ -25,6 +25,7 @@ from ..records.base import PERSON
 from ..records.describe import asked_for, first_line
 from ..runtime.backlog import unanswered
 from ..runtime.listening import SECONDS, Decision, Decisions, Page, Said, Thread, about_message
+from ..runtime.sending import wake_manager
 from . import slack_checklist
 from .at_a_glance import is_status
 from .backlog import after_the_word, parse
@@ -38,6 +39,7 @@ SETTLE_SECONDS = 4.0  # without a new message, before a place is read
 LONGEST_WAIT = 20.0  # for a place where people go on writing
 LOOK_SECONDS = 0.5
 FIRST_DELAY, MOST_DELAY = 5.0, 900.0  # seconds between tries, while Claude or Slack does not answer
+WHILE_IT_STARTS = 30.0  # the most between tries while no manager runs: a copy that was started for this stops again when it is idle
 MOST_TRIES = 5  # to do one thing
 TOO_OLD = 24 * 3600  # seconds: an answer to an older message would only surprise people
 MOST_READ = 100  # messages
@@ -125,7 +127,8 @@ class Listener:
             try:
                 if not is_ready:  # what was written or left undone while nobody listened
                     for place in await self.records.all_listening(self._at("").removesuffix(":")):
-                        self._due.setdefault(place, time.monotonic() + SETTLE_SECONDS)
+                        if await self._may_have_news(place):
+                            self._due.setdefault(place, time.monotonic() + SETTLE_SECONDS)
                     is_ready = True
             except Exception:
                 log.exception("slack: could not see where to listen; trying again")
@@ -137,7 +140,11 @@ class Listener:
                     self._failed.pop(conversation, None)
                     self._unusable.pop(conversation, None)
                 except Exception as e:
-                    delay = await self._failed_to_read(conversation, e)
+                    try:
+                        delay = await self._failed_to_read(conversation, e)
+                    except Exception:
+                        log.exception("slack: could not save that %s was not read; trying again", conversation)
+                        delay = FIRST_DELAY
                 if self._due[conversation] != due:
                     continue  # more came meanwhile
                 if delay is None:
@@ -145,6 +152,13 @@ class Listener:
                 else:
                     self._due[conversation] = time.monotonic() + delay
             await asyncio.sleep(LOOK_SECONDS)
+
+    async def _may_have_news(self, conversation: str) -> bool:
+        """Whether to look at a place when VD starts. Under an old message only when something is left to do: there are more of them each day."""
+        _, thread = self.slack.place_of(conversation)
+        if not thread or time.time() - float(thread) < THREAD_DAYS * 24 * 3600:
+            return True
+        return bool((await self.records.listening(conversation) or {}).get("todo"))
 
     async def _failed_to_read(self, conversation: str, error: Exception) -> float | None:
         """In how many seconds to try again, if at all."""
@@ -162,7 +176,7 @@ class Listener:
             del self._failed[conversation], self._unusable[conversation]
             await self._keep(conversation, {"until": error.until, "commands": []})
             return 0.0  # there may be more after those
-        delay = min(FIRST_DELAY * 2 ** min(failed - 1, 10), MOST_DELAY)
+        delay = min(FIRST_DELAY * 2 ** min(failed - 1, 10), WHILE_IT_STARTS if isinstance(error, NobodyAnswers) else MOST_DELAY)
         log.warning("slack: could not see what is for VD in %s; trying again in %.0f s: %s", conversation, delay, error)
         return delay
 
@@ -361,8 +375,9 @@ class Listener:
         names, bus = self.slack.names, self.slack.backend.bus
         try:
             answer = json.loads(await bus.ask(names.listening(self.slack.target), page.text().encode(), timeout=SECONDS + 15))
-        except NobodyAnswers as e:
-            raise RuntimeError("no manager's machine answers") from e
+        except NobodyAnswers:
+            await wake_manager(self.slack.backend, names, self.slack.target)
+            raise
         if "problem" in answer:
             raise (NoDecision if answer["has_answered"] else RuntimeError)(answer["problem"])
         return Decisions.model_validate(answer).decisions
@@ -410,10 +425,15 @@ class Listener:
     async def _do(self, conversation: str, todo: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         """Returns what changes in the state of the place."""
         channel, thread = self.slack.place_of(conversation)
-        asked_about = state.get("open", []) if thread and todo["do"] in ("start", "add") else []  # before this answered it
-        messages = await self._as_now(channel, thread, [*asked_about, *todo["messages"]])
+        messages = await self._as_now(channel, thread, todo["messages"])
+        for message in filter(self._is_command, messages):  # each one by itself, because VD knows it only then
+            if answer := await self.slack.pass_on(message, channel, thread or message["ts"], is_for_us=True):
+                await self.slack.post(channel, thread or message["ts"], answer)
+        messages = [message for message in messages if not self._is_command(message)]
         if not messages:
-            return {}  # deleted meanwhile
+            return {}  # that was all, or they were deleted meanwhile
+        if thread and todo["do"] in ("start", "add"):  # this answers what VD asked about the messages before it
+            messages = await self._as_now(channel, thread, state.get("open", [])) + messages
         root = thread or messages[0]["ts"]
         if not thread and await self.records.listening(self._at(channel, root)):
             return {}  # done already, just before a restart

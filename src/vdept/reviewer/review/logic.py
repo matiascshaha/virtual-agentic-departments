@@ -5,12 +5,12 @@ It needs a checkout of the code and Claude. It knows nothing about GitHub, so an
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .asking import Asker, together
 from .change import Change, describe
 from .finders import QUESTIONS, find
-from .findings import Finding, Severity, by_severity
+from .findings import Finding, Severity, by_severity, files_behind
 from .fixed_findings import which_are_fixed
 from .owners_rules import drop_against_review_rules
 from .repeated_findings import drop_repeats
@@ -30,12 +30,12 @@ class ChangeReview:
 
 
 async def review_change(asker: Asker, change: Change, posted_before: list[str], open_findings: list[str]) -> ChangeReview:
-    about = describe(change)
+    without_any_diff = replace(change, new_since_last_review=None)
     for_findings, for_risk, for_fixed = asker.split_budget(0.7, 0.1, 0.1)
     found, risk, fixed = await together(
-        _find_and_vote(for_findings, about, posted_before),
+        _find_and_vote(for_findings, change, posted_before),
         judge_risk(for_risk, change),
-        which_are_fixed(for_fixed, about, open_findings),
+        which_are_fixed(for_fixed, describe(without_any_diff, about=[]), open_findings),
     )
     allowed = await drop_against_review_rules(asker, change.review_rules, by_severity(found))
     findings = _without_extra_nits(allowed)
@@ -48,8 +48,8 @@ def _without_extra_nits(findings: list[Finding]) -> list[Finding]:
     return [finding for finding in findings if finding not in extra]
 
 
-async def _find_and_vote(asker: Asker, about: str, posted_before: list[str]) -> list[Finding]:
+async def _find_and_vote(asker: Asker, change: Change, posted_before: list[str]) -> list[Finding]:
     (for_finding,) = asker.split_budget(0.6)
-    reported = await find(for_finding, about, QUESTIONS)
+    reported = await find(for_finding, describe(change), QUESTIONS)
     distinct = await drop_repeats(asker, reported, posted_before)
-    return await keep_worth_posting(asker, about, distinct, VOTERS)
+    return await keep_worth_posting(asker, describe(change, about=files_behind(distinct, change.files)), distinct, VOTERS)

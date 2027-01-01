@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 from pathlib import Path
 
@@ -16,9 +17,9 @@ from vdept.reviewer.checks import LONGEST_TEXT, Check
 from vdept.reviewer.gate import judge
 from vdept.reviewer.pulls import NewComment, Opinion, PullActivity, PullRequest
 from vdept.reviewer.review.asking import Asker, RetryWontHelp, ReviewFailed, tagged, together
-from vdept.reviewer.review.change import Change
+from vdept.reviewer.review.change import Change, describe, diff_of, what_changed
 from vdept.reviewer.review.diff_lines import closest, commentable_lines
-from vdept.reviewer.review.findings import Kind, Severity
+from vdept.reviewer.review.findings import Kind, Severity, files_behind
 from vdept.reviewer.review.logic import MOST_NITS, _without_extra_nits
 from vdept.reviewer.review.repeated_findings import Groups, distinct
 from vdept.reviewer.review.risk import Risk, Tier, TierAnswer, people_for_paths
@@ -54,6 +55,49 @@ def test_repeats_are_dropped_and_a_forgotten_finding_is_kept():
 def a_change(*files: str, risk_rules: str = "") -> Change:
     given = {name: "" for name in inspect.signature(Change).parameters if name != "new_since_last_review"}
     return Change(**{**given, "files": list(files), "risk_rules": risk_rules, "files_in_new_version": [], "binary_files": []})
+
+
+DIFF = """diff --git a/a.py b/a.py
+--- a/a.py
++++ b/a.py
+@@ -1 +1 @@
+-old a
++diff --git a/b.py b/b.py
+diff --git a/old.py b/b.py
+rename from old.py
+rename to b.py
+diff --git a/aa.py b/aa.py
+@@ -1 +1 @@
++new aa
+"""
+
+
+def test_a_session_gets_only_the_diff_it_needs():
+    a, b, aa = DIFF.index("diff --git a/a.py"), DIFF.index("diff --git a/old.py"), DIFF.index("diff --git a/aa.py")
+    assert diff_of(DIFF, ["a.py"]) == DIFF[a:b] and diff_of(DIFF, ["old.py"]) == diff_of(DIFF, ["b.py"]) == DIFF[b:aa]
+    assert diff_of(DIFF, ["a.py", "aa.py"]) == DIFF[a:b] + DIFF[aa:] and diff_of(DIFF, []) == ""
+    assert diff_of('diff --git "a/x\\t.py" "b/x\\t.py"\n+x\n', ["a.py"]), "a name that git quotes is never left out"
+
+    first = dataclasses.replace(a_change("a.py", "b.py", "aa.py", "uv.lock"), diff=DIFF, lock_diff="+lock")
+    later = dataclasses.replace(first, new_since_last_review="+newest")
+    assert DIFF in describe(first) and "+lock" in describe(first)
+    assert "new aa" not in describe(later) and "+newest" in describe(later) and "\nb.py\n" in describe(later)
+    assert "+lock" not in describe(later)
+    merged = dataclasses.replace(later, has_moved=True)
+    assert DIFF in describe(merged) and "+newest" in describe(merged), "the change can undo what main got since"
+    for change in (first, later, merged):
+        assert "new aa" in describe(change, about={"aa.py"}) and "old a" not in describe(change, about={"aa.py"})
+        assert "+lock" not in describe(change, about={"aa.py"}) and "+lock" in describe(change, about={"uv.lock"})
+    assert DIFF in what_changed(later), "how risky it is depends on all of it"
+
+
+def test_who_votes_sees_every_file_that_can_be_behind_a_finding():
+    changed = ["a.py", "b.py", "c.py", "d.py"]
+    finding = a_finding().model_copy(update={"file": "a.py", "other_places": ["b.py:3"], "evidence": "c.py:7 never calls it"})
+    assert files_behind([finding], changed) == ["a.py", "b.py", "c.py"]
+    assert files_behind([finding, finding.model_copy(update={"file": "caller.py"})], changed) == changed, (
+        "it broke a file that did not change"
+    )
 
 
 def test_some_paths_always_need_people():

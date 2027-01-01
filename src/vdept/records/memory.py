@@ -257,9 +257,11 @@ class MemoryRecords:
         goal.request_id = manager.request_id
         return task
 
-    async def spent_today(self, time_zone: str) -> float:
+    async def spent_today(self, time_zone: str, on_reviews: bool = False) -> float:
         today = _start_of_day(time_zone)
-        return sum((_cost(run) for run in self._runs.values() if run.result and run.started_at >= today), 0.0)
+        return sum(
+            (_cost(run) for run in self._runs.values() if run.result and run.started_at >= today and run.is_pull_review == on_reviews), 0.0
+        )
 
     async def started_by_itself(self, request_id: str) -> bool:
         return self._requests[request_id].by_itself

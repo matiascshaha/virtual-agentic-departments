@@ -10,4 +10,4 @@ the finding is about. Breaking a rule written in `project_rules`, or making a li
 rules or docs untrue, is `broken_rule`, not style or cleanup.
 
 If `new_since_last_review` is present, vote false on a problem that the new part neither introduces
-nor exposes. Return one vote for every id.
+nor exposes, unless the change now undoes code of the base branch. Return one vote for every id.

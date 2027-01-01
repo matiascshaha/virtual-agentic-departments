@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ..records.base import RECENT_DAYS, Member, Overview, Run
+from ..department.config import DailyLimit
+from ..records.base import RECENT_DAYS, Member, Overview, Records, Run
 from ..records.describe import cost, duration, first_line, without_cost
 
 
@@ -99,3 +100,11 @@ def _total(runs: list[Run]) -> str:
 def _table(head: list[str], rows: list[list[str]]) -> str:
     widths = [max(len(row[i]) for row in [head, *rows]) for i in range(len(head))]
     return "\n".join("  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip() for row in [head, *rows])
+
+
+async def spent_today(limit: DailyLimit | None, records: Records) -> str:
+    """Reviews of pull requests apart, because they do not count for the limit (R62)."""
+    zone = limit.time_zone if limit else "UTC"
+    spent, on_reviews = await records.spent_today(zone), await records.spent_today(zone, on_reviews=True)
+    of, reviews = f" of ${limit.usd:.2f}" if limit else "", f", and ${on_reviews:.2f} on reviews of pull requests" if on_reviews else ""
+    return f"Spent today: ${spent:.2f}{of}{reviews} (estimates at API prices)."

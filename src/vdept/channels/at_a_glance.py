@@ -11,6 +11,7 @@ from ..records.base import Member, Records, Request
 from ..records.describe import cost, duration, first_line
 from ..runtime.backlog import unanswered, waits_for
 from . import slack_checklist
+from .status import spent_today
 
 STATUS = r"[!/]?status|what(?:['’]?s|\s+is)\s+(?:going\s+on|happening|the\s+status)(?:\s+(?:here|now|right\s+now))?|what\s+are\s+you\s+(?:working\s+on|doing)(?:\s+(?:now|right\s+now))?"
 MOST_SHOWN = 10  # requests under one heading
@@ -44,9 +45,7 @@ async def department(backend: Backend, project: Project, link: Link) -> str:
         lines = ["Nothing is going on right now.", ""]
     if waiting := [goal for goal in await records.goals() if goal.request_id is None]:
         lines.append(f"In the backlog: {len(waiting)}, next is “{first_line(waiting[0].text, 80)}”.")
-    limit = project.daily_limit
-    spent = await records.spent_today(limit.time_zone if limit else "UTC")
-    lines.append(f"Spent today: ${spent:.2f}{f' of ${limit.usd:.2f}' if limit else ''} (estimates at API prices).")
+    lines.append(await spent_today(project.daily_limit, records))
     if paused := await records.pause_ends_in():
         lines += [f"Paused: the usage limit of the Claude plan is reached. It tries again in {duration(paused)}."] if paused > 0 else []
     return "\n".join(lines).strip()

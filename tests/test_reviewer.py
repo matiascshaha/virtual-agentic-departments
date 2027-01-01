@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -63,7 +64,8 @@ class Model:
             case "Ballot":
                 return {"votes": [{"id": 0, "reason": "", "real": True, "severity": self.finding.severity, "kind": self.finding.kind}]}
             case "Verdicts":
-                return {"verdicts": [{"id": 0, "evidence": "", "fixed": not has_typo}]}
+                code = question.cwd / "hello.txt"  # an earlier finding is looked up in the code, without the diff
+                return {"verdicts": [{"id": 0, "evidence": "", "fixed": not re.search("^helo", code.read_text(), re.MULTILINE)}]}
             case "TierAnswer":
                 return {"reason": "Small change.", "tier": self.tier}
             case "AnotherPerson":
@@ -191,10 +193,30 @@ async def test_after_three_rounds_only_the_new_part_is_reviewed(reviewer, model)
         reviewer.push("typo", files) if number else (number := reviewer.propose("typo", files))
         model.asked.clear()
         await reviewer.look()
-        only_new = "\n<new_since_last_review>\n" in next(prompt for shape, prompt in model.asked if shape == "Findings")
-        assert only_new == (round_number == 4)
+        [finder, *_], [risk] = ([text for shape, text in model.asked if shape == wanted] for wanted in ("Findings", "TierAnswer"))
+        assert ("\n<new_since_last_review>\n" in finder) == ("+part 1" not in finder) == (round_number == 4)
+        assert f"+part {round_number}" in finder and "+part 1" in risk
+        checks = [text for shape, text in model.asked if shape == "Verdicts"]
+        assert len(checks) == (round_number > 1) and not any("+part" in text for text in checks), "it opens the files itself"
         text = reviewer.github.posted[-1]["body"]
         assert ("reconsider the approach" in text) == (round_number >= 3) and f"Round {round_number} " in text
+
+
+async def test_a_late_round_shows_what_of_mains_the_change_undoes(reviewer, model):
+    reviewer.propose("typo", {"part0.txt": "part 0\n"})
+    for round_number in range(1, 4):
+        await reviewer.look()
+        reviewer.push("typo", {f"part{round_number}.txt": f"part {round_number}\n"})
+    author = reviewer.remotes.parent / "author"
+    reviewer.push("main", {"guard.txt": "a check\n"}, start="origin/main")
+    git(author, "checkout", "-q", "typo")
+    git(author, "-c", "user.name=a", "-c", "user.email=a@x", "merge", "-q", "-s", "ours", "-m", "merge", "main")
+    git(author, "push", "-q", "origin", "typo")
+    model.asked.clear()
+    await reviewer.look()
+    finders = [text for shape, text in model.asked if shape == "Findings"]
+    assert "Round 4 " in reviewer.github.posted[-1]["body"] and len(finders) == 4
+    assert all("-a check" in text and "\n<new_since_last_review>\n" in text for text in finders)
 
 
 @pytest.mark.parametrize("hidden", ["uv.lock", "logo.bin", "code.py"])

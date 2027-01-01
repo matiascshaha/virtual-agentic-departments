@@ -417,9 +417,9 @@ class SlackChannel:
 
     # --- the checklist in the thread (R67) ---
 
-    async def follow(self, request_id: str, event: dict) -> None:
+    async def follow(self, request_id: str, event: dict, others: Collection[str] = ()) -> None:
         """Show the person how the request is doing from now on. What we keep about its thread: who wrote last, the messages that get a
-        check mark in the end, the checklist's message, and the steps that were done before."""
+        check mark in the end, the checklist's message, and the steps that were done before. ``others`` are more messages that get a mark."""
         records = self.backend.records
         async with self._threads:
             thread = await records.thread(request_id) or {}
@@ -429,7 +429,8 @@ class SlackChannel:
                 thread = {"person": thread.get("person"), "is_open": True, "is_first": not thread, "before": before, "asked": []}
                 self._shown.pop(request_id, None)
             thread["person"] = event.get("user") or thread["person"]
-            thread["asked"] += [event["ts"]] if event.get("ts") else []
+            asked = [*others, *([event["ts"]] if event.get("ts") else [])]
+            thread["asked"] += [ts for ts in asked if ts not in thread["asked"]]
             await records.save_thread(request_id, thread)
         await self.update(request_id)
 

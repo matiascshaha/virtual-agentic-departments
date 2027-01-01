@@ -64,9 +64,7 @@ async def restart(slack: SlackChannel, event: dict, thread: str, old: str | None
     )
     model = await records.model(old)
     await send_request(*(slack.backend, slack.names, slack.target, text, "slack", conversation, request_id), model=model, instead_of=old)
-    for ts in shown.get("asked") or []:  # these get their check mark from the new one
-        await slack.follow(request_id, {"user": event["user"], "ts": ts})
-    await slack.follow(request_id, event)
+    await slack.follow(request_id, event, others=shown.get("asked") or [])  # which get their check mark from the new one
     return "Started fresh. A new agent is rereading this thread."
 
 

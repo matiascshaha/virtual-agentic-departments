@@ -57,7 +57,7 @@ flowchart TB
 cannot hide code: the diff is taken before the checkout. Text of the pull request goes in tags that it cannot close.
 
 **What each session gets.** A session pays for the diff again with every step it takes, so a long one is most of what a review costs. The four that look for
-problems get all of it. The voters get the diff of the files that the findings name, and the one that checks earlier findings gets none. All of them can open any file.
+problems get all of it. The voters get the diff of the files that the findings name, or all of it when a problem shows up in a file that did not change. The one that checks earlier findings gets none. All of them can open any file.
 
 **Budget.** `max_budget_usd` is for one review. Each session gets a share, so one of them cannot use it all up.
 
@@ -72,7 +72,8 @@ VD's other agents take "Fixed in" as closed too, so it wakes no worker and holds
 GitHub still shows it as unresolved, because it lets only an App that can change code [resolve a thread](https://github.com/orgs/community/discussions/44650).
 Where the repo's branch rules ask for resolved conversations, the author resolves it.
 
-**Rounds.** Each new commit is a round. After the third, the four sessions get only what is new since the last one, and look only at that. The question
+**Rounds.** Each new commit is a round. After the third, the four sessions get only what is new since the last one, and look only at that. When main was merged in
+since then, they get the whole diff too, to see whether the change undoes something of main's. The question
 about the risk always gets the whole diff.
 
 ## What it remembers

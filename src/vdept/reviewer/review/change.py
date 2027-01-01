@@ -33,6 +33,7 @@ class Change:
     review_rules: str
     risk_rules: str
     new_since_last_review: str | None = None
+    has_moved: bool = False  # it starts at another commit of the base than at the last review
 
 
 async def read_change(git: Git, base: str, head: str, title: str, description: str, last_reviewed: str | None = None) -> Change:
@@ -56,7 +57,8 @@ async def read_change(git: Git, base: str, head: str, title: str, description: s
         project_rules=await rules_for(git, base, "CLAUDE.md", files),
         review_rules=await rules_for(git, base, "REVIEW.md", files),
         risk_rules=await git.file_at(base, RISK_FILE),
-        new_since_last_review=await _new_since(git, last_reviewed, head, files) if last_reviewed else None,
+        new_since_last_review=(new := await _new_since(git, last_reviewed, head, files) if last_reviewed else None),
+        has_moved=new is not None and (await git("merge-base", base, last_reviewed)).output.strip() != start,
     )
 
 
@@ -67,12 +69,13 @@ def is_lock_file(file: str) -> bool:
 def describe(change: Change, about: Collection[str] | None = None) -> str:
     """The change for one session, which pays for the diff again with every step it takes. So it gets what it needs: what is new since
     the last review, or the diff of the files that its question is ``about``. It can open everything else in the checkout."""
+    if about is None:
+        # Code of the base that the change undoes by merging it wrongly is not in what is new since the last review.
+        about = change.files if change.new_since_last_review is None or change.has_moved else []
     parts = [prompt("about_the_change"), *_named(change)]
-    if about is not None:
-        parts.append(tagged("diff", diff_of(change.diff, about)))
-    elif change.new_since_last_review is None:
-        parts.append(tagged("diff", change.diff))
-    if change.lock_diff and (about is None or any(is_lock_file(file) for file in about)):
+    if diff := diff_of(change.diff, about):
+        parts.append(tagged("diff", diff))
+    if change.lock_diff and any(is_lock_file(file) for file in about):
         parts.append(tagged("lock_file_diff", change.lock_diff))
     if change.new_since_last_review is not None:
         parts.append(tagged("new_since_last_review", change.new_since_last_review))
@@ -89,8 +92,10 @@ def what_changed(change: Change) -> str:
 
 def diff_of(diff: str, files: Collection[str]) -> str:
     """The parts of a diff that are about these files, under their old or their new name."""
+    names = [name for file in files for name in (f" a/{file} ", f" b/{file} ")]
     parts = [(part.partition("\n")[0] + " ", part) for part in FILE_IN_DIFF.split(diff)]
-    return "".join(part for header, part in parts if any(f" a/{file} " in header or f" b/{file} " in header for file in files))
+    # git puts a name with odd characters in quotes. Better a part too many than one that is missing.
+    return "".join(part for header, part in parts if names and ('"' in header or any(name in header for name in names)))
 
 
 def _named(change: Change) -> list[str]:

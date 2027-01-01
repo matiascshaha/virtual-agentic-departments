@@ -12,6 +12,7 @@ from ..messages.naming import Names
 from ..records.base import Goal
 from ..records.describe import first_line
 from ..runtime.backlog import full, standing, waits_for
+from .status import spent_today
 
 GOAL = r"(?:goal\s+)?#?(\d+)"
 COMMANDS = {
@@ -121,9 +122,8 @@ class BacklogCommands:
             lines.append(f"The backlog is empty. Add a goal with `{self.start} add <goal>`.")
         reason = full(now, self.project.backlog) if self.project.backlog else ""
         if limit := self.project.daily_limit:
-            spent = await records.spent_today(limit.time_zone)
-            lines.append(f"Spent today: ${spent:.2f} of ${limit.usd:.2f} (estimates at API prices).")
-            if spent >= limit.usd:
+            lines.append(await spent_today(limit, records))
+            if await records.spent_today(limit.time_zone) >= limit.usd:
                 reason = f"today's limit is reached. It goes on after midnight ({limit.time_zone})"
         if now.next and reason:
             lines.append(f"No goal starts now: {reason}.")

@@ -426,9 +426,9 @@ class Records(Protocol):
         requests of the goals that are worked on are not the ones the caller has ``seen``: another machine was first."""
 
     # The daily limit (R62). A day starts at midnight in the given time zone.
-    async def spent_today(self, time_zone: str) -> float:
-        """What the runs that started today and have ended cost, without the reviewer's (R40). An unknown cost is estimated from how
-        long the run took."""
+    async def spent_today(self, time_zone: str, on_reviews: bool = False) -> float:
+        """What the runs that started today and have ended cost: the reviewer's (R40), or all the others. An unknown cost is estimated
+        from how long the run took."""
 
     async def started_by_itself(self, request_id: str) -> bool: ...
 

@@ -200,6 +200,23 @@ async def test_after_three_rounds_only_the_new_part_is_reviewed(reviewer, model)
         assert ("reconsider the approach" in text) == (round_number >= 3) and f"Round {round_number} " in text
 
 
+async def test_a_late_round_shows_what_of_mains_the_change_undoes(reviewer, model):
+    reviewer.propose("typo", {"part0.txt": "part 0\n"})
+    for round_number in range(1, 4):
+        await reviewer.look()
+        reviewer.push("typo", {f"part{round_number}.txt": f"part {round_number}\n"})
+    author = reviewer.remotes.parent / "author"
+    reviewer.push("main", {"guard.txt": "a check\n"}, start="origin/main")
+    git(author, "checkout", "-q", "typo")
+    git(author, "-c", "user.name=a", "-c", "user.email=a@x", "merge", "-q", "-s", "ours", "-m", "merge", "main")
+    git(author, "push", "-q", "origin", "typo")
+    model.asked.clear()
+    await reviewer.look()
+    finders = [text for shape, text in model.asked if shape == "Findings"]
+    assert "Round 4 " in reviewer.github.posted[-1]["body"] and len(finders) == 4
+    assert all("-a check" in text and "\n<new_since_last_review>\n" in text for text in finders)
+
+
 @pytest.mark.parametrize("hidden", ["uv.lock", "logo.bin", "code.py"])
 async def test_content_the_diff_hides_is_never_taken_as_reviewed(reviewer, model, hidden):
     first = {hidden: b"\0one" if hidden == "logo.bin" else "one\n", ".gitattributes": "code.py -diff\n"}

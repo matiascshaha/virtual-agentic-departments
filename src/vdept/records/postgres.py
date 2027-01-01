@@ -296,13 +296,14 @@ class PostgresRecords:
             await db.execute("lock table goals in exclusive mode")
             yield db
 
-    async def spent_today(self, time_zone: str) -> float:
+    async def spent_today(self, time_zone: str, on_reviews: bool = False) -> float:
         return await self.pool.fetchval(
             """select coalesce(sum(coalesce(
                        cost_usd, max_usd * least(1, extract(epoch from ended_at - started_at) / nullif(max_seconds, 0)))), 0)::float8
                from runs where ended_at is not null and started_at >= date_trunc('day', now() at time zone $1) at time zone $1
-                   and not (agent_id is null and about like 'http%')  -- is_pull_review""",
+                   and (agent_id is null and about like 'http%') = $2  -- is_pull_review""",
             time_zone,
+            on_reviews,
         )
 
     async def started_by_itself(self, request_id: str) -> bool:

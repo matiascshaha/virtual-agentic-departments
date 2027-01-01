@@ -10,5 +10,6 @@ most small changes are fine, and a false report costs the author another round.
   linter, type checker or tests already catch. Code that breaks a rule written in `project_rules`
   is not taste: report it as `broken_rule` and name the rule.
 - Leave security holes to the agent that looks for them, unless that is your question.
-- If `new_since_last_review` is present, the rest of the change was already reviewed, and is
-  not shown. Report only problems that the new part introduces or exposes.
+- If `new_since_last_review` is present, the rest of the change was already reviewed. Report only
+  problems that the new part introduces or exposes. When `diff` is there as well, the base branch has
+  moved since: look in it for code of the base that the change now undoes, and report that too.

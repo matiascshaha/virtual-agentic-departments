@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from .asking import Asker, together
 from .change import Change, describe
 from .finders import QUESTIONS, find
-from .findings import Finding, Severity, by_severity, files_of
+from .findings import Finding, Severity, by_severity, files_behind
 from .fixed_findings import which_are_fixed
 from .owners_rules import drop_against_review_rules
 from .repeated_findings import drop_repeats
@@ -51,4 +51,4 @@ async def _find_and_vote(asker: Asker, change: Change, posted_before: list[str])
     (for_finding,) = asker.split_budget(0.6)
     reported = await find(for_finding, describe(change), QUESTIONS)
     distinct = await drop_repeats(asker, reported, posted_before)
-    return await keep_worth_posting(asker, describe(change, about=files_of(distinct)), distinct, VOTERS)
+    return await keep_worth_posting(asker, describe(change, about=files_behind(distinct, change.files)), distinct, VOTERS)

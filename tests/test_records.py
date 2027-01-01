@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import asyncpg
 import pytest
 
+from vdept.channels.status import spent_today
 from vdept.messages.naming import session_id
 from vdept.records.base import GITHUB, MAIN, PERSON, Agent, LockLost, Message, Pull, Run, Stop, Task, TooManyOpen, which_limit
 from vdept.records.memory import MemoryRecords
@@ -958,7 +959,8 @@ async def test_a_review_of_a_pull_request_is_on_no_request_and_does_not_count_fo
     )
     assert found.cost_usd == 1.5 and 0 <= found.seconds < 5
     assert (await records.overview("req-1")).reviews == []
-    assert await records.spent_today("UTC") == 0
+    assert await records.spent_today("UTC") == 0 and await records.spent_today("UTC", on_reviews=True) == 1.5
+    assert await spent_today(None, records) == "Spent today: $0.00, and $1.50 on reviews of pull requests (estimates at API prices)."
     lock = await records.take(BOSS.id, "a")
     await records.start_run(own := a_run(about="code review"), lock)
     await records.end_run(own.id, "done", 0.5, lock=lock)

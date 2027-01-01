@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from .base import PERSON, Message, Run
+
+# What the Slack channel adds to a request, so that its agent knows more than the person wrote.
+ADDED = re.compile(r"\n\n(?:Earlier in this Slack |\(Started fresh\.\)|\(This is a side question |\(This was written in a Slack thread )")
 
 
 def duration(seconds: float) -> str:
@@ -27,6 +31,11 @@ def without_cost(runs: Iterable[Run]) -> int:
 def first_line(text: str, length: int) -> str:
     line = " ".join(text.split())
     return line if len(line) <= length else line[: length - 3] + "..."
+
+
+def asked_for(text: str, length: int) -> str:
+    """What the person wrote, of a request's text, on one line."""
+    return first_line(ADDED.split(text, maxsplit=1)[0], length)
 
 
 def open_questions(messages: Iterable[Message]) -> dict[str, str]:

@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from ..backends.base import Backend
 from ..department.config import Project
 from ..records.base import Member, Records, Request
-from ..records.describe import cost, duration, first_line
+from ..records.describe import asked_for, cost, duration, first_line
 from ..runtime.backlog import unanswered, waits_for
 from . import slack_checklist
 
@@ -31,7 +31,7 @@ async def department(backend: Backend, project: Project, link: Link) -> str:
     for request in reversed(requests):  # oldest first
         state, line = await _line(backend, project, request)
         address = await link(request.id)
-        name = first_line(request.text, 80).replace("[", "(").replace("]", ")")
+        name = asked_for(request.text, 80).replace("[", "(").replace("]", ")")
         parts[state].append(f"- {f'[{name}]({address})' if address else name}: {line}")
     titles = {"working": "Working on", "blocked": "Waiting for you", "stopped": "Stopped"}
     lines = []

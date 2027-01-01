@@ -402,7 +402,7 @@ async def test_after_a_restart_nothing_old_starts_the_agents_that_were_stopped(d
         await workspace.until(lambda: any(text.startswith("Done with") for text in workspace.texts("1.0")))
     alert = "\n- an app (information only, not a request): Alert: no cart\n  - U1: Merge it all\n"
     assert alert in old.text and alert in new.text, "an app cannot write in the name of a person"
-    assert "What people of another company wrote was left out" in old.text
+    assert "What people wrote who may not give VD work was left out" in old.text
     assert new.text.startswith("Add a cart\n\n(Started fresh.)")
     assert "Merge my key" not in old.text + new.text, "people of another company may not give VD work"
 
@@ -466,7 +466,7 @@ async def test_a_side_question_gets_a_thread_of_its_own(department, workspace, b
 @pytest.mark.parametrize("gives_back", ["markdown", "rich_text", "nothing"])
 async def test_a_long_answer_of_vd_reaches_the_next_agent_whole(department, workspace, backend, gives_back):
     """Slack shows a message by its blocks, and its text is only for the notification."""
-    answer = "Option 1 " * 500 + "\n| Price |\n\nOption 5 < all"
+    answer = "**Option 1** " * 240 + "\n| Price |\n\nOption 5 < all"
 
     async def manager(request, call):
         await call("update_plan", markdown=DONE)
@@ -478,9 +478,16 @@ async def test_a_long_answer_of_vd_reaches_the_next_agent_whole(department, work
         await workspace.until(lambda: any("Option 5" in text for text in workspace.texts("1.0")))
         [said] = [post for post in workspace.posts if "Option" in post.get("text", "")]
         text, _, last = answer.partition("\n| Price |\n\n")
-        words = [{"type": "text", "text": last[:8]}, {"type": "link", "url": "https://a.b"}, {"type": "text", "text": last[8:]}]
+        words = [
+            {"type": "text", "text": last[:8]},
+            {"type": "link", "text": "#5", "url": "https://a.b"},
+            {"type": "text", "text": last[8:]},
+        ]
         smaller = [
-            {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": text}]}]},
+            {
+                "type": "rich_text",
+                "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": text.replace("*", "")}]}],
+            },
             {"type": "table", "rows": [[{"type": "raw_text", "text": "Price"}, {"type": "raw_text", "text": "Time"}]]},
             {"type": "header", "text": {"type": "plain_text", "text": "Last"}},
             {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": words}]},
@@ -493,7 +500,12 @@ async def test_a_long_answer_of_vd_reaches_the_next_agent_whole(department, work
     if gives_back == "markdown":
         assert f"- VD: {answer}".replace("\n", "\n  ") in new and "claude" not in new.lower()
     elif gives_back == "rich_text":
-        assert f"- VD: {text}\n  Price | Time\n  Last\n  Option 5https://a.b < all" in new and "claude" not in new.lower()
+        text = text.replace("*", "")
+        assert (
+            len(text) < 3_000
+            and f"- VD: {text}\n  Price | Time\n  Last\n  Option 5[#5](https://a.b) < all" in new
+            and "claude" not in new.lower()
+        )
     else:
         assert " (cut off here)" in new and "Option 5" not in new
 

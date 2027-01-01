@@ -186,6 +186,16 @@ ends it.
 | `told` | `["checks:1f3a...:passed"]` | The news that was told. Empty until the first look |
 | `looked_at`, `created_at` | | Due once a minute, as in `pull_requests` |
 
+### `listening`: where does VD read what nobody tagged it in?
+
+One row for a Slack channel where someone turned it on (R79), and one for each message of it that VD passed on to another thread or asked about.
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `conversation` | `slack:T1:C1:` | The channel, or with a time at the end the message in it |
+| `state` | `{"until": "1.0", "todo": []}` | The last message that was read, and what VD decided and has not done yet. For a message also its text, where it went (`passed_to`) and the other messages that went along (`with`) |
+| `created_at` | | |
+
 ### `main_failures`: when did a failing main put us to work?
 
 | Column | Example | Meaning |

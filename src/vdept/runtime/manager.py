@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 from dataclasses import replace
+from functools import partial
 
 from ..backends.base import Delivery
 from ..department.config import AgentSpec
@@ -26,6 +27,7 @@ from .attached import bring_files
 from .daily_limit import is_held
 from .followed_pulls import tell_followers
 from .heartbeat import heartbeat, while_locked
+from .listening import decide
 from .pauses import run_through_limits
 from .places import place_for_turn
 from .plan import DECISIONS, REQUIREMENTS, plan_path, push_context, skeleton
@@ -67,6 +69,7 @@ class ManagerRunner:
             asyncio.create_task(self._intake(names.mail_notices(self.role), names.mail_notices_consumer(self.role), stop)),
             asyncio.create_task(self._sweep(stop)),
             asyncio.create_task(self._watch_pulls(stop)),
+            asyncio.create_task(self._serve_channels(stop)),
         ]
         try:
             await stop.wait()
@@ -126,6 +129,17 @@ class ManagerRunner:
                 raise
             except Exception:
                 log.exception("%s: sweep error; continuing", self.role)
+
+    async def _serve_channels(self, stop: asyncio.Event) -> None:
+        """Say what to do with the new messages of a channel, when `vd slack` asks (R79)."""
+        while not stop.is_set():
+            try:
+                await self.rt.backend.bus.serve(self.rt.names.listening(self.role), partial(decide, self.rt, self.role))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("%s: could not answer about a channel; continuing", self.role)
+                await asyncio.sleep(1)
 
     async def _watch_pulls(self, stop: asyncio.Event) -> None:
         while not stop.is_set():

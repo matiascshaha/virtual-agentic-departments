@@ -42,7 +42,7 @@ class Checklist:
         return f"{self.title}: {self.project}" + (f", {done} of {len(self.steps)} done" if self.steps else "")
 
     def blocks(self, request_id: str, can_tap: bool) -> list[dict[str, Any]]:
-        lines = [f"*{self.title}* in {_escaped(self.project)}"]
+        lines = [f"*{self.title}* in {escaped(self.project)}"]
         if self.steps:
             lines += [self._line(step) for step in self.steps[:MOST_STEPS]]
             if more := len(self.steps) - MOST_STEPS:
@@ -62,7 +62,7 @@ class Checklist:
         return [section, {"type": "context", "elements": [{"type": "mrkdwn", "text": HOW_TO}]}]
 
     def _line(self, step: Step) -> str:
-        name = _escaped(first_line(step.name, LONGEST_STEP)).replace("*", "")
+        name = escaped(first_line(step.name, LONGEST_STEP)).replace("*", "")
         link = self.links.get(step.name)
         if self.state == "done" or step.status == "done":
             return f"✓ {name}"
@@ -120,5 +120,5 @@ def _status(step: Step, owner: Member | None, pull: Pull | None, has_more: bool)
     return "to do" if has_more and step.status == "to do" else "done"
 
 
-def _escaped(text: str) -> str:
+def escaped(text: str) -> str:
     return html.escape(text, quote=False)

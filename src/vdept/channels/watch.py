@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from ..records.base import Member, Message, Overview, Pull, Records, Run
-from ..records.describe import first_line, open_questions
+from ..records.describe import asked_for, first_line, open_questions
 
 log = logging.getLogger(__name__)
 
@@ -133,7 +133,7 @@ def describe(overview: Overview, messages: Sequence[Message], entries: dict[str,
             for m in messages
             if m.request_id == request.id
         ]
-        text = first_line(request.text, 200)
+        text = asked_for(request.text, 200)
         requests.append({"id": request.id, "text": text, "is_done": request.status == "done", "agents": agents, "messages": said})
     return requests
 

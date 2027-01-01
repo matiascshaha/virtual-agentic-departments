@@ -7,6 +7,7 @@ import asyncio
 import pytest
 from conftest import make_backend
 
+from vdept.backends.base import NobodyAnswers
 from vdept.messages.naming import Names
 
 NAMES = Names("demo")
@@ -96,3 +97,23 @@ async def test_acknowledged_mail_is_gone_after_its_reader_is_deleted(backend):
     assert (await backend.bus.pull(subject, durable, 2)).data == b"not acknowledged"
     await backend.bus.delete_consumer(subject, durable)
     assert (await backend.bus.pull(subject, durable, 2)).data == b"not acknowledged"
+
+
+async def test_a_question_gets_one_answer_from_whoever_serves_it(backend):
+    subject, served = NAMES.listening("manager"), []
+    with pytest.raises(NobodyAnswers):
+        await backend.bus.ask(subject, b"hello", timeout=0.5)
+
+    async def answer(data: bytes) -> bytes:
+        served.append(data)
+        return data.upper()
+
+    tasks = [asyncio.create_task(backend.bus.serve(subject, answer)) for _ in range(2)]
+    await asyncio.sleep(0.2)
+    assert [await backend.bus.ask(subject, text, timeout=5) for text in (b"a", b"b", b"c")] == [b"A", b"B", b"C"]
+    assert served == [b"a", b"b", b"c"]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    with pytest.raises(NobodyAnswers):
+        await backend.bus.ask(subject, b"hello", timeout=0.5)

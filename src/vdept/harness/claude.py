@@ -136,7 +136,7 @@ class ClaudeHarness:
             model=question.model,
             effort=question.effort,
             cwd=str(question.cwd),
-            tools=READ_ONLY_TOOLS,
+            tools=READ_ONLY_TOOLS if question.can_read else [],
             permission_mode="dontAsk",
             max_budget_usd=question.max_budget_usd,
             max_buffer_size=MOST_BYTES,

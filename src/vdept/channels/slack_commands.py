@@ -32,6 +32,18 @@ UNFOLLOW = re.compile(
     rf"{PLEASE}(?:unfollow|unsubscribe(?:\s+from)?|stop\s+(?:following|watching))(?:\s+(?:{PULL}|it|this|that|all|everything))?[\s.!]*",
     re.IGNORECASE,
 )
+STOP_WORDS = r"(?:please\s+)?stop(?:\s+(?:it|this|now|work|the work|everything|please))*[\s.!]*"
+HERE = r"(?:\s+(?:to\s+)?(?:me|us|everyone|messages))?(?:\s+(?:here|in\s+(?:this|the)\s+channel))?"
+ANSWER = r"(?:answer|respond|reply)"
+TAG = r"(?:tag|mention|@-?mention)"
+LISTEN = re.compile(
+    rf"!listen(?:\s+on)?[\s.!]*|{PLEASE}{ANSWER}{HERE}\s+(?:even\s+)?(?:without\s+(?:a\s+|me\s+|us\s+)?{TAG}(?:ging|ing)?|(?:when|if)\s+(?:nobody|no\s+one)\s+{TAG}s)(?:\s+you)?[\s.!]*",
+    re.IGNORECASE,
+)
+QUIET = re.compile(
+    rf"!listen\s+off[\s.!]*|{PLEASE}only\s+{ANSWER}{HERE}\s+(?:when|if)\s+(?:(?:i|we|someone|somebody|people)\s+{TAG}s?\s+you|you(?:\s+are|'re|’re)\s+{TAG}(?:g?ed))[\s.!]*",
+    re.IGNORECASE,
+)
 RESTART = re.compile(r"!restart[\s.!]*", re.IGNORECASE)
 FORK = re.compile(r"!fork\b\s*(?:<#(?P<channel>\w+)(?:\|[^>]*)?>)?\s*(?P<what>.*)", re.IGNORECASE | re.DOTALL)
 

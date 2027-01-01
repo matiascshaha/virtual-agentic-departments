@@ -61,6 +61,10 @@ class Names:
         """Asked and answered at once, so it is in no stream."""
         return f"{self.prefix}.github.new_repos"
 
+    def listening(self, manager_role: str) -> str:
+        """The same, for what to do with the new messages of a channel (R79)."""
+        return f"{self.prefix}.listening.{token(manager_role)}"
+
     # Streams, buckets
     @property
     def work_stream(self) -> str:

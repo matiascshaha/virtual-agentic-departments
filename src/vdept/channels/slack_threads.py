@@ -89,7 +89,7 @@ async def fork(slack: SlackChannel, event: dict, thread: str, old: str | None) -
         return "This is a private place, so what was said here stays here. Write _!fork_ without a channel."
     said = told(slack, await slack.earlier(source, thread, event["ts"]))
     try:
-        if channel != source and await _is_shared(slack, channel):
+        if channel != source and await slack.is_shared(channel):
             return f"People from another company can read <#{channel}>, so I don't take this thread there."
         link = f"<{slack.link_to(source, thread)}|another thread>" if slack.address else "another thread"
         quoted = what.replace("<!", "&lt;!").replace("\n", "\n>")  # so that it does not notify the whole channel
@@ -120,7 +120,7 @@ async def say_hello(slack: SlackChannel, event: dict) -> None:
     if event.get("user") != slack.bot:
         return
     try:
-        if await _is_shared(slack, channel):
+        if await slack.is_shared(channel):
             return
         answer = await slack.web.conversations_history(channel=channel, limit=MOST_READ)
         from_people = [message for message in reversed(answer["messages"]) if message.get("subtype") in (None, "file_share")]
@@ -142,40 +142,37 @@ def is_hello(request_id: str) -> bool:
 
 
 def told(slack: SlackChannel, messages: list[dict] | None, longest: int | None = None) -> str:
-    """What was said, for an agent, without our checklists. People of another company may not give VD work, so what they wrote is left out.
-    Nor may apps, such as an alert that the thread is about, so those are marked."""
+    """What was said, for an agent, without our checklists. What people wrote who may not give VD work is left out. Nor may apps, such as an
+    alert that the thread is about, so those are marked."""
     if messages is None:
         return "(Slack did not let VD read it.)"
     lines = []
     for message in messages:
         is_ours, text = message.get("user") == slack.bot, plain(message.get("text", ""))
-        if slack._is_foreign(message) or not text or (is_ours and slack_checklist.is_one(text, slack.project.project)):
+        if slack.is_outsider(message) or not text or (is_ours and slack_checklist.is_one(text, slack.project.project)):
             continue
         if is_ours and text.endswith(MORE):
-            whole = plain("\n".join(filter(None, map(_in_block, message.get("blocks") or []))))
-            text = whole if len(whole) >= len(text) else text.removesuffix(MORE) + CUT
+            blocks = message.get("blocks") or []
+            is_there = any(block["type"] != "section" and _in_block(block) for block in blocks)  # a section holds only whom it is for
+            text = plain("\n".join(filter(None, map(_in_block, blocks)))) if is_there else text.removesuffix(MORE) + CUT
         if longest and len(text) > longest:
             text = text[:longest] + CUT
         who = "VD" if is_ours else AN_APP if message.get("bot_id") or not message.get("user") else message["user"]
         lines.append(f"- {who}: {text}".replace("\n", "\n  "))  # or a line of it could pass for another message
-    if any(slack._is_foreign(message) for message in messages):
-        lines.append("(What people of another company wrote was left out.)")
+    if any(slack.is_outsider(message) for message in messages):
+        lines.append("(What people wrote who may not give VD work was left out.)")
     return "\n".join(lines) or "(Nothing yet.)"
-
-
-async def _is_shared(slack: SlackChannel, channel: str) -> bool:
-    """Whether people of another company are in it."""
-    info = (await slack.web.conversations_info(channel=channel))["channel"]
-    return bool(info.get("is_ext_shared") or info.get("is_pending_ext_shared"))
 
 
 def _in_block(part: dict) -> str:
     """The words in a block of a message, or in a part of one. Slack may give back what was sent as Markdown in smaller blocks."""
-    kind, text = part.get("type"), part.get("text") or part.get("url") or ""
+    kind, text = part.get("type"), part.get("text") or ""
     if kind in ("actions", "context"):
         return ""
     if isinstance(text, dict):
         return text["text"]
+    if url := part.get("url"):
+        return f"[{text}]({url})" if text else url
     if rows := part.get("rows"):
         return "\n".join(" | ".join(map(_in_block, row)) for row in rows)
     return text or ("\n" if kind in ("rich_text", "rich_text_list") else "").join(map(_in_block, part.get("elements") or []))

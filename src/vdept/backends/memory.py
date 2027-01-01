@@ -153,6 +153,14 @@ class MemoryBus:
             raise NobodyAnswers(subject)
         return await self.answers[subject](data)
 
+    async def serve(self, subject: str, answer: Callable[[bytes], Awaitable[bytes]]) -> None:
+        self.answers[subject] = answer
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if self.answers.get(subject) is answer:
+                del self.answers[subject]
+
 
 def memory_backend(lock_seconds: float = LOCK_SECONDS, ack_wait: float = 60.0) -> Backend:
     return Backend(bus=MemoryBus(ack_wait=ack_wait), records=MemoryRecords(lock_seconds))

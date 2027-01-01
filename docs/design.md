@@ -206,6 +206,23 @@ The ids of these requests are made of the message's channel and time, so a messa
 **VD says hello in a channel it was added to (R78).** Slack tells it with `member_joined_channel`. The greeting itself opens the thread, and what people
 write there goes to the request that wrote it.
 
+**VD can listen in a channel (R79).** `slack_listening.py` keeps a row in the records for each place where VD listens: a channel where someone
+turned it on, and the thread under a message that VD passed on or asked about. A place is read from Slack when it was quiet for 4 seconds, or
+after 20 at most.
+
+1. **Sort.** What already has a request, a tag or a goal is left out, and so are bots, other workspaces and people who may not use VD. Exact
+   commands need no judgment. For the rest, `vd slack` asks a manager's machine over the bus, because that one has the login for Claude
+   (`runtime/listening.py`). Each message gets one answer: nothing, start, a thread, the same as an earlier message, stop, or unsure.
+2. **Save.** What follows from it goes into the row before anything is done, with the time of the last message that was read. So a crash repeats
+   nothing and loses nothing.
+3. **Do.** Each message is fetched again first, as it is by then. A new request holds the last 15 messages of the channel as context. A message for another thread is
+   sent there as if it had been written in it, with a note for the agent that VD judged so. "Make it a new thread", a tag or words under the
+   message move it, and the agent that had it is told.
+
+An edit or a deletion goes where the message went. When Claude cannot be reached, VD tries again for up to a day. After five answers in the wrong shape, it leaves those messages alone.
+
+**Only some people may use VD (R80),** when `people` is set. `vd slack` checks it for messages, buttons, Stop and changes, before anything else is done.
+
 **A schedule starts a request every day (R39).** The nightly cleanup is ordinary work: a manager gets the
 request, gives each repo to a worker with the `codebase-maintenance` skill, and the change goes through the
 same checks, code review and pull request as any other. Only the start is different:
@@ -889,8 +906,8 @@ goal, agents cannot add goals, and the list is not on the live page. Changing th
 waits for its pass, and workers fix what it finds. Only tests have shown that so far. [How it works](reviewer/design.md).
 
 **What was tried in a real Slack (R31).** Direct messages, mentions, the checklist, buttons and files in both directions work there (Dec 31). Stop,
-"status", changed messages, the commands and the hello (R68, R72 to R78) are tested with a pretend Slack only. The channel connects one workspace,
-and takes requests from everyone who can write to the app.
+"status", changed messages, the commands, the hello, listening and the list of people (R68, R72 to R80) are tested with a pretend Slack only. The
+channel connects one workspace. All requests can reach all repos of the project, whoever asks and in whatever channel.
 
 **The central database (R48) is built, apart from backups.** Postgres keeps the requests, agents,
 tasks, runs, messages, locks and sessions; [Database design](database.md) has the tables. Agents cannot read its password on Linux; on
@@ -1034,3 +1051,7 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d99"></a>D99 | [R75](requirements.md#r75) | The managers' machines ask GitHub once a minute, as for VD's own pull requests, and the news goes to Slack without an agent (Dec 31). | `vd slack` has no access to GitHub. Only repos of the project are followed, because the same login may see others. | GitHub webhooks (need a public address)<br>Wake an agent for each piece of news (costs money, and there is nothing to decide) |
 | <a name="d100"></a>D100 | [R76](requirements.md#r76) | `!restart` stops the request and starts a new one in the same thread (Dec 31). | It uses what Stop does already, and nothing of the old agents can mix with the new ones. The records keep both. | Clear the manager's session and keep the request (its plan, workers and branches would still steer it) |
 | <a name="d101"></a>D101 | [R78](requirements.md#r78) | An agent writes the hello, as work that started by itself (Dec 31). | Suggestions that fit need the channel and the repos. As such work it waits at the daily limit, and its id holds the channel, so it happens once. | A fixed text (says nothing about this channel) |
+| <a name="d102"></a>D102 | [R79](requirements.md#r79) | One short question to a small model (Sonnet, low effort, no tools) sorts all new messages of a channel together, a few seconds after the last one (Dec 31). | It sees the channel's threads, what they wait for and the talk before, so "the blue one" finds its question, and a request in three messages stays one. It costs about a cent. | An agent that stays in each channel (reads the same, costs more and can be stuck)<br>Rules in code (they cannot tell talk from a request)<br>The manager itself (a full run for each "thanks") |
+| <a name="d103"></a>D103 | [R79](requirements.md#r79) | The decision only chooses a place. It never stops work, writes an answer or reaches another channel, and each wrong one can be undone with a tap (Dec 31). | A model can be wrong, and a message can try to steer it. | Let it act and answer too |
+| <a name="d104"></a>D104 | [R79](requirements.md#r79) | It is turned on by a message in the channel, and kept in the records (Dec 31). | No file to edit and nothing to restart, and the people in the channel see that VD reads along. | A list of channels in project.yaml |
+| <a name="d105"></a>D105 | [R80](requirements.md#r80) | `people` in project.yaml lists Slack member ids (Dec 31). | Who may spend money is decided where the other limits are, and not by someone in the chat. | By role in Slack (an app cannot rely on it)<br>A list for each channel (no one needs it yet) |

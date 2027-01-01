@@ -158,6 +158,13 @@ create table if not exists followed_pulls (
     primary key (conversation, url)
 );
 
+-- Where VD reads what nobody tagged it in: a channel, or the thread under a message that it passed on or asked about.
+create table if not exists listening (
+    conversation text primary key,
+    state jsonb not null,
+    created_at timestamptz not null default now()
+);
+
 -- json, not jsonb: entries are kept as Claude wrote them, and jsonb refuses some text that tool output can hold.
 create table if not exists session_entries (
     agent_id text not null references agents,

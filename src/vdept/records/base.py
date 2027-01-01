@@ -251,7 +251,7 @@ class Overview:
     requests: list[Request]  # newest first
     members: list[Member]  # every agent on these requests, oldest first
     open_pulls: list[Pull] = field(default_factory=list)  # their pull requests that wait to be merged, oldest first
-    reviews: list[Run] = field(default_factory=list)  # by the reviewer, oldest first; empty when one request was asked for
+    reviews: list[Run] = field(default_factory=list)  # and readings of channels (R79), oldest first; empty for one request
     paused_for: float = 0.0  # seconds until the department tries again, after it reached the Claude plan's usage limit
 
 
@@ -310,6 +310,9 @@ class LockLost(Exception):
         super().__init__(f"this machine no longer holds the lock on {lock.agent_id}")
 
 
+LISTENING = "reading a channel"  # what such a run is about (R79)
+
+
 class TooManyOpen(Exception):
     """The manager already has as many agents at work as it may have."""
 
@@ -358,6 +361,22 @@ class Records(Protocol):
 
     async def open_threads(self, prefix: str) -> list[str]:
         """The requests in conversations that start with ``prefix`` whose thread has a true ``is_open``, and new ones without a thread."""
+
+    async def recent_conversations(self, prefix: str, days: int, most: int) -> list[str]:
+        """Conversations that start with ``prefix`` and in which a request was made, written to or finished lately, the last one first."""
+
+    # Where a channel reads what nobody tagged it in (R79), and what it still has to do there. Only the channel reads the state.
+    async def listen(self, conversation: str, state: dict[str, Any]) -> None:
+        """Start, or start again."""
+
+    async def listening(self, conversation: str) -> dict[str, Any] | None: ...
+
+    async def update_listening(self, conversation: str, state: dict[str, Any]) -> bool:
+        """False, and nothing changes, when it ended in the meantime."""
+
+    async def stop_listening(self, conversation: str) -> None: ...
+
+    async def all_listening(self, prefix: str) -> list[str]: ...
 
     async def last_writer(self, prefix: str) -> str | None:
         """The ``person`` of the newest thread in these conversations that has one."""
@@ -570,7 +589,8 @@ class Records(Protocol):
     async def end_run(self, run_id: str, result: RunResult, cost_usd: float | None, error: str = "", *, lock: Lock) -> None: ...
 
     async def add_review(self, run: Run) -> None:
-        """A review of a pull request by the reviewer, saved once it has ended. No request has it, so it needs no lock."""
+        """A review of a pull request by the reviewer, or a reading of a channel, saved once it has ended. No request has it, so it needs
+        no lock."""
 
     # Sessions (R32): what an agent and Claude said and did, entry by entry. ``part`` is MAIN, or a helper agent that
     # Claude started itself. Saving adds only entries it does not have yet: an entry with a ``uuid`` is saved once.

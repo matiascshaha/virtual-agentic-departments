@@ -959,3 +959,34 @@ async def test_a_review_of_a_pull_request_is_on_no_request_and_counts_for_the_da
     assert found.cost_usd == 1.5 and 0 <= found.seconds < 5
     assert (await records.overview("req-1")).reviews == []
     assert await records.spent_today("UTC") == 1.5
+
+
+async def test_the_conversations_of_a_channel_come_by_who_moved_last(records):
+    async def start(name: str, conversation: str) -> None:
+        boss = replace(BOSS, id=f"boss-{name}", request_id=f"req-{name}")
+        await records.create_request("x", boss, Task(boss.id, "x"), conversation)
+
+    await start("a", "slack:T1:C1:1.0")
+    await start("b", "slack:T1:C1:2.0")
+    await start("other", "slack:T1:C2:3.0")
+    await start("like", "slack:T1:C_1:4.0")
+    assert await records.recent_conversations("slack:T1:C1:", 14, 5) == ["slack:T1:C1:2.0", "slack:T1:C1:1.0"]
+    await records.add_message(Message("req-a", PERSON, "boss-a", "and this"))
+    await start("b2", "slack:T1:C1:2.5")
+    await start("a2", "slack:T1:C1:1.0")
+    assert await records.recent_conversations("slack:T1:C1:", 14, 2) == ["slack:T1:C1:1.0", "slack:T1:C1:2.5"]
+    assert await records.recent_conversations("slack:T1:C1:", 0, 5) == []
+
+
+async def test_where_to_listen_is_kept_until_it_ends(records):
+    place = "slack:T1:C1:"
+    assert await records.listening(place) is None and not await records.update_listening(place, {"until": "2"})
+    await records.listen(place, {"until": "1", "todo": [{"do": "start", "messages": ["1"]}]})
+    await records.listen(f"{place}1.0", {"until": "1"})
+    await records.listen("slack:T2:C1:", {"until": "1"})
+    assert await records.all_listening("slack:T1:") == [place, f"{place}1.0"]
+    assert await records.update_listening(place, {"until": "2", "todo": []})
+    assert await records.listening(place) == {"until": "2", "todo": []}
+    await records.stop_listening(place)
+    assert await records.listening(place) is None and not await records.update_listening(place, {"until": "3"})
+    assert await records.all_listening("slack:T1:") == [f"{place}1.0"]

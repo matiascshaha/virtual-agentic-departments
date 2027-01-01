@@ -188,6 +188,41 @@ class PostgresRecords:
         )
         return [row["id"] for row in rows]
 
+    async def recent_conversations(self, prefix: str, days: int, most: int) -> list[str]:
+        rows = await self.pool.fetch(
+            """select conversation from requests where starts_with(conversation, $1)
+               group by conversation having max(greatest(created_at, asked_at, finished_at)) > now() - make_interval(days => $2)
+               order by max(greatest(created_at, asked_at, finished_at)) desc limit $3""",
+            prefix,
+            days,
+            most,
+        )
+        return [row["conversation"] for row in rows]
+
+    async def listen(self, conversation: str, state: dict[str, Any]) -> None:
+        await self.pool.execute(
+            "insert into listening (conversation, state) values ($1, $2::jsonb) on conflict (conversation) do update set state = $2::jsonb",
+            conversation,
+            json.dumps(state),
+        )
+
+    async def listening(self, conversation: str) -> dict[str, Any] | None:
+        return json.loads(await self.pool.fetchval("select state from listening where conversation = $1", conversation) or "null")
+
+    async def update_listening(self, conversation: str, state: dict[str, Any]) -> bool:
+        return bool(
+            await self.pool.fetchval(
+                "update listening set state = $2::jsonb where conversation = $1 returning true", conversation, json.dumps(state)
+            )
+        )
+
+    async def stop_listening(self, conversation: str) -> None:
+        await self.pool.execute("delete from listening where conversation = $1", conversation)
+
+    async def all_listening(self, prefix: str) -> list[str]:
+        rows = await self.pool.fetch("select conversation from listening where starts_with(conversation, $1) order by 1", prefix)
+        return [row["conversation"] for row in rows]
+
     async def last_writer(self, prefix: str) -> str | None:
         return await self.pool.fetchval(
             """select thread ->> 'person' from requests where starts_with(conversation, $1) and thread ->> 'person' is not null

@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -102,6 +102,7 @@ class Channel(_Strict):
     adapter: Literal["slack"]
     target: str
     credentials: str = "slack-token"  # the Kubernetes secret with the channel's tokens
+    people: list[Annotated[str, Field(pattern=r"^[UW][A-Z0-9]+$")]] | None = None  # member ids of who may use VD (R80). None: all
 
 
 OFTEN = "often"  # the CronJob that runs every 5 minutes. No schedule can have this name

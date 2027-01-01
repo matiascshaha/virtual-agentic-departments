@@ -93,6 +93,11 @@ class Run:
     error: str = ""
     cost_usd: float | None = None  # None when unknown: Claude tells the cost at the end
 
+    @property
+    def is_pull_review(self) -> bool:
+        """By the reviewer (R40), and not an agent's own code review (R50)."""
+        return self.agent_id is None and self.about.startswith("http")
+
 
 @dataclass
 class Message:
@@ -422,7 +427,8 @@ class Records(Protocol):
 
     # The daily limit (R62). A day starts at midnight in the given time zone.
     async def spent_today(self, time_zone: str) -> float:
-        """What the runs that started today and have ended cost. An unknown cost is estimated from how long the run took."""
+        """What the runs that started today and have ended cost, without the reviewer's (R40). An unknown cost is estimated from how
+        long the run took."""
 
     async def started_by_itself(self, request_id: str) -> bool: ...
 

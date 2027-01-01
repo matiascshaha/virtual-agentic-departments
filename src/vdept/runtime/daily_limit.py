@@ -1,6 +1,6 @@
 """What the department may spend in a day (R62).
 
-Everything that runs counts, but only work that VD started by itself waits once the limit is reached: a manager does not take
+Everything that runs counts, except for the reviewer (R40), which has no limit for the day. But only work that VD started by itself waits once the limit is reached: a manager does not take
 its next message, and a worker puts its next task on hold. What the person asks for goes on, and so does work they wrote to today.
 """
 

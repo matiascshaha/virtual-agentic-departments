@@ -361,7 +361,8 @@ Once the department has spent `usd` today, work that it started by itself, from 
 until midnight in `time_zone`. Nothing is lost, and you are told once. What you ask for goes on, and so does a goal or a
 scheduled request you write to that day.
 
-- **All work counts,** also what you ask for. The dollars are Claude Code's own estimates at API prices, so with a Claude
+- **All work counts,** also what you ask for, except what [the reviewer](#the-reviewer) spends. Nothing limits that for a day, only
+  `max_budget_usd` for one review, and `vd status` shows it. The dollars are Claude Code's own estimates at API prices, so with a Claude
   plan they are not a bill, but still show how much was used.
 - **A day can end above it.** What is under way is finished first. A typical worker's task costs under $1, but one where every
   try and review reaches its default cap costs about $19.

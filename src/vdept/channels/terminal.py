@@ -37,11 +37,13 @@ async def send_request(
     conversation: str | None = None,
     request_id: str | None = None,
     by_itself: bool = False,
+    model: str | None = None,
+    instead_of: str | None = None,
 ) -> str:
     """Start a request. With the id of one that already started, nothing happens. ``by_itself``: nobody asked for it right now, so
-    it waits when the daily limit is reached (R62)."""
+    it waits when the daily limit is reached (R62). ``instead_of``: the request that it replaces."""
     manager, task = new_request(target, text, channel, request_id)
-    if await backend.records.create_request(text, manager, task, conversation, by_itself):
+    if await backend.records.create_request(text, manager, task, conversation, by_itself, model, instead_of):
         await send_saved(backend, names, (), task)
     return manager.request_id
 
@@ -80,6 +82,8 @@ async def outbox(bus: Bus, names: Names, request_id: str | None = None, from_sta
 
 def render(env: Envelope) -> str:
     p = env.payload
+    if env.type == "pull.news":
+        return p["text"]
     if env.type == "human.question":
         text = p.get("text", "")
         if files := p.get("files"):

@@ -185,7 +185,7 @@ class WorkerRunner:
         is_back = await put_back(turn)
         session = AgentSession(rt.records, work.lock)
         request = HarnessRequest(
-            agent=self.agent,
+            agent=await rt.as_asked(self.agent, me.request_id),
             system_prompt=system_prompt(rt, self.agent),
             prompt=await self.prompt(work, repos, is_back, await bring_files(rt, me.request_id, workspace)),
             cwd=workspace,
@@ -315,7 +315,9 @@ class WorkerRunner:
         """Save the result, then send it where its route says; by default back to the agent that assigned the task."""
         me, details, following = work.me, details or {}, None
         is_message = "from" in work.task.details  # then the result goes to who wrote it, not along a route
-        tell = await self.rt.results(me, work.task, status, summary, work.merged) if is_message else []
+        tell = (
+            await self.rt.results(me, work.task, status, summary, work.merged, work.turn.model if work.turn else "") if is_message else []
+        )
         target = None if is_message else resolve_route(self.rt.registry.routes, self.role, status)
         if target is not None and target != work.manager.role:
             agent = replace(me, id=new_id(target), role=target)

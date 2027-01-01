@@ -21,6 +21,7 @@ from .base import (
     Agent,
     AtWork,
     File,
+    FollowedPull,
     Goal,
     Lock,
     LockLost,
@@ -68,11 +69,13 @@ class MemoryRecords:
         self._sources: dict[str, int] = {}  # the messages that added a goal or to one, and its number
         self._asked: dict[str, datetime] = {}  # request id to when the person last wrote to it
         self._started: dict[str, datetime] = {}  # request id to when it was made
+        self._models: dict[str, str | None] = {}  # request id to the model that a person asked for
         self._resend: dict[str, datetime] = {}  # the tasks on hold, and when each is due
         self._unpushed: dict[str, dict[str, bytes]] = {}  # task id and repo to bundle
         self._stops: dict[str, Stop] = {}  # by request id
         self._threads: dict[str, dict[str, Any]] = {}  # by request id
         self._files: dict[str, dict[str, File]] = {}  # by conversation and file id
+        self._followed: dict[tuple[str, str], tuple[FollowedPull, float]] = {}  # by conversation and url, with when GitHub was asked
         self._sent_files: dict[str, list[File]] = {}  # by message id
         self._sessions: dict[tuple[str, str], list[dict[str, Any]]] = {}  # agent id and part to entries
 
@@ -100,15 +103,34 @@ class MemoryRecords:
         self._tasks[task.id] = deepcopy(task)
         self._created[task.id] = time.monotonic()
 
-    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None, by_itself: bool = False) -> bool:
+    async def create_request(
+        self,
+        text: str,
+        manager: Agent,
+        task: Task,
+        conversation: str | None = None,
+        by_itself: bool = False,
+        model: str | None = None,
+        instead_of: str | None = None,
+    ) -> bool:
         if manager.request_id in self._requests:
             return False
         self._requests[manager.request_id] = Request(manager.request_id, text, "working", by_itself)
         self._started[manager.request_id] = datetime.now(UTC)
+        self._models[manager.request_id] = model
         if conversation:
             await self.set_conversation(manager.request_id, conversation)
+        for goal in self._goals:
+            if instead_of and goal.request_id == instead_of:
+                goal.request_id = manager.request_id
         self._add(manager, task)
         return True
+
+    async def set_model(self, request_id: str, model: str | None) -> None:
+        self._models[request_id] = model
+
+    async def model(self, request_id: str) -> str | None:
+        return self._models.get(request_id)
 
     async def latest_request(self, conversation: str) -> str | None:
         return self._conversations.get(conversation)
@@ -560,6 +582,29 @@ class MemoryRecords:
             return []
         self._pulls[pull.url] = replace(known, status=pull.status, told=list(pull.told), failed_rounds=pull.failed_rounds)
         return [self._deliver(message) for message in tell]
+
+    async def follow_pull(self, followed: FollowedPull) -> bool:
+        key = followed.conversation, followed.url
+        is_new = key not in self._followed
+        self._followed.setdefault(key, (deepcopy(followed), float("-inf")))
+        return is_new
+
+    async def followed_pulls(self, conversation: str) -> list[FollowedPull]:
+        return deepcopy([followed for followed, _ in self._followed.values() if followed.conversation == conversation])
+
+    async def due_followed(self, every: float) -> list[FollowedPull]:
+        now = time.monotonic()
+        due = [followed for followed, at in self._followed.values() if now - at >= every]
+        self._followed |= {(followed.conversation, followed.url): (followed, now) for followed in due}
+        return deepcopy(due)
+
+    async def update_followed(self, followed: FollowedPull) -> None:
+        key = followed.conversation, followed.url
+        if key in self._followed:
+            self._followed[key] = deepcopy(followed), self._followed[key][1]
+
+    async def unfollow_pull(self, conversation: str, url: str) -> None:
+        self._followed.pop((conversation, url), None)
 
     async def main_failures(self, repo: str) -> list[MainFailure]:
         now = time.monotonic()

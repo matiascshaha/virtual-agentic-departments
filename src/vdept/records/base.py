@@ -109,6 +109,7 @@ class Message:
     created_at: datetime | None = field(default=None, compare=False)
     options: list[str] = field(default_factory=list)  # the answers that the person can choose from
     files: list[File] = field(default_factory=list)  # for the person (R71). Read back without their content
+    model: str = ""  # the one that wrote it, for the person (R74). Empty when VD itself did
 
     @property
     def can_answer(self) -> bool:
@@ -159,6 +160,16 @@ class FailedJob(NamedTuple):
     workflow_id: int
     name: str  # empty when the workflow file itself is broken
     run_id: int
+
+
+@dataclass
+class FollowedPull:
+    """A pull request whose news a person wants to hear in a conversation (R75). It does not have to be one of VD's."""
+
+    conversation: str
+    url: str
+    person: str | None = None  # who asked, as the channel knows them
+    told: list[str] | None = None  # None until the first look
 
 
 @dataclass
@@ -304,8 +315,23 @@ class TooManyOpen(Exception):
 
 
 class Records(Protocol):
-    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None, by_itself: bool = False) -> bool:
-        """Save a request together with its first manager and that manager's task. False if its id is taken: nothing changes then."""
+    async def create_request(
+        self,
+        text: str,
+        manager: Agent,
+        task: Task,
+        conversation: str | None = None,
+        by_itself: bool = False,
+        model: str | None = None,
+        instead_of: str | None = None,
+    ) -> bool:
+        """Save a request together with its first manager and that manager's task. False if its id is taken: nothing changes then.
+        ``instead_of`` is the request whose goal it takes over, if that has one."""
+
+    async def set_model(self, request_id: str, model: str | None) -> None:
+        """The model that every agent of a request uses from its next run on. None: each agent's own."""
+
+    async def model(self, request_id: str) -> str | None: ...
 
     async def latest_request(self, conversation: str) -> str | None:
         """The id of the newest request that was sent in this conversation (R47)."""
@@ -516,6 +542,19 @@ class Records(Protocol):
 
     # Failing checks on a main branch (R63). Each is saved in one step with what it leads to. When another machine was
     # first, its number is taken: nothing changes, and the answer is False or None.
+    async def follow_pull(self, followed: FollowedPull) -> bool:
+        """Tell a conversation from now on what happens to a pull request (R75). Returns False when it is told already."""
+
+    async def followed_pulls(self, conversation: str) -> list[FollowedPull]: ...
+
+    async def due_followed(self, every: float) -> list[FollowedPull]:
+        """Those that nobody looked at for this many seconds. Each goes to one caller."""
+
+    async def update_followed(self, followed: FollowedPull) -> None:
+        """Save what was told. Nothing happens when a person ended it in the meantime."""
+
+    async def unfollow_pull(self, conversation: str, url: str) -> None: ...
+
     async def main_failures(self, repo: str) -> list[MainFailure]:
         """Newest first."""
 

@@ -24,6 +24,7 @@ from ..records.base import GITHUB, PERSON, STOPPED, Agent, Lock, LockLost, Messa
 from ..records.sessions import AgentSession
 from .attached import bring_files
 from .daily_limit import is_held
+from .followed_pulls import tell_followers
 from .heartbeat import heartbeat, while_locked
 from .pauses import run_through_limits
 from .places import place_for_turn
@@ -44,6 +45,7 @@ OUTAGE_TRIES = 8  # two hours
 STARTED_BY_ITSELF = {  # by the channel of a request that no person sent
     "schedule": "This request started by itself, on a schedule",
     "backlog": "The person put this goal on the list of work, and it is its turn now",
+    "hello": "VD was just added to a Slack channel, and introduces itself there",
     "event": "VD started this request by itself, because of what it saw on GitHub. No person asked for it, so it adds nothing to the requirements",
 }
 
@@ -129,6 +131,7 @@ class ManagerRunner:
         while not stop.is_set():
             try:
                 await watch_pulls(self.rt)
+                await tell_followers(self.rt)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -343,7 +346,7 @@ class ManagerAtWork:
         turn.plan_branch = me.branch
         session = AgentSession(rt.records, lock)
         request = HarnessRequest(
-            agent=self.agent,
+            agent=await rt.as_asked(self.agent, me.request_id),
             system_prompt=system_prompt(rt, self.agent),
             prompt=await self.prompt(env, message, me, task, is_retry=delivery.num_delivered > 1),
             cwd=self.workspace,
@@ -391,12 +394,12 @@ class ManagerAtWork:
         still_asks = task.status == "blocked" and "failure" not in task.details and not _answers(message, me)
         if has_stopped and count(env) == MOST_WAKE_UPS:
             async with heartbeat(rt, delivery, None):
-                turn.outcome = await give_up(turn)
+                turn.outcome, turn.model = await give_up(turn), ""  # VD wrote that itself
         outcome = turn.outcome
         if turn.closed:
-            turn.closed = await self.report(me, task, "done", outcome.summary, read=env.message_id)
+            turn.closed = await self.report(me, task, "done", outcome.summary, {"model": turn.model}, env.message_id)
         elif outcome is not None:
-            await self.report(me, task, "blocked", outcome.summary, read=env.message_id)
+            await self.report(me, task, "blocked", outcome.summary, {"model": turn.model}, env.message_id)
         elif message:
             await records.mark_read(lock, [message.id])
         if outcome is None and still_asks:  # it finished as blocked before, and this message was not the answer
@@ -435,7 +438,7 @@ class ManagerAtWork:
     async def report(self, me: Agent, task: Task, status: str, summary: str, details: dict | None = None, read: str | None = None) -> bool:
         """Save and send how it went. Returns True when the scope closed. A blocked one stays open: it goes on once it has its answer."""
         is_done = status == "done"
-        tell = await self.rt.results(me, task, status, summary) if "from" in task.details else []
+        tell = await self.rt.results(me, task, status, summary, model=(details or {}).get("model", "")) if "from" in task.details else []
         to_send = await self.rt.records.report(
             self.lock,
             task.id,

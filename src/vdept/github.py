@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
 from typing import Any, Literal
@@ -133,6 +133,7 @@ class PullActivity:
     running: list[str]
     passing: list[str]
     verdicts: dict[str, Verdict]  # the reviewer's checks, which are not in the three lists
+    approvals: list[tuple[str, str]] = field(default_factory=list)  # the review's id and who approved
 
 
 @dataclass(frozen=True)
@@ -277,6 +278,11 @@ async def read_activity(repo: str, number: int, reviewer_app: int | None = None)
         running=sorted(name for name, state in checks.items() if state in WAITING) + unread,
         passing=sorted(name for name, state in checks.items() if state in PASSING),
         verdicts=_verdicts(from_reviewer),
+        approvals=[
+            (node["id"], _comment(node).author)
+            for node in pages[0]["reviews"]["nodes"]
+            if node["state"] == "APPROVED" and (not is_public or _is_trusted(node))
+        ],
     )
 
 

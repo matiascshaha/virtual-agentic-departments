@@ -196,6 +196,8 @@ async def test_after_three_rounds_only_the_new_part_is_reviewed(reviewer, model)
         [finder, *_], [risk] = ([text for shape, text in model.asked if shape == wanted] for wanted in ("Findings", "TierAnswer"))
         assert ("\n<new_since_last_review>\n" in finder) == ("+part 1" not in finder) == (round_number == 4)
         assert f"+part {round_number}" in finder and "+part 1" in risk
+        checks = [text for shape, text in model.asked if shape == "Verdicts"]
+        assert len(checks) == (round_number > 1) and not any("+part" in text for text in checks), "it opens the files itself"
         text = reviewer.github.posted[-1]["body"]
         assert ("reconsider the approach" in text) == (round_number >= 3) and f"Round {round_number} " in text
 

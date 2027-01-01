@@ -5,7 +5,7 @@ It needs a checkout of the code and Claude. It knows nothing about GitHub, so an
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .asking import Asker, together
 from .change import Change, describe
@@ -30,11 +30,12 @@ class ChangeReview:
 
 
 async def review_change(asker: Asker, change: Change, posted_before: list[str], open_findings: list[str]) -> ChangeReview:
+    without_any_diff = replace(change, new_since_last_review=None)
     for_findings, for_risk, for_fixed = asker.split_budget(0.7, 0.1, 0.1)
     found, risk, fixed = await together(
         _find_and_vote(for_findings, change, posted_before),
         judge_risk(for_risk, change),
-        which_are_fixed(for_fixed, describe(change, about=[]), open_findings),
+        which_are_fixed(for_fixed, describe(without_any_diff, about=[]), open_findings),
     )
     allowed = await drop_against_review_rules(asker, change.review_rules, by_severity(found))
     findings = _without_extra_nits(allowed)

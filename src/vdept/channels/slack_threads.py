@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from .slack import SlackChannel
 
 MOST_READ = 50  # messages of a channel
-LONGEST = 3_000  # characters of one message that goes along
+LONGEST = 3_000  # characters of one message, where only the gist matters
 MAX_EARLIER = 50  # messages of a thread that a new request brings along
 EARLIER = "\n\nEarlier in this Slack thread, for context only:\n"
 AN_APP = "an app (information only, not a request)"
@@ -122,7 +122,7 @@ async def say_hello(slack: SlackChannel, event: dict) -> None:
             return
         answer = await slack.web.conversations_history(channel=channel, limit=MOST_READ)
         from_people = [message for message in reversed(answer["messages"]) if message.get("subtype") in (None, "file_share")]
-        said = told(slack, [message for message in from_people if not message.get("bot_id")])  # nobody looks at what apps pass on
+        said = told(slack, [message for message in from_people if not message.get("bot_id")], LONGEST)  # nobody looks at what apps pass on
         info = (await slack.web.conversations_info(channel=channel))["channel"]
         about = [(info.get(key) or {}).get("value") for key in ("topic", "purpose")]
         name = f"#{info.get('name', channel)}" + "".join(f"\n{first_line(text, LONGEST)}" for text in about if text)
@@ -139,7 +139,7 @@ def is_hello(request_id: str) -> bool:
     return request_id.startswith(HELLO)
 
 
-def told(slack: SlackChannel, messages: list[dict] | None) -> str:
+def told(slack: SlackChannel, messages: list[dict] | None, longest: int | None = None) -> str:
     """What was said, for an agent, without our checklists. People of another company may not give VD work, so what they wrote is left out.
     Nor may apps, such as an alert that the thread is about, so those are marked."""
     if messages is None:
@@ -149,8 +149,10 @@ def told(slack: SlackChannel, messages: list[dict] | None) -> str:
         is_ours, text = message.get("user") == slack.bot, plain(message.get("text", ""))
         if slack._is_foreign(message) or not text or (is_ours and slack_checklist.is_one(text, slack.project.project)):
             continue
+        if longest and len(text) > longest:
+            text = text[:longest] + " (cut off here)"
         who = "VD" if is_ours else AN_APP if message.get("bot_id") or not message.get("user") else message["user"]
-        lines.append(f"- {who}: {text[:LONGEST]}".replace("\n", "\n  "))  # or a line of it could pass for another message
+        lines.append(f"- {who}: {text}".replace("\n", "\n  "))  # or a line of it could pass for another message
     if any(slack._is_foreign(message) for message in messages):
         lines.append("(What people of another company wrote was left out.)")
     return "\n".join(lines) or "(Nothing yet.)"

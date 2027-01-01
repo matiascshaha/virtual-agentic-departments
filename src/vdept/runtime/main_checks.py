@@ -67,14 +67,18 @@ async def look(backend: Backend, names: Names, managers: Collection[str], event:
     today = [failure for failure in earlier if failure.seconds_ago < DAY_SECONDS]
     last = earlier[0] if earlier else None
     status = last and await records.request_status(last.request_id)
-    if status == "working" and last in today:
+    is_stopped = last is not None and (await records.stopped(last.request_id)).is_stopped
+    has_passed = last is not None and all(checks.passed_since(*job) for job in last.jobs)
+    if is_stopped and not has_passed:
+        return None  # a person wants nobody at this failure. It is not marked as told, so a later one starts anew
+    if status == "working" and last in today and not is_stopped:
         return None  # looked at again once it is done, or tomorrow
     if len(today) >= MOST_A_DAY:
         log.warning("checks fail on %s of %s, but VD worked on it %d times in 24 hours; waiting", repo.branch, on_github, MOST_A_DAY)
         return None
     is_last_today = len(today) + 1 == MOST_A_DAY
     number = last.number + 1 if last else 1
-    if last and not (status == "done" and all(checks.passed_since(*job) for job in last.jobs)):
+    if last and not (has_passed and (status == "done" or is_stopped)):
         manager = await records.first_manager(last.request_id)
         if manager.role == event.target:
             text = describe(repo, on_github, failing, is_again=True, is_last_today=is_last_today)

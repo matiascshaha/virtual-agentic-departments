@@ -55,6 +55,7 @@ class Runtime:
     retry_base: float = 5.0  # first retry delay in seconds; doubles each attempt, capped at 60
     keep_every: float = 60.0  # seconds between copies of a worker's work that is not pushed (unpushed.py)
     place_every: float = 3.0  # seconds between tries to get a place (R64)
+    stop_every: float = 2.0  # seconds between looks at whether a person stopped the request that an agent works on (R68)
     shortest_pause: float = 60.0  # seconds, at the usage limit of the Claude plan
     longest_pause: float = 30 * 60.0
     outage_delay: float = 900.0  # then, for work that started by itself: seconds between tries while Claude does not answer
@@ -180,12 +181,14 @@ class Turn:
     outcome: Outcome | None = None
     closed: bool = False
     wrote_to_person: bool = False
+    was_told_to_be_plain: bool = False  # tools.in_plain_words
     plan_branch: str = ""  # the branch of the manager whose plan this work is in
     passed: list[str] = field(default_factory=list)  # the repos whose change passed its checks and the code review
     tries: dict[str, list[Any]] = field(default_factory=dict)  # a manager's own change: what each try found, by repo (gate.Try)
     has_read_own_change: bool = False  # a worker's: whether it was told to, before the review (tools.READ_YOUR_CHANGE)
     mail: dict[str, Delivery] = field(default_factory=dict)  # what a worker has read during this run, by message id, or else the envelope's
     reading_mail: asyncio.Lock = field(default_factory=asyncio.Lock)
+    runs: list[Run] = field(default_factory=list)  # those that are going: the agent's own, and a code review
     opening: asyncio.Lock = field(default_factory=asyncio.Lock)  # a repo, for a manager
 
 
@@ -195,13 +198,25 @@ async def run_agent(turn: Turn, request: HarnessRequest, task_id: str | None) ->
     limits = {"max_usd": request.max_budget_usd, "max_seconds": request.timeout_s}
     run = Run(turn.agent.name, turn.agent.version, rt.copy_id, turn.me.id, task_id, **limits)
     await rt.records.start_run(run, turn.lock)
+    turn.runs.append(run)
     result = await rt.harness.run(request)
+    turn.runs.remove(run)
     if result.is_error:
         await rt.end_run(run, "failed", result.cost_usd, result.error or "unknown error", lock=turn.lock)
     else:
         await rt.end_run(run, turn.outcome.status if turn.outcome else "done", result.cost_usd, lock=turn.lock)
     return result
 
+
+HOW_TO_WRITE = (
+    "Write to the person like a colleague in a chat. This holds for message_human, and for the summary of finish when a person gave you "
+    "the work. The first sentence is the answer or the result: what they have now, or what you need. One to four short sentences are "
+    "enough for most messages, with the link to what you made. Say what it does for them, and not how you worked. Leave out ids of "
+    "requests, tasks and agents, names of tools, and words such as 'Done' or 'Status' at the start: the channel shows that. When there "
+    "is more that they need, put it after that in a few short lines. Send one message and not two: the summary of finish is sent to them, so do "
+    "not also write it with message_human. If you have told them everything already, give finish an empty summary. Ask one question per "
+    "message, with what you recommend, and give the answers to choose from as options."
+)
 
 MOST_REPOS = 200  # in a manager's prompt
 
@@ -273,7 +288,12 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "same files at the same time, also not for different requests: a task waits until nobody is in its files. So name only what "
             "the task needs. Give no files when it changes nothing.",
             "Write to the person only to answer them, to ask what only they can decide, or to say that something failed or that they have "
-            "to do something. They can see how the work goes without you. Put what you have in one message.",
+            "to do something. They can see how the work goes without you.",
+            HOW_TO_WRITE,
+            "The person follows the table under '## Steps' in your plan while you work, so it has to be true. One row for each piece, also "
+            "when you build it yourself: what they get from it, in plain words and under 60 characters. Status is one of: to do, working, "
+            "done. Owner is the agent's id. Save it in your first minutes, and call mark_step when you begin or finish a piece yourself. For "
+            "a worker's piece the runner does that. A question that needs no work needs no steps.",
             "Each new convention also goes in the repo's own instructions (its CLAUDE.md, or its AGENTS.md when it has only that), in one "
             "line, so that later requests follow it. Give that line to the worker whose piece uses it first, for the same pull request, "
             "and make it one of your success criteria that it is on main. Do the same when a person corrects how the code is written, "
@@ -366,8 +386,8 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "'(from the person)', and tell your manager."
         )
         rules.append(
-            "Ask your manager first. Write to the person only to ask what only they can decide, or to answer them. Everything else goes "
-            "in your finish_task summary."
+            "Ask your manager first. Write to the person only to ask what only they can decide, or to answer them, in one to four plain "
+            "sentences without ids. Everything else goes in your finish_task summary."
         )
         rules.append(
             "Messages for you can arrive while you work, and are shown to you after a tool call. When your manager corrects "

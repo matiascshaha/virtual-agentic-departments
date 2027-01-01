@@ -12,6 +12,11 @@ alter table requests add column if not exists conversation text;  -- for a datab
 create index if not exists requests_conversation on requests (conversation, created_at);
 alter table requests add column if not exists by_itself boolean not null default false;
 alter table requests add column if not exists asked_at timestamptz;
+alter table requests add column if not exists is_stopped boolean not null default false;
+alter table requests add column if not exists stops integer not null default 0;
+alter table requests add column if not exists resumed_by text;
+alter table requests add column if not exists thread jsonb;
+create index if not exists requests_thread_open on requests (created_at) where thread @> '{"is_open": true}';
 
 create table if not exists goals (
     number integer primary key generated always as identity,
@@ -40,6 +45,7 @@ create table if not exists agents (
     created_at timestamptz not null default now()
 );
 alter table agents add column if not exists place text check (place in ('turn', 'task', 'waiting'));  -- for a database from before it
+alter table agents add column if not exists steps jsonb not null default '[]';
 create index if not exists agents_request_id on agents (request_id);
 create index if not exists agents_manager_id on agents (manager_id);
 create index if not exists agents_unfinished on agents (role) where status <> 'done';
@@ -72,12 +78,14 @@ create table if not exists runs (
     machine text not null,
     started_at timestamptz not null default now(),
     ended_at timestamptz,
-    result text check (result in ('done', 'blocked', 'failed', 'crashed')),
+    result text,
     error text not null default '',
     cost_usd numeric
 );
 create index if not exists runs_agent_id on runs (agent_id, started_at);
 create index if not exists runs_task_id on runs (task_id);
+alter table runs drop constraint if exists runs_result_check;  -- for a database from before 'stopped'
+alter table runs add constraint runs_result_check check (result in ('done', 'blocked', 'failed', 'crashed', 'stopped'));
 alter table runs add column if not exists max_usd numeric;
 alter table runs add column if not exists max_seconds numeric;
 create index if not exists runs_started_at on runs (started_at);
@@ -123,6 +131,7 @@ create table if not exists messages (
     sent_at timestamptz,
     read_at timestamptz
 );
+alter table messages add column if not exists options jsonb not null default '[]';
 create index if not exists messages_request_id on messages (request_id, created_at);
 create index if not exists messages_unread on messages (recipient) where read_at is null;
 create index if not exists messages_unsent on messages (created_at) where sent_at is null;
@@ -153,4 +162,14 @@ create table if not exists plan_limit (
     is_only boolean primary key default true check (is_only),
     paused_until timestamptz not null,
     told_reset_at timestamptz not null
+);
+
+-- What a person attached to their messages, by conversation: a goal has files before it has a request.
+create table if not exists files (
+    conversation text not null,
+    id text not null,
+    name text not null,
+    content bytea not null,
+    created_at timestamptz not null default now(),
+    primary key (conversation, id)
 );

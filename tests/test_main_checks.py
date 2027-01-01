@@ -240,6 +240,20 @@ async def test_a_request_that_stays_open_holds_back_a_new_failure_for_a_day(rt, 
     assert await look(rt) == [request_id] and len(await rt.records.messages([request_id])) == 1
 
 
+async def test_a_failure_whose_work_was_stopped_is_left_alone_until_main_has_passed(rt, on_github):
+    on_github.add_run("failure", linux="failure")
+    [first] = await look(rt)
+    assert await rt.records.stop(first, rt.registry.managers())
+    on_github.add_run("failure", linux="failure")
+    await look(rt)
+    assert await rt.records.messages([first]) == [] and len(await rt.records.main_failures("backend")) == 1
+    on_github.add_run("success")
+    on_github.add_run("failure", linux="failure")
+    await look(rt)
+    newest, _ = await rt.records.main_failures("backend")
+    assert newest.request_id != first and await rt.records.request_status(newest.request_id) == "working"
+
+
 async def test_a_repo_puts_vd_to_work_three_times_a_day_at_most(rt, on_github, monkeypatch):
     for time in range(1, 5):
         on_github.add_run("failure", linux="failure")
@@ -383,7 +397,7 @@ async def test_it_gets_a_thread_in_slack(department, on_github, backend, workspa
     on_github.add_run("failure", linux="failure")
     async with running(rt, ["manager"]), connected(rt):
         await start(rt)
-        await workspace.until(lambda: "I am looking at it" in workspace.texts("9.9"))
+        await workspace.until(lambda: "I am looking at it" in workspace.texts("9.0"))
     assert workspace.posts[0]["channel"] == "C7" and "started by itself" in workspace.posts[0]["markdown_text"]
 
 

@@ -42,7 +42,7 @@ async def run_through_limits(turn: Turn, request: HarnessRequest, task_id: str |
         # A run that timed out may have waited for an agent that was paused.
         if not (result.limit or (result.timed_out and await was_paused_since(rt, started))):
             return replace(result, cost_usd=spent)
-        notes = await save_work(turn)
+        notes = await save_work(turn, "work so far, at the usage limit of the Claude plan")
         if result.limit:
             await pause(turn, result.limit)
         next_request = await _to_go_on(request, notes)
@@ -80,8 +80,8 @@ async def pause(turn: Turn, limit: PlanLimit) -> None:
             log.exception("could not send the news about the pause")
 
 
-async def save_work(turn: Turn) -> list[str]:
-    """Push the work so far, so a machine that stops during the pause loses nothing. What fails is tried again at the next pause.
+async def save_work(turn: Turn, why: str) -> list[str]:
+    """Push the work so far, so a machine that stops during a pause loses nothing. What fails is tried again at the next pause.
     Returns what the agent has to know about it."""
     rt, me, notes = turn.rt, turn.me, []
     for name, git in list(turn.repos.items()):  # one can be opened meanwhile
@@ -94,9 +94,9 @@ async def save_work(turn: Turn) -> list[str]:
                     f"In repos/{name} you were in the middle of a merge. Fix git's conflict marks first in: {', '.join(in_merge.splitlines())}."
                 )
             await _note_start(turn, name)
-            await push_unfinished(rt, turn.lock, git, me, name, f"{me.label}: work so far, at the usage limit of the Claude plan")
+            await push_unfinished(rt, turn.lock, git, me, name, f"{me.label}: {why}")
         except (GitError, GitHubError) as e:
-            log.warning("%s: could not push the work in %s before the pause: %s", me.id, name, e)
+            log.warning("%s: could not push the work so far in %s: %s", me.id, name, e)
             notes.append(f"Your work in repos/{name} could not be pushed.")
     if turn.agent.is_manager and turn.context is not None:
         try:

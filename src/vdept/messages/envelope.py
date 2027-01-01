@@ -30,7 +30,7 @@ def new_id(prefix: str) -> str:
 
 
 def now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
 class Envelope(BaseModel):

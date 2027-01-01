@@ -11,7 +11,7 @@ import asyncpg
 import pytest
 
 from vdept.messages.naming import session_id
-from vdept.records.base import GITHUB, MAIN, PERSON, Agent, LockLost, Message, Pull, Run, Task, TooManyOpen, which_limit
+from vdept.records.base import GITHUB, MAIN, PERSON, Agent, LockLost, Message, Pull, Run, Stop, Task, TooManyOpen, which_limit
 from vdept.records.memory import MemoryRecords
 from vdept.records.postgres import RecordsUnavailable, open_records
 from vdept.records.sessions import AgentSession
@@ -891,13 +891,59 @@ async def test_a_database_from_before_the_backlog_gets_what_it_lacks(database):
         "alter table requests drop column by_itself, drop column asked_at",
         "alter table tasks drop column resend_at",
         "alter table runs drop column max_usd, drop column max_seconds",
+        "drop table files",
+        "alter table requests drop column is_stopped, drop column stops, drop column resumed_by, drop column thread",
+        "alter table agents drop column steps",
+        "alter table messages drop column options",
+        "alter table runs drop constraint runs_result_check",
+        "alter table runs add constraint runs_result_check check (result in ('done', 'blocked', 'failed', 'crashed'))",
         "comment on schema vd_demo is 'an older version'",
     ):
         await records.pool.execute(change)
     await records.aclose()
     records = await open_records(database, "vd_demo")
     assert await records.goals() == [] and await records.spent_today(ZONE) == 0 and not await records.may_wait("req-1", ZONE)
+    lock = await records.take(BOSS.id, "a")
+    run = Run("manager", "abc", "a", BOSS.id)
+    await records.start_run(run, lock)
+    await records.end_run(run.id, "stopped", None, lock=lock)
+    assert await records.stop("req-1", ["manager"]) and await records.files("x") == [] and await records.open_threads("x") == []
     await records.aclose()
+
+
+async def test_who_wrote_last_is_who_wrote_on_or_started_the_newest_thread(records):
+    async def start(name: str, person: str) -> None:
+        boss = replace(BOSS, id=f"boss-{name}", request_id=f"req-{name}")
+        await records.create_request("x", boss, Task(boss.id, "x"), f"slack:T1:C1:{name}")
+        await records.save_thread(boss.request_id, {"person": person})
+
+    assert await records.last_writer("slack:T1:") is None
+    await start("a", "U1")
+    await records.add_message(Message("req-a", PERSON, "boss-a", "and this"))
+    await start("b", "U2")
+    assert await records.last_writer("slack:T1:") == "U2"
+    await records.add_message(Message("req-a", PERSON, "boss-a", "and that"))
+    assert await records.last_writer("slack:T1:") == "U1"
+
+
+async def test_a_task_that_a_stop_has_ended_does_not_start(records):
+    await records.start(await records.take(BOSS.id, "a"), worker(), Task("worker-1", "one", id="task-1"))
+    lock = await records.take("worker-1", "b")
+    await records.stop("req-1", ["manager"])
+    assert await records.start_task(lock, "task-1", 4) is None
+    assert (await records.get_agent("worker-1")).status == "blocked" and (await records.get_task("task-1")).tries == 0
+
+
+async def test_a_late_stop_never_stops_what_goes_on_again(records):
+    boss = await records.take(BOSS.id, "a")
+    await records.start(boss, worker(), Task("worker-1", "one", id="task-1"))
+    assert not await records.stop("req-1", ["manager"], is_late=True) and not (await records.get_task("task-1")).is_finished
+    assert await records.stop("req-1", ["manager"])
+    await records.start(boss, worker(2), Task("worker-2", "two", id="task-2"))  # given out just before
+    assert not await records.stop("req-1", ["manager"], is_late=True) and (await records.get_task("task-2")).is_finished
+    await records.add_message(from_person())
+    await records.stop("req-1", ["manager"], is_late=True)
+    assert await records.stopped("req-1") == Stop(False, 1, (await records.messages(["req-1"]))[0].id)
 
 
 async def test_a_review_of_a_pull_request_is_on_no_request_and_counts_for_the_day(records):

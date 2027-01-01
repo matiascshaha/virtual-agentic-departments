@@ -12,6 +12,7 @@ from test_pull_requests import until
 from test_slack import DONE, _is_checklist, backend, connected, workspace  # noqa: F401  two fixtures
 
 from vdept.channels.slack_commands import picked_model, pull_to_follow, pull_to_unfollow
+from vdept.channels.terminal import new_request
 from vdept.department.config import DEFAULT_MODEL, MODELS, Project, model_name
 from vdept.runtime.followed_pulls import CannotFollow, address
 
@@ -297,8 +298,6 @@ async def test_a_restart_needs_a_thread_and_takes_the_goal_along(department, wor
         await workspace.say("!restart", "1.0")
         assert "in the thread" in workspace.texts("1.0")[0] and await requests(rt) == []
         goal = await backend.records.add_goal("Add a cart", "slack:T1:D1:2.0")
-        from vdept.channels.terminal import new_request
-
         boss, task = new_request("manager", "Add a cart", "backlog")
         await backend.records.start_goal(goal.number, boss, task, [])
         await workspace.say("!restart", "2.1", thread="2.0")

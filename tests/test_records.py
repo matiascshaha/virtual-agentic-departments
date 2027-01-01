@@ -92,6 +92,14 @@ async def test_a_machine_that_lost_its_lock_can_change_nothing(records):
     await records.begin(new, "task-boss")
 
 
+async def test_a_lock_is_released_also_when_the_machine_is_told_to_stop_meanwhile(records):
+    releasing = asyncio.create_task(records.release(await records.take(BOSS.id, "a")))
+    await asyncio.sleep(0)
+    releasing.cancel()
+    await asyncio.gather(releasing, return_exceptions=True)
+    assert await records.take(BOSS.id, "b")
+
+
 async def test_a_released_lock_is_free_at_once_and_useless_to_its_old_holder(records):
     lock = await records.take(BOSS.id, "a")
     await records.release(lock)

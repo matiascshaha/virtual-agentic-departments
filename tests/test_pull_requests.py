@@ -331,12 +331,12 @@ async def test_only_what_is_new_since_the_last_pass_is_reviewed(department, remo
 
 
 async def test_a_pull_request_closed_without_merging_goes_to_the_manager(department, remotes, on_github, backend):
-    turns = []
-    rt = department_of(department, a_manager(turns, "a"), a_worker, backend)
+    turns, log = [], []
+    rt = department_of(department, a_manager(turns, "a", log=log), a_worker, backend)
     async with running(rt):
         await send_request(rt.backend, rt.names, "manager", "x")
         [pull] = await until(lambda: list(on_github.pulls.values()))
-        await until(lambda: len(turns) == 2)
+        await until(lambda: log)  # finish has looked at GitHub, or it would be the one to tell the manager
         on_github.close(pull["number"])
         await until(lambda: len(turns) == 3)
     assert "was closed without being merged" in turns[2] and pull["html_url"] in turns[2]

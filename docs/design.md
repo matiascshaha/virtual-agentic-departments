@@ -770,9 +770,9 @@ the worker's rules but leaves the manager open.
 | NATS or Postgres is not up yet | In the cluster, wait up to 300 s, backing off from 1 s to 10 s |
 
 **A manager that stops too early is woken (R65, `runtime/wake_ups.py`).** A manager sleeps until a message comes. So when it ends
-its turn with its scope open and nothing is coming, nobody would wake it: no agent of its own is at work, no pull request can be merged, and
-no answer is due. The runner checks that after each turn and puts a message in the manager's own mailbox, with how many times in a row this is.
-The message is dropped when something else came first. After three times the runner checks the success criteria itself and reports the
+its turn with its scope open and nothing is coming, nobody would wake it: no agent of its own is at work, no pull request can be merged,
+no answer is due, and it has read all its messages. The runner checks that after each turn and puts a message in the manager's own
+mailbox, with how many times in a row this is. The message is dropped when something else came first. After three times the runner checks the success criteria itself and reports the
 scope as blocked with what it found. A manager that wrote to the person in its turn, or that is blocked, has said what it needs and is not woken.
 
 **What cannot be retried becomes a manager's decision.** A blocked report arrives as a new turn

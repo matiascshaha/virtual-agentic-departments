@@ -16,8 +16,9 @@ from .shared import Outcome, Runtime, Turn, log
 MOST_WAKE_UPS = 3  # in a row, without anything else that woke it in between
 
 
-async def has_something_coming(rt: Runtime, me: Agent) -> bool:
-    """Whether something will wake this manager: the report of an agent, a pull request that can be merged, or an answer."""
+async def has_something_coming(rt: Runtime, me: Agent, reading: str | None = None) -> bool:
+    """Whether something will wake this manager: the report of an agent, a pull request that can be merged, an answer, or a message it has not
+    read yet. ``reading`` is the id of the one that it is handling now."""
     managers, team = rt.registry.managers(), await rt.records.team(me.id)
     for member in team:
         agent = member.agent
@@ -35,6 +36,8 @@ async def has_something_coming(rt: Runtime, me: Agent) -> bool:
         if pull.agent_id != me.id or not await waits_for_answer(rt, me, pull):
             return True
     messages = await rt.records.messages([me.request_id])
+    if any(message.recipient == me.id and not message.is_read and message.id != reading for message in messages):
+        return True
     for other in _asked(messages, me.id, {member.agent.id: member.agent.status != "done" for member in team}):
         agent = await rt.records.get_agent(other)  # None for the person
         if agent is None or agent.status != "done":

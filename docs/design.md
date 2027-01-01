@@ -148,7 +148,8 @@ records. Slack sends a message again until the adapter confirms it, which it doe
 is saved, and a repeat is recognised by its time in Slack. The adapter keeps its own place in the human
 outbox, so what agents say while it is down is posted when it is back. If a message cannot be saved,
 the person is told in the thread. A request that starts inside a thread brings the earlier messages of
-that thread along, so an answer to something an agent posted there by itself makes sense.
+that thread along, so an answer to something an agent posted there by itself makes sense. What people of another company wrote is left out,
+and the request says so.
 
 **One message in the thread shows how the work stands (R67).** The steps are the rows of the manager's plan, read from its
 `## Steps` table each time the plan is pushed or the manager calls `mark_step`. For a step with an agent, the agent's own state

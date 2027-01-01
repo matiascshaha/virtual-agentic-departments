@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 MOST_READ = 50  # messages of a channel
 LONGEST = 3_000  # characters of one message that goes along
+MAX_EARLIER = 50  # messages of a thread that a new request brings along
 EARLIER = "\n\nEarlier in this Slack thread, for context only:\n"
 AN_APP = "an app (information only, not a request)"
 FRESH = "\n\n(Started fresh.)"
@@ -60,10 +61,11 @@ async def restart(slack: SlackChannel, event: dict, thread: str, old: str | None
     shown = await records.thread(old) or {}
     await records.save_thread(old, {"person": shown.get("person"), "is_open": False})
     pulls = "\n".join(f"- {pull.url} (branch {pull.branch})" for pull in overview.open_pulls if not pull.is_gone)
-    said = told(slack, await slack.earlier(channel, thread, event["ts"]))
-    text = overview.requests[0].text.partition(FRESH)[0].partition(EARLIER)[0] + FRESH_TEXT.format(
-        said=said, pulls=OLD_PULLS.format(pulls=pulls) if pulls else ""
-    )
+    earlier, asked = await slack.earlier(channel, thread, event["ts"]), overview.requests[0].text.partition(FRESH)[0]
+    if earlier is not None and len(earlier) < MAX_EARLIER:  # so the whole thread is there again
+        asked = asked.partition(EARLIER)[0]
+    said = told(slack, earlier)
+    text = asked + FRESH_TEXT.format(said=said, pulls=OLD_PULLS.format(pulls=pulls) if pulls else "")
     model = await records.model(old)
     await send_request(*(slack.backend, slack.names, slack.target, text, "slack", conversation, request_id), model=model, instead_of=old)
     await slack.follow(request_id, event, others=shown.get("asked") or [])  # which get their check mark from the new one
@@ -138,18 +140,19 @@ def is_hello(request_id: str) -> bool:
 
 
 def told(slack: SlackChannel, messages: list[dict] | None) -> str:
-    """What was said, for an agent, without our checklists, and without people of another company: they may not give VD work. Neither may
-    apps, such as an alert that the thread is about, so those are marked."""
+    """What was said, for an agent, without our checklists. People of another company may not give VD work, so what they wrote is left out.
+    Nor may apps, such as an alert that the thread is about, so those are marked."""
     if messages is None:
         return "(Slack did not let VD read it.)"
     lines = []
     for message in messages:
         is_ours, text = message.get("user") == slack.bot, plain(message.get("text", ""))
-        if slack._is_foreign(message):
+        if slack._is_foreign(message) or not text or (is_ours and slack_checklist.is_one(text, slack.project.project)):
             continue
-        is_app = bool(message.get("bot_id")) and not is_ours
-        if text and not (is_ours and slack_checklist.is_one(text, slack.project.project)):
-            lines.append(f"- {'VD' if is_ours else AN_APP if is_app else message.get('user', 'an app')}: {text[:LONGEST]}")
+        who = "VD" if is_ours else AN_APP if message.get("bot_id") or not message.get("user") else message["user"]
+        lines.append(f"- {who}: {text[:LONGEST]}".replace("\n", "\n  "))  # or a line of it could pass for another message
+    if any(slack._is_foreign(message) for message in messages):
+        lines.append("(What people of another company wrote was left out.)")
     return "\n".join(lines) or "(Nothing yet.)"
 
 

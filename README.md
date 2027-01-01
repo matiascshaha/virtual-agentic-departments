@@ -214,7 +214,7 @@ Everyone in the workspace who can write to the app can start requests, and each 
 workspace. It can read every message in the
 channels it is added to, because that is how it hears replies in its threads.
 
-A request that starts inside a thread brings the thread's earlier messages along (the first one and the last 49).
+A request that starts inside a thread brings the thread's earlier messages along (the first one and the last 49), without those of people from another company.
 
 ### Update the Slack app
 

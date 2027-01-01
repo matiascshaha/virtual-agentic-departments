@@ -313,8 +313,8 @@ async def test_a_request_from_inside_a_thread_brings_what_was_said_before(depart
         await workspace.say("<@UBOT> and this?", "2.1", thread="2.0", channel="C1")
         await workspace.say("Add payments", "3.0")
     texts = {request.text for request in (await backend.records.overview()).requests}
-    assert "yes\n\nEarlier in this Slack thread, for context only:\n- UBOT: Main is broken. Fix it?" in texts
-    assert any(text.startswith("and this?") and "could not be read" in text for text in texts)
+    assert "yes\n\nEarlier in this Slack thread, for context only:\n- VD: Main is broken. Fix it?" in texts
+    assert any(text.startswith("and this?") and "did not let VD read" in text for text in texts)
     assert "Add payments" in texts
 
 

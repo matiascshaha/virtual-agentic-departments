@@ -44,7 +44,6 @@ BOT_TOKEN, APP_TOKEN = "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"
 CONSUMER = "channel-slack"  # its place in the human outbox, so a restart loses nothing
 MOST_FALLBACK = 3_000  # characters of a message with blocks, for its notification
 MAX_TEXT = 12_000  # characters in one Slack message with Markdown
-MAX_EARLIER = 50  # messages of a thread that a new request brings along
 MOST_IN_A_THREAD = 1000  # messages that Slack gives in one answer
 MAX_RETRY_SECONDS = 300
 FROM_PEOPLE = {None, "file_share", "thread_broadcast"}  # other kinds are edits, joins and the like
@@ -201,7 +200,7 @@ class SlackChannel:
             was_for_us = event.get("channel_type") == "im" or mention in opening
             if was_for_us and after_the_word(plain(opening.replace(mention, ""))) is not None:
                 return f"This thread is about the backlog, so nothing started. {self.backlog.help()}"
-            text += _as_context(earlier and [message for message in earlier if not self._is_foreign(message)])
+            text += f"{slack_threads.EARLIER}{slack_threads.told(self, earlier)}" if earlier != [] else ""
             pick = pick or self._picked_before(earlier)
             older = [file for message in earlier or [] if not self._is_foreign(message) for file in message.get("files") or []]
             note = f"{note} {await self._keep_files(conversation, older)}".strip()
@@ -430,7 +429,7 @@ class SlackChannel:
             log.warning("slack: could not read the earlier messages of a thread: %s", e)
             return None
         said = [message for message in answer["messages"] if message["ts"] != ts]
-        return [*said[:1], *said[1:][1 - MAX_EARLIER :]]
+        return [*said[:1], *said[1:][1 - slack_threads.MAX_EARLIER :]]
 
     async def _addressee(self, request_id: str, text: str) -> tuple[str, str]:
         """The request's manager, or the agent of this request whose id the message starts with."""
@@ -695,14 +694,6 @@ def _buttons(env: Envelope) -> list[dict]:
 
 def _joined(*parts: str | None) -> str:
     return " ".join(part for part in parts if part)
-
-
-def _as_context(earlier: list[dict] | None) -> str:
-    """What was said before, for the agent of a new request. `!restart` leaves this part out, and reads the thread again."""
-    if earlier is None:
-        return "\n\n(This was written in a Slack thread whose earlier messages could not be read.)"
-    said = [f"- {message.get('user', 'an app')}: {plain(message.get('text', ''))}" for message in earlier]
-    return slack_threads.EARLIER + "\n".join(said) if said else ""
 
 
 def render(env: Envelope, is_manager: bool, has_buttons: bool = False) -> str:

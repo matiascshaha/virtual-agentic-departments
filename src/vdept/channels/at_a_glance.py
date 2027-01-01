@@ -8,8 +8,8 @@ from collections.abc import Awaitable, Callable
 from ..backends.base import Backend
 from ..department.config import Project
 from ..records.base import Member, Request
-from ..records.describe import cost, duration, first_line, open_questions
-from ..runtime.backlog import waits_for
+from ..records.describe import cost, duration, first_line
+from ..runtime.backlog import unanswered, waits_for
 from . import slack_checklist
 
 STATUS = r"[!/]?status|what(?:['’]?s|\s+is)\s+(?:going\s+on|happening|the\s+status)(?:\s+(?:here|now|right\s+now))?|what\s+are\s+you\s+(?:working\s+on|doing)(?:\s+(?:now|right\s+now))?"
@@ -65,7 +65,7 @@ async def one_request(backend: Backend, project: Project, request_id: str) -> st
 async def _line(backend: Backend, project: Project, request: Request) -> tuple[str, str]:
     """The state of a request, and that state in a few words."""
     overview, messages = await backend.records.overview(request.id), await backend.records.messages([request.id])
-    now = slack_checklist.of(overview, project.project, [], bool(open_questions(messages)))
+    now = slack_checklist.of(overview, project.project, [], bool(unanswered(overview.members, messages)))
     done = f"{sum(step.status == 'done' for step in now.steps)} of {len(now.steps)} steps done" if now.steps else ""
     if now.state == "blocked":
         return "blocked", waits_for(request.id, overview, messages)

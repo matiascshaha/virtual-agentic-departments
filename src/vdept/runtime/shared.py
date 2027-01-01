@@ -388,7 +388,8 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "'(from the person)', and tell your manager."
         )
         rules.append(
-            "Ask your manager first. Write to the person only to ask what only they can decide, or to answer them, in one to four plain "
+            "Ask your manager first. Write to the person only to ask what only they can decide, to answer them, or to send them a file that "
+            "your task says they get or that they asked for (files of message_human), in one to four plain "
             "sentences without ids. Everything else goes in your finish_task summary."
         )
         rules.append(

@@ -562,4 +562,4 @@ class ManagerAtWork:
 
 def _answers(message: Message | None, me: Agent) -> bool:
     """Whether this is from whoever hears that the manager is blocked."""
-    return message is not None and message.sender == (me.manager_id or PERSON)
+    return message is not None and (message.sender == me.manager_id if me.manager_id else message.can_answer)

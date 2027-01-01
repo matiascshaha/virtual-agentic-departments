@@ -85,7 +85,7 @@ def test_a_manager_waits_for_its_team():
 def test_a_question_waits_for_the_person_until_they_write():
     question = Message("req-1", "manager-1", PERSON, "Which colour?", expects_reply=True, created_at=START)
     update = Message("req-1", "manager-1", PERSON, "Started", created_at=START)
-    answer = Message("req-1", PERSON, "manager-1", "Blue", created_at=START)
+    answer = Message("req-1", PERSON, "manager-1", "Blue", expects_reply=True, created_at=START)
     assert shown(a_worker(), messages=[question, update])["manager-1"] == ("ask", "Which colour?")
     assert shown(a_worker(), messages=[question, answer])["manager-1"][0] == "idle"
     assert shown(a_worker(), messages=[update])["manager-1"][0] == "idle"

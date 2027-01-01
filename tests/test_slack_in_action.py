@@ -397,6 +397,7 @@ async def test_an_agent_sends_files_and_they_appear_under_its_message(department
         for path in ("nowhere.png", "../../../etc/hostname", "/etc/hostname", "link", "empty.txt", "shots"):
             refused.append(await call("message_human", text="Look", files=[path]))
         refused.append(await call("message_human", text="Look", files=["shots/page.png"] * 6))
+        refused.append(await call("message_human", text=" ", files=["shots/page.png"]))
         await call("message_human", text="This is the page.", files=["shots/page.png"])
         return await call("finish_task", status="done", summary="did it")
 
@@ -407,7 +408,7 @@ async def test_an_agent_sends_files_and_they_appear_under_its_message(department
         await workspace.until(lambda: workspace.reactions == {"1.0": ["white_check_mark"]})
     assert workspace.shared == [("D1", "1.0", "page.png", b"\x89PNG page"), ("D1", "1.0", "report.pdf", b"%PDF")]
     assert workspace.texts("1.0") == ["This is the page.", "And the report."]
-    assert len(refused) == 7 and all(answer.startswith("ERROR") for answer in refused), refused
+    assert len(refused) == 8 and all(answer.startswith("ERROR") for answer in refused), refused
 
 
 @pytest.mark.parametrize("why", ["an older app", "Slack refuses"])
@@ -498,6 +499,59 @@ async def test_a_changed_message_reaches_whoever_got_it(department, workspace, b
     assert "It now says:\n\nBuild a shop in blue" in said[1] and "Before, it said:\n\nBuild a shop in red" in said[1]
     assert "With two carts" in said[2] and "deleted an earlier message" in said[3]
     assert workspace.texts("1.0") == [], "the person sees nothing new"
+
+
+async def test_a_question_stays_open_when_the_person_only_changes_an_earlier_message(department, workspace, backend):
+    turns, was_told = [], asyncio.Event()
+
+    async def manager(request, call):
+        turns.append(request.prompt)
+        if "changed an earlier message" in request.prompt:
+            was_told.set()
+            return "nothing changes"
+        return await asks(request, call)
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
+    async with running(rt, ["manager"]), connected(rt):
+        await workspace.say("Biuld a shop", "1.0")
+        await workspace.until(lambda: workspace.checklists("1.0")[0].startswith("*Waiting for you*"))
+        await workspace.change("1.0", "Biuld a shop", "Build a shop")
+        await asyncio.wait_for(was_told.wait(), 20)
+        await asyncio.sleep(1)
+        assert len(turns) == 2, "nothing woke it, because an answer is still due"
+        assert workspace.checklists("1.0")[0].startswith("*Waiting for you*")
+        await workspace.say("status", "2.0")
+        assert "asks: Which currency" in workspace.texts("2.0")[0]
+        await workspace.say("Dollars", "1.1", thread="1.0")
+        await workspace.until(lambda: "Not euros." in workspace.texts("1.0"))
+
+
+async def test_a_change_does_not_start_an_agent_that_had_finished(department, workspace, backend):
+    turns, was_told = [], asyncio.Event()
+
+    async def manager(request, call):
+        if "It now says" in request.prompt:
+            was_told.set()
+            return "nothing changes"
+        if "A person sent" in request.prompt:
+            return await call("assign_task", role="worker", task="Build it", files=[])
+        return await call("message_human", text="Go on?", expects_reply=True)
+
+    async def worker(request, call):
+        turns.append("worker")
+        return await call("finish_task", status="blocked", summary="I need a key")
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend)
+    async with running(rt), connected(rt):
+        await workspace.say("Build a shop", "1.0")
+        await workspace.until(lambda: workspace.checklists("1.0")[0].startswith("*Waiting for you*"))
+        [worker_id] = [m.agent.id for m in (await backend.records.overview()).members if m.agent.role == "worker"]
+        await workspace.say(f"{worker_id}: Teh key is blue", "1.1", thread="1.0")
+        await workspace.until(lambda: any("I need a key" in text for text in workspace.texts("1.0")))
+        await workspace.change("1.1", f"{worker_id}: Teh key is blue", f"{worker_id}: The key is blue", thread="1.0")
+        await asyncio.wait_for(was_told.wait(), 20)
+        await asyncio.sleep(0.5)
+    assert turns == ["worker", "worker"]
 
 
 async def test_an_earlier_post_in_the_thread_is_not_what_started_the_request(department, workspace):

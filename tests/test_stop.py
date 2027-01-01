@@ -70,6 +70,12 @@ async def test_a_stop_cuts_a_worker_off_keeps_its_work_and_waits_for_the_person(
     async with running(rt):
         request_id = await send_request(rt.backend, rt.names, "manager", "Build a shop")
         await asyncio.wait_for(started.wait(), TIMEOUT)
+
+        async def manager_sleeps():  # or the stop cuts its first turn off too, and it reads the request again
+            boss = await rt.records.first_manager(request_id)
+            return not await rt.backend.bus.has_messages(rt.names.mailbox(boss.id))
+
+        await until(manager_sleeps)
         assert await stop(rt, request_id)
         assert not await stop(rt, request_id), "it is stopped already"
 
@@ -346,7 +352,12 @@ async def test_a_stop_just_before_the_second_try_of_a_lower_manager_loses_nothin
     monkeypatch.setattr(rt.backend.bus, "pull", pull_and_stop)
     async with running(rt):
         request_id = await send_request(rt.backend, rt.names, "manager", "Build a shop")
-        await asyncio.sleep(1.5)
+
+        async def is_stopped():
+            return bool(stops)
+
+        await until(is_stopped)
+        await asyncio.sleep(0.5)
         assert stops == [True] and len(tries) == 1
         await write(rt, request_id, "Go on")
 

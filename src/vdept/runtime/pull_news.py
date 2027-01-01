@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 
 from ..git import GitError
 from ..github import GitHubError, PullActivity, github_name, read_activity
-from ..records.base import FOR_PERSON, GITHUB, GONE, PERSON, Agent, Message, Pull, Task
+from ..records.base import FOR_PERSON, GITHUB, GONE, Agent, Message, Pull, Task
 from .gate import ROUNDS
 from .merging import keys_for, merge_when_ready
 from .repos import refresh
@@ -92,7 +92,7 @@ async def waits_for_answer(rt: Runtime, me: Agent, pull: Pull) -> bool:
         message.sender
         for message in await rt.records.messages([me.request_id])
         if (message.sender == GITHUB and is_about_it.search(message.text))
-        or (message.sender == (me.manager_id or PERSON) and message.recipient == me.id)
+        or (message.recipient == me.id and (message.sender == me.manager_id if me.manager_id else message.can_answer))
     ]
     return not about or about[-1] == GITHUB
 

@@ -185,7 +185,8 @@ once and not tried again. The terminal shows only the names.
 **"Status" is answered by `vd slack` itself (R72),** from the records and with the same states as the checklist. No request is made of it.
 
 **A changed message comes as an event of its own (R73).** VD compares the old text with the new one, because Slack sends the same event when it only adds a
-preview of a link. The change goes to the agent that got the message. If that one is done, it goes to the request's manager.
+preview of a link. The change goes to the agent that got the message, or to the request's manager when that agent has no open task. It
+answers nothing: a question that an agent asked before stays open (`can_answer` in `records/base.py`).
 
 **A schedule starts a request every day (R39).** The nightly cleanup is ordinary work: a manager gets the
 request, gives each repo to a worker with the `codebase-maintenance` skill, and the change goes through the

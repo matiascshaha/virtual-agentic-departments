@@ -47,6 +47,8 @@ def _asked(messages: list[Message], me: str, team: dict[str, bool]) -> set[str]:
     which of them can. What the team itself owes an answer to is not here: its reports tell."""
     open_questions: set[tuple[str, str]] = set()
     for message in messages:
+        if message.sender == PERSON and not message.can_answer:
+            continue
         if message.expects_reply and message.recipient not in team:
             if message.sender == me or (message.recipient == PERSON and team.get(message.sender)):
                 open_questions.add((message.sender, message.recipient))

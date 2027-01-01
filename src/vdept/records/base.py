@@ -110,6 +110,11 @@ class Message:
     options: list[str] = field(default_factory=list)  # the answers that the person can choose from
     files: list[File] = field(default_factory=list)  # for the person (R71). Read back without their content
 
+    @property
+    def can_answer(self) -> bool:
+        """Whether the person wrote this to the agent. A note, such as that they changed an earlier message, leaves a question open."""
+        return self.sender == PERSON and self.expects_reply
+
     def as_task(self, earlier: list[Task]) -> Task:
         """The next task of an agent that had finished, in the repos and files of its earlier tasks. ``answer_to`` is who gets the
         result."""

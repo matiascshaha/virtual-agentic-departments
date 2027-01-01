@@ -29,7 +29,8 @@ from ..backends.base import Backend, Delivery
 from ..department.config import Project
 from ..messages.envelope import Envelope
 from ..messages.naming import Names
-from ..records.describe import first_line, open_questions
+from ..records.describe import first_line
+from ..runtime.backlog import unanswered
 from . import at_a_glance, slack_checklist
 from .backlog import BacklogCommands, after_the_word, parse
 from .slack_files import fetch, share
@@ -53,7 +54,7 @@ ANSWER = "answer"  # how the ids of the buttons under a question begin
 STOP_WORDS = r"(?:please\s+)?stop(?:\s+(?:it|this|now|work|the work|everything|please))*[\s.!]*"
 STOPPED = "Stopped. What was built so far is kept. Write here when you want it to go on, or do something else."
 NO_FILES = "I can't open files yet, so I only passed on the text."
-CHANGED = "(They changed an earlier message.) It now says:\n\n{now}\n\nBefore, it said:\n\n{before}\n\nIf that changes nothing for the work, go on without an answer."
+CHANGED = "(They changed an earlier message.) It now says:\n\n{now}\n\nBefore, it said:\n\n{before}\n\nIf that changes nothing for the work, go on without an answer. What you asked them before is still open."
 DELETED = "(They deleted an earlier message, so leave it out where you still can.) It said:\n\n{before}"
 TO_OPEN = "slack-channel:"  # then a channel id: the conversation of a request that started by itself until its first message opens a thread
 
@@ -237,9 +238,9 @@ class SlackChannel:
         )
         if await records.get_message(message_id):
             return None  # Slack sent it again
-        agent = await records.get_agent(message.recipient) if message else None
-        to = agent.id if agent and agent.status != "done" else request_id
-        await send_reply(self.backend, self.names, self.managers, to, text, message_id)
+        task = await records.latest_task(message.recipient) if message else None
+        to = message.recipient if message and task and not task.is_finished else request_id  # no new run of an agent over a typo
+        await send_reply(self.backend, self.names, self.managers, to, text, message_id, can_answer=False)
         return None
 
     async def _link(self, request_id: str) -> str:
@@ -384,8 +385,9 @@ class SlackChannel:
             thread = {"person": None, "is_open": True, "is_first": True, "before": [], "asked": [thread_ts]}
         if not thread["is_open"] or not thread_ts:
             return
-        asks = bool(open_questions(await records.messages([request_id])))
-        now = slack_checklist.of(await records.overview(request_id), self.names.project, thread["before"], asks)
+        overview = await records.overview(request_id)
+        asks = bool(unanswered(overview.members, await records.messages([request_id])))
+        now = slack_checklist.of(overview, self.names.project, thread["before"], asks)
         blocks, is_over = now.blocks(request_id, can_tap=CAN_REACT in self.scopes), now.state == "done"
         if "ts" not in thread:
             if not is_over or thread["is_first"]:

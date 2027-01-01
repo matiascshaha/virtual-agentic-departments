@@ -190,6 +190,8 @@ async def _ask_human(
             "a worker writes to the person only to ask a question, to answer them, or to send them a file. Put this in your finish_task summary: your manager "
             "tells the person what they need to know. If it is a question, set expects_reply."
         )
+    if not text.strip():
+        raise ToolError("the text is empty: say in one sentence what this is")
     in_plain_words(turn, text)
     await _send(turn, PERSON, text, expects_reply, options, files)
     turn.wrote_to_person = True
@@ -725,6 +727,7 @@ def _listed(pulls: list[Pull]) -> str:
 async def _has_told_person(turn: Turn) -> bool:
     """Whether the last thing said between this manager and the person came from the manager."""
     said = [m for m in await turn.rt.records.messages([turn.me.request_id]) if {m.sender, m.recipient} == {PERSON, turn.me.id}]
+    said = [m for m in said if m.sender != PERSON or m.can_answer]
     return bool(said) and said[-1].sender == turn.me.id
 
 

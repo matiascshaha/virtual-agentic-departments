@@ -38,6 +38,9 @@ BUILTIN_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "TodoWrite"]
 READ_ONLY_TOOLS = ["Read", "Glob", "Grep"]
 NO_GITHUB_TOKEN = {"GH_TOKEN": "", "GITHUB_TOKEN": "", TOKEN_FILE: ""}
 MAIL_EVENTS = ("PostToolUse", "PostToolUseFailure", "Stop")
+MOST_BYTES = (
+    100 * 1024 * 1024
+)  # in one message from Claude Code; it can hold a whole file twice, and the SDK's 1 MB is less than a screenshot
 WEB_TOOLS = ["WebFetch", "WebSearch"]  # built into the SDK; an agent opts in with `web: true`
 
 
@@ -105,6 +108,7 @@ class ClaudeHarness:
             skills=_skill_names(request.skills) if request.skills else [],  # never a repo's own
             permission_mode="dontAsk",
             max_budget_usd=request.max_budget_usd,
+            max_buffer_size=MOST_BYTES,
             session_store=request.session,
             session_store_flush="eager",  # the default saves only when the run ends, so a crash would lose all of it (R35)
             resume=request.session_id if request.resume else None,
@@ -135,6 +139,7 @@ class ClaudeHarness:
             tools=READ_ONLY_TOOLS,
             permission_mode="dontAsk",
             max_budget_usd=question.max_budget_usd,
+            max_buffer_size=MOST_BYTES,
             setting_sources=[],
             verbatim_prompts=True,
             output_format={"type": "json_schema", "schema": question.answer_schema},

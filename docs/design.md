@@ -175,7 +175,8 @@ can have up to 5 answers to choose from, which Slack shows as buttons. VD tags w
 **Attached files are kept in the records (R70),** by conversation, because a goal has files before it has a request. Before each
 turn and each task, VD puts the ones that are not there yet in `files/` of the agent's workspace, outside its repos, and lists them in the prompt. A
 file can have at most 20 MB. A file named like Claude's own instructions, such as `CLAUDE.md`, gets another name there, and files that people
-from another workspace posted earlier in the thread are left out.
+from another workspace posted earlier in the thread are left out. Claude Code hands a file over in one message, a PDF even twice, so VD
+raises the agent SDK's limit of 1 MB for a message to 100 MB. A run that gets a larger message fails.
 
 **An agent can send files, too (R71).** `message_human` takes paths in the agent's workspace, at most 5 files of 20 MB each. A path that leads
 out of the workspace, also through a link, is refused. The files are saved in one step with the message. The message to the person holds only

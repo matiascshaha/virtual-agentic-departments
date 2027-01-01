@@ -15,7 +15,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
 from typing import TYPE_CHECKING, Any
 
 from slack_sdk.errors import SlackApiError
@@ -51,6 +51,7 @@ ROUTE = "route"  # how the ids of the buttons that move a message begin
 MOST_ON_A_BUTTON = 70  # characters; Slack cuts them at 75
 NEW, NOT_FOR_US = "new", "none"
 NOT_THEIRS = "(They took this message to another thread, so leave it out where you still can.) It said:\n\n{text}"
+THEIRS_AFTER_ALL = "(They say that this is about your work after all.) It says:\n\n{text}"
 FROM_CHANNEL = (
     "\n\n(They wrote this in the channel and not in this thread, and VD judged that it is about your work. If it is not, say so in one "
     "sentence and change nothing.)"
@@ -67,6 +68,8 @@ log = logging.getLogger("vdept")
 
 class NoDecision(Exception):
     """The model was asked and gave no answer that can be used. That costs money each time."""
+
+    until = ""  # the newest message that it was asked about
 
 
 class Listener:
@@ -153,7 +156,7 @@ class Listener:
         if isinstance(error, NoDecision) and failed >= MOST_TRIES:
             log.error("slack: nobody could say what is for VD in %s, so the new messages there are left alone: %s", conversation, error)
             del self._failed[conversation]
-            await self.records.update_listening(conversation, {**error.state, "todo": []})
+            await self._keep(conversation, {"until": error.until})
             return None
         delay = min(FIRST_DELAY * 2 ** min(failed - 1, 10), MOST_DELAY)
         log.warning("slack: could not see what is for VD in %s; trying again in %.0f s: %s", conversation, delay, error)
@@ -167,19 +170,39 @@ class Listener:
         if state is None:
             return
         channel, thread = self.slack.place_of(conversation)
-        if not thread and await self.slack.is_shared(channel):
-            await self.records.stop_listening(conversation)
+        if await self.slack.is_shared(channel):
+            for place in await self.records.all_listening(self._at(channel)):  # the channel, and the threads in it
+                await self.records.stop_listening(place)
             return await self.slack.post(channel, None, SHARED)
-        was_cut_off = bool(state.get("todo"))
-        if not was_cut_off:
-            state = await self._judge(conversation, state)
-            if state is None or not await self.records.update_listening(conversation, state):
+        has_more = bool(state.get("todo"))  # then something cut this off, and more may have come since
+        if not has_more:
+            judged = await self._judge(conversation, state)
+            if judged is None:
                 return
-        while state["todo"]:
-            todo = state["todo"][0]
+            has_more = judged.pop("has_more")
+            if not await self._keep(conversation, judged):
+                return
+        while await self._do_next(conversation):
+            pass
+        if has_more:
+            await self.read(conversation)
+
+    async def _keep(self, conversation: str, changes: dict[str, Any]) -> bool:
+        """Change the state of a place as it is now: someone may have tapped a button while the model was thinking."""
+        async with self.slack.one_at_a_time:
+            state = await self.records.listening(conversation)
+            return state is not None and await self.records.update_listening(conversation, state | changes)
+
+    async def _do_next(self, conversation: str) -> bool:
+        """False when nothing is left to do. That is also so when someone turned it off, or when the thread has work of its own now."""
+        channel, thread = self.slack.place_of(conversation)
+        async with self.slack.one_at_a_time:
+            state = await self.state(conversation)
+            if state is None or not state["todo"]:
+                return False
+            todo, *rest = state["todo"]
             try:
-                async with self.slack.one_at_a_time:
-                    state |= await self._do(conversation, todo, state)
+                changes = await self._do(conversation, todo, state)
             except Exception:
                 todo["tries"] = todo.get("tries", 0) + 1
                 if todo["tries"] < MOST_TRIES:
@@ -187,11 +210,9 @@ class Listener:
                     raise
                 log.exception("slack: giving up on %s in %s", todo["do"], conversation)
                 await self._say_it_failed(channel, thread or todo["messages"][0])
-            state["todo"] = state["todo"][1:]
-            if not await self.records.update_listening(conversation, state):
-                return  # someone turned it off meanwhile, or the thread has work of its own now
-        if was_cut_off:
-            await self.read(conversation)  # what came after that
+                changes = {}
+            state = await self.records.listening(conversation)
+            return state is not None and await self.records.update_listening(conversation, state | changes | {"todo": rest})
 
     async def _say_it_failed(self, channel: str, root: str) -> None:
         try:
@@ -202,35 +223,58 @@ class Listener:
             log.exception("slack: could not say that in %s either", channel)
 
     async def _judge(self, conversation: str, state: dict[str, Any]) -> dict[str, Any] | None:
-        """What to do about the new messages. None when there are none."""
+        """What to do about the new messages, up to which one that is, and whether there are more. None when there are no new ones."""
         channel, thread = self.slack.place_of(conversation)
-        messages = await self._messages(channel, thread)
+        messages = await self._replies(channel, thread) if thread else await self._written(channel, state["until"])
         news = [message for message in messages if float(message["ts"]) > float(state["until"])]
         if not news:
             return None
-        state |= {"until": news[-1]["ts"], "todo": []}
+        news, has_more = news[:MOST_READ], len(news) > MOST_READ
+        if thread:
+            earlier = [message for message in messages if float(message["ts"]) <= float(state["until"])]
+        else:
+            earlier = await self._just_before(channel, news[0]["ts"], MOST_READ)
         undecided = [message for message in news if await self._is_undecided(message, channel, thread)]
         commands = [message for message in undecided if self._is_command(message)]
-        state["todo"] += [{"do": "start", "messages": [message["ts"]]} for message in commands]
+        judged = {"until": news[-1]["ts"], "has_more": has_more, "todo": [{"do": "start", "messages": [m["ts"]]} for m in commands]}
         new = [message for message in undecided if message not in commands]
         if new:
             threads = await self._threads(channel)
-            page = await self._page(messages, new, threads, thread, state)
+            page = await self._page([*earlier, *news], new, threads, thread, state)
             try:
                 decisions = await self._ask(page)
             except NoDecision as e:
-                e.state = state
+                e.until = judged["until"]
                 raise
-            state["todo"] += self._todo(decisions, new, list(threads), state.get("passed_to"))
-        return state
+            judged["todo"] += self._todo(decisions, new, list(threads), state.get("passed_to"))
+        return judged
 
-    async def _messages(self, channel: str, thread: str) -> list[dict]:
-        """Oldest first. Those of a thread come without the one that it is under."""
-        if thread:
-            answer = await self.slack.web.conversations_replies(channel=channel, ts=thread, limit=MOST_IN_A_THREAD)
-            return [message for message in answer["messages"] if message["ts"] != thread]
-        answer = await self.slack.web.conversations_history(channel=channel, limit=MOST_READ)
-        return sorted(answer["messages"], key=lambda message: float(message["ts"]))
+    async def _written(self, channel: str, since: str) -> list[dict]:
+        """What came in a channel after a message, oldest first."""
+        oldest = f"{max(float(since), time.time() - TOO_OLD):.6f}"
+        found = await self._all(self.slack.web.conversations_history, channel=channel, oldest=oldest, limit=200)
+        return sorted(found, key=lambda message: float(message["ts"]))
+
+    async def _just_before(self, channel: str, ts: str, most: int) -> list[dict]:
+        """What came in a channel before a message, oldest first."""
+        answer = await self.slack.web.conversations_history(channel=channel, latest=ts, limit=most)
+        return sorted((m for m in answer["messages"] if float(m["ts"]) < float(ts)), key=lambda message: float(message["ts"]))
+
+    async def _replies(self, channel: str, thread: str) -> list[dict]:
+        """What is in a thread, oldest first, without the message that it is under."""
+        found = await self._all(self.slack.web.conversations_replies, channel=channel, ts=thread, limit=MOST_IN_A_THREAD)
+        return [message for message in found if message["ts"] != thread]
+
+    async def _all(self, method: Callable[..., Awaitable[Any]], **about: Any) -> list[dict]:
+        """Slack gives a long list in parts."""
+        found, more = [], {}
+        while True:
+            answer = await method(**about, **more)
+            found += answer["messages"]
+            cursor = (answer.get("response_metadata") or {}).get("next_cursor")
+            if not cursor:
+                return found
+            more = {"cursor": cursor}
 
     async def _is_undecided(self, message: dict, channel: str, thread: str) -> bool:
         """Whether a person who may use VD wrote it, and nothing has been done about it."""
@@ -276,11 +320,12 @@ class Listener:
         numbers = {}
         for number, request_id in enumerate(threads, 1):
             numbers[(await self.slack.place(request_id))[1]] = number
+        messages = [message for message in messages if not self.slack.is_foreign(message)]
         before = [message for message in messages if float(message["ts"]) < float(new[0]["ts"])][-MOST_BEFORE:]
         shown = before + [message for message in messages if float(message["ts"]) >= float(new[0]["ts"])]
         said = [
             Said(
-                who="VD" if message.get("user") == self.slack.bot else message.get("user", "an app"),
+                who=self._who(message),
                 text=self._readable(message),
                 minutes_ago=max(0, int((time.time() - float(message["ts"])) // 60)),
                 thread=numbers.get(message["ts"]),
@@ -292,6 +337,11 @@ class Listener:
         under = about_message(state.get("text", ""), ids.index(passed_to) + 1 if passed_to in ids else None) if thread else ""
         people = len({message["user"] for message in messages if self.slack.is_from_person(message)})
         return Page(list(threads.values()), said, under, people)
+
+    def _who(self, message: dict) -> str:
+        if message.get("user") == self.slack.bot:
+            return "VD"
+        return message.get("user", "an app") + (" (may not give VD work)" if self.slack.is_outsider(message) else "")
 
     def _readable(self, message: dict) -> str:
         text = plain(message.get("text", "").replace(self.slack.mention, "@VD"))
@@ -319,7 +369,15 @@ class Listener:
                 of[number] = None
                 continue
             found = [ids[n - 1] for n in decision.numbers if 1 <= n <= len(ids)]
-            if decision.do == "same":
+            if decision.do == "stop" or re.fullmatch(STOP_WORDS, self.slack.typed(message), re.IGNORECASE):
+                todo = {"do": "stop", "requests": found or ([passed_to] if passed_to else ids)}
+                if decision.do == "same":  # so the numbers are those of messages
+                    what = next((of[n] for n in decision.numbers if of.get(n)), None)
+                    if what is None:
+                        of[number] = None
+                        continue
+                    todo = {"do": "stop", "requests": what.get("requests", []), "after": what["messages"][0]}
+            elif decision.do == "same":
                 earlier = [n for n in decision.numbers if n in of]
                 of[number] = todo = of[earlier[0]] if earlier else None
                 if todo:
@@ -328,12 +386,10 @@ class Listener:
                 if earlier:
                     continue
                 todo = {"do": "start"}
-            elif decision.do == "stop" or re.fullmatch(STOP_WORDS, self.slack.typed(message), re.IGNORECASE):
-                todo = {"do": "stop", "requests": found or ([passed_to] if passed_to else ids)}
             elif decision.do == "start":
                 todo = {"do": "start"}
             elif decision.do == "thread" and len(found) == 1:
-                todo = {"do": "add", "request": found[0]}
+                todo = {"do": "add", "request": found[0] if found[0] != passed_to else None}  # None: where the message above it is
             else:
                 todo = {"do": "ask", "requests": found or ids}
             of[number] = todo = todo | {"messages": [message["ts"]]}
@@ -355,7 +411,12 @@ class Listener:
         if todo["do"] != "start" and await self.records.latest_request(self._at(channel, root)):
             return {}  # someone tagged VD there meanwhile
         if todo["do"] == "stop":
-            await self._offer_to_stop(channel, root, todo["requests"])
+            requests = todo["requests"]
+            if after := todo.get("after"):  # a message before it, whose place is known by now
+                its = self._at(channel, thread or after)
+                started = await self.records.latest_request(its) or (await self.state(its) or {}).get("passed_to")
+                requests = [started] if started else requests
+            await self.offer_to_stop(channel, root, requests)
         elif todo["do"] == "ask":
             await self._ask_person(channel, root, messages, todo["requests"])
             return {"open": [*state.get("open", []), *todo["messages"]]} if thread else {}
@@ -363,18 +424,18 @@ class Listener:
             earlier = await self._as_now(channel, "", state.get("with", []))  # the rest of what it is under
             await self._start(channel, root, earlier + messages)
         elif todo["do"] == "add":
-            to = await self.slack.latest(todo["request"])
+            to = await self.slack.latest(todo["request"] or state["passed_to"])
             is_new = bool(thread) and state.get("passed_to") != to
             under = await self._as_now(channel, "", [thread, *state.get("with", [])]) if is_new else []
-            await self._add(channel, root, under + messages, to, state.get("passed_to"))
-            return {"passed_to": to, "open": []} if thread else {}
+            await self._add(channel, root, under + messages, to, state)
+            return {"passed_to": to, "open": [], "moves": state.get("moves", 0) + is_new} if thread else {}
         return {}
 
     async def _as_now(self, channel: str, thread: str, times: list[str]) -> list[dict]:
         """These messages as they are now, without those that were deleted. People correct what they just wrote."""
         found = []
         if thread:
-            found = [message for message in await self._messages(channel, thread) if message["ts"] in times]
+            found = [message for message in await self._replies(channel, thread) if message["ts"] in times]
         else:
             for ts in times:
                 answer = await self.slack.web.conversations_history(channel=channel, latest=ts, inclusive=True, limit=1)
@@ -384,7 +445,8 @@ class Listener:
     async def _start(self, channel: str, root: str, messages: list[dict]) -> None:
         """A thread of its own for these messages."""
         conversation, times = self._at(channel, root), [message["ts"] for message in messages]
-        started = await self.records.latest_request(conversation)
+        started, listened = await self.records.latest_request(conversation), await self.records.listening(conversation) or {}
+        waiting = {ts for todo in listened.get("todo", []) for ts in todo["messages"]}
         if started is None:
             text = "\n".join(filter(None, (message.get("text", "") for message in messages)))
             files = [file for message in messages for file in message.get("files") or []]
@@ -397,20 +459,29 @@ class Listener:
         for message in messages:  # so what people write under the others, or change in them, goes the same way
             if message["ts"] != root and message.get("thread_ts", message["ts"]) == message["ts"]:
                 await self._remember(channel, message, started)
-        for reply in await self._messages(channel, root):  # written under it before it had a request, when nobody listened there
-            if await self._is_undecided(reply, channel, root) and reply["ts"] not in times:
-                await self.slack.pass_on(reply | {"channel": channel, "channel_type": "channel"}, channel, root)
+        for reply in await self._replies(channel, root):  # written under it before it had a request
+            was_judged = float(reply["ts"]) <= float(listened.get("until", 0)) and reply["ts"] not in waiting
+            if was_judged or reply["ts"] in times or not await self._is_undecided(reply, channel, root):
+                continue
+            if answer := await self.slack.pass_on(reply | {"channel": channel, "channel_type": "channel"}, channel, root):
+                await self.slack.post(channel, root, answer)
 
-    async def _add(self, channel: str, root: str, messages: list[dict], request_id: str, before: str | None = None) -> None:
-        """Pass messages on to another thread, and say so under the first one."""
+    async def _add(self, channel: str, root: str, messages: list[dict], request_id: str, state: dict[str, Any]) -> None:
+        """Pass messages on to another thread, and say so under the first one. ``state`` says where they were before."""
         its_channel, its_thread = await self.slack.place(request_id)
+        before, move = state.get("passed_to"), state.get("moves", 0)
         for message in messages:
-            if answer := await self.slack.pass_on(message, its_channel, its_thread, note=FROM_CHANNEL):
+            if re.fullmatch(STOP_WORDS, self.slack.typed(message), re.IGNORECASE):  # it may have been changed to that
+                await self.offer_to_stop(channel, root, [request_id])
+            elif before != request_id and await self._is_back(message, root, move, request_id):
+                pass
+            elif answer := await self.slack.pass_on(message, its_channel, its_thread, note=FROM_CHANNEL):
                 await self.slack.post(its_channel, its_thread, answer)
         if before == request_id:
             return
         if before:
-            await self.leave(before, [message for message in messages if message.get("thread_ts", message["ts"]) == message["ts"]])
+            its = [message for message in messages if message.get("thread_ts", message["ts"]) == message["ts"]]
+            await self._leave(before, its, root, move)
         [request] = (await self.records.overview(request_id)).requests
         link = self.slack.link_to(its_channel, its_thread)
         title = slack_checklist.escaped(asked_for(request.text, MOST_ON_A_BUTTON))
@@ -428,7 +499,7 @@ class Listener:
         if await self.records.listening(self._at(channel, root)) is None:
             await self._remember_all(channel, root, messages, None)
 
-    async def _offer_to_stop(self, channel: str, root: str, requests: list[str]) -> None:
+    async def offer_to_stop(self, channel: str, root: str, requests: list[str]) -> None:
         """A wrong guess would cut off work, so a person taps."""
         buttons = []
         for number, request_id in enumerate(requests):
@@ -484,18 +555,33 @@ class Listener:
         if state is None:
             return
         if state.get("passed_to"):
-            await self.leave(state["passed_to"], await self._as_now(channel, "", [root, *state["with"]]))
+            its = await self._as_now(channel, "", [root, *state["with"]])
+            await self._leave(state["passed_to"], its, root, state.get("moves", 0))
         await self.records.stop_listening(conversation)
 
-    async def leave(self, request_id: str, messages: list[dict]) -> None:
-        """Tell a thread's agent that messages which were passed on to it were not for it. An agent that has finished is left alone."""
+    async def _leave(self, request_id: str, messages: list[dict], root: str, move: int) -> None:
+        """Tell a thread's agent that messages which were passed on to it were not for it. An agent that has finished is left alone.
+        ``move`` counts the moves of what is under ``root``, so that it hears of each one once."""
         boss = await self.records.first_manager(request_id)
         for message in messages:
-            message_id = f"msg-{message['channel']}-{message['ts']}-elsewhere-{boss.id}"
+            message_id = _about_move("elsewhere", message, boss.id, root, move)
             if (await self.records.latest_task(boss.id)).is_finished or await self.records.get_message(message_id):
                 continue
             text = NOT_THEIRS.format(text=self.slack.typed(message))
             await send_reply(self.slack.backend, self.slack.names, self.slack.managers, boss.id, text, message_id, can_answer=False)
+
+    async def _is_back(self, message: dict, root: str, move: int, request_id: str) -> bool:
+        """Give a message back to an agent that was told to leave it out. False when it was not."""
+        boss = await self.records.first_manager(request_id)
+        lefts = [await self.records.get_message(_about_move("elsewhere", message, boss.id, root, earlier)) for earlier in range(move)]
+        if not any(lefts):
+            return False
+        message_id = _about_move("back", message, boss.id, root, move)
+        if await self.records.get_message(message_id) is None:
+            text = THEIRS_AFTER_ALL.format(text=self.slack.typed(message))
+            await send_reply(self.slack.backend, self.slack.names, self.slack.managers, boss.id, text, message_id)
+            await self.slack.follow(request_id, message)
+        return True
 
     async def routed(self, channel: str, root: str, value: str) -> bool:
         """Someone tapped where a message belongs. False when that is settled already."""
@@ -511,8 +597,9 @@ class Listener:
         if to == NEW and messages:
             await self._start(channel, root, messages)
         elif to != NOT_FOR_US and messages:
-            await self._add(channel, root, messages, to, passed_to)
-            await self.records.update_listening(conversation, state | {"passed_to": to, "open": []})
+            await self._add(channel, root, messages, to, state)
+            moves = state.get("moves", 0) + (to != passed_to)
+            await self.records.update_listening(conversation, state | {"passed_to": to, "open": [], "moves": moves})
         elif passed_to:
             await self.records.update_listening(conversation, state | {"open": []})
         else:
@@ -521,6 +608,10 @@ class Listener:
 
     async def before(self, channel: str, ts: str) -> list[dict]:
         """What was written in the channel just before a message that starts a thread, so that "fix that" makes sense."""
-        answer = await self.slack.web.conversations_history(channel=channel, latest=ts, limit=MOST_BEFORE + 1)
-        said = sorted((m for m in answer["messages"] if float(m["ts"]) < float(ts)), key=lambda message: float(message["ts"]))
+        said = await self._just_before(channel, ts, MOST_BEFORE + 1)
         return [message for message in said if float(ts) - float(message["ts"]) < TOO_OLD][-MOST_BEFORE:]
+
+
+def _about_move(what: str, message: dict, agent_id: str, root: str, move: int) -> str:
+    """The id of what an agent hears about a move, so that it hears it once."""
+    return f"msg-{message['channel']}-{message['ts']}-{what}-{agent_id}-{root}-{move}"

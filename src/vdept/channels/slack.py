@@ -137,7 +137,7 @@ class SlackChannel:
         if not self.may_use(event["user"]) and not self.is_foreign(event):
             is_ours = event["ts"] != thread and await self.backend.records.latest_request(f"slack:{self.team}:{channel}:{thread}")
             is_for_us = is_ours or event.get("channel_type") == "im" or self.mention in event.get("text", "")
-            return await self.refuse(channel, thread, event["user"]) if is_for_us else None
+            return await self.refuse(channel, event.get("thread_ts"), event["user"]) if is_for_us else None
         try:
             if request_id := await self._to_stop(event, channel, thread):
                 answer = await self._stop_all(request_id, f"slack:{self.team}:{channel}:{thread}")
@@ -164,7 +164,7 @@ class SlackChannel:
         return self.people is None or user in self.people
 
     async def refuse(self, channel: str, thread: str | None, user: str) -> None:
-        """Tell someone who may not use VD. Nobody else sees it."""
+        """Tell someone who may not use VD. Nobody else sees it. Slack shows it in a thread only when that has an answer already."""
         await _try(self.web.chat_postEphemeral(channel=channel, user=user, thread_ts=thread, text=NOT_ALLOWED))
 
     async def is_shared(self, channel: str) -> bool:
@@ -172,12 +172,13 @@ class SlackChannel:
         info = (await self.web.conversations_info(channel=channel))["channel"]
         return bool(info.get("is_ext_shared") or info.get("is_pending_ext_shared"))
 
+    async def is_private(self, channel: str) -> bool:
+        info = (await self.web.conversations_info(channel=channel))["channel"]
+        return bool(info.get("is_private") or info.get("is_im") or info.get("is_mpim"))
+
     def is_foreign(self, message: dict) -> bool:
         """Whether it is from someone of another workspace, in a channel that both share."""
         return bool({message.get("team"), message.get("user_team")} - {None, self.team})
-
-    def _from_insiders(self, messages: list[dict]) -> list[dict]:
-        return [message for message in messages if not self.is_outsider(message)]
 
     def is_outsider(self, message: dict) -> bool:
         """Whether a person wrote it who may not give VD work."""
@@ -348,7 +349,7 @@ class SlackChannel:
     async def changed(self, event: dict) -> None:
         """Someone changed or deleted a message (R73). Slack also says this about our own messages, and when it adds a preview to a link."""
         before, now = event.get("previous_message") or {}, event.get("message") or {}
-        if not self.is_from_person(before) or not self.may_use(before["user"]):
+        if not self.is_from_person(before) or self.is_outsider(before):
             return
         is_deleted = event["subtype"] == "message_deleted" or now.get("subtype") == "tombstone"  # that is one with answers under it
         if not is_deleted and before.get("text") == now.get("text"):
@@ -369,26 +370,32 @@ class SlackChannel:
         source = f"msg-{channel}-{before['ts']}"
         if (goal := await records.goal_from(source)) and goal.request_id is None:
             return GOAL_STAYS.format(number=goal.number)
-        message, listening = await records.get_message(source), await self.listener.state(conversation)
-        passed_to = (
-            await self.latest(message.request_id) if message else (listening or {}).get("passed_to")
-        )  # from the channel, without a thread of its own
-        request_id = goal.request_id if goal else await records.latest_request(conversation) or passed_to
+        message, own = await records.get_message(source), goal.request_id if goal else await records.latest_request(conversation)
+        elsewhere = message and await self.latest(message.request_id)
+        listening = await self.listener.state(conversation) if before.get("thread_ts") in (None, before["ts"]) else None
+        passed_to = None if own else (listening or {}).get("passed_to")  # where a message of the channel is now. It can have been moved
+        request_id = own or passed_to or elsewhere
         if request_id is None:
             mention = self.mention
             if now and mention in now.get("text", "") and mention not in before.get("text", ""):  # so now it is for us
                 about = {"channel": channel, "channel_type": event.get("channel_type")}
                 return await self.pass_on(now | about, channel, before.get("thread_ts") or before["ts"])
             return None
-        [request] = (await records.overview(request_id)).requests
+        if elsewhere != request_id:
+            there, message = message, await records.get_message(f"{source}-in-{request_id}")
         asked = (await records.thread(request_id) or {}).get("asked", [])
-        has_started_it = goal.source == source if goal else message is None and before["ts"] in asked and request_id != passed_to
+        has_started_it = goal.source == source if goal else bool(own) and message is None and before["ts"] in asked
+        if own and message is None and elsewhere and not has_started_it:  # an answer that went there before this thread had its own work
+            request_id, message = elsewhere, there
+        request = await self._request(request_id)
         if request.status in ("done", "stopped") or not (message or has_started_it or goal or passed_to):
             return None  # what is over does not start again because of a typo
         if now is None and has_started_it:
             await self.stop(request_id)
             return f"You deleted the message that started this, so I stopped. {STOPPED.removeprefix('Stopped. ')}"
         if now and re.fullmatch(STOP_WORDS, self.typed(now), re.IGNORECASE):
+            if passed_to:  # by a guess, so a person taps
+                return await self.listener.offer_to_stop(channel, before["ts"], [request_id])
             return await self.stop(request_id)
         text = CHANGED.format(now=self.typed(now), before=was) if now else DELETED.format(before=was)
         message_id = f"{source}-{'edit' if now else 'delete'}-{((now or {}).get('edited') or {}).get('ts') or event['ts']}"
@@ -444,7 +451,7 @@ class SlackChannel:
         channel, ts = place.get("channel_id"), place.get("message_ts")
         thread = place.get("thread_ts") or ts
         if not self.may_use(user["id"]):
-            return await self.refuse(channel, thread, user["id"])
+            return await self.refuse(channel, place.get("thread_ts"), user["id"])
         try:
             for action in payload.get("actions") or []:
                 if action["action_id"].startswith(ROUTE):

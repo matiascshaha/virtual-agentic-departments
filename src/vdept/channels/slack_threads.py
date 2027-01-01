@@ -85,7 +85,7 @@ async def fork(slack: SlackChannel, event: dict, thread: str, old: str | None) -
         return "Write your side question after it, such as: `!fork what would this cost?`"
     if await records.conversation(request_id):
         return None  # Slack sent it again
-    if channel != source and event.get("channel_type") != "channel":
+    if channel != source and (event.get("channel_type") != "channel" or await slack.is_private(source)):
         return "This is a private place, so what was said here stays here. Write _!fork_ without a channel."
     said = told(slack, await slack.earlier(source, thread, event["ts"]))
     try:
@@ -117,7 +117,7 @@ async def fork(slack: SlackChannel, event: dict, thread: str, old: str | None) -
 async def say_hello(slack: SlackChannel, event: dict) -> None:
     """Someone joined a channel. If that is VD itself, an agent reads the channel and suggests what it could do there."""
     channel = event["channel"]
-    if event.get("user") != slack.bot:
+    if event.get("user") != slack.bot or not slack.may_use(event.get("inviter")):
         return
     try:
         if await slack.is_shared(channel):

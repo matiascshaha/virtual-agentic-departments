@@ -148,8 +148,8 @@ records. Slack sends a message again until the adapter confirms it, which it doe
 is saved, and a repeat is recognised by its time in Slack. The adapter keeps its own place in the human
 outbox, so what agents say while it is down is posted when it is back. If a message cannot be saved,
 the person is told in the thread. A request that starts inside a thread brings the earlier messages of
-that thread along, so an answer to something an agent posted there by itself makes sense. What people of another company wrote is left out,
-and the request says so.
+that thread along, so an answer to something an agent posted there by itself makes sense. What was written by people who may not use VD,
+because they are from another company or not in `people` (R80), is left out, and the request says so.
 
 **One message in the thread shows how the work stands (R67).** The steps are the rows of the manager's plan, read from its
 `## Steps` table each time the plan is pushed or the manager calls `mark_step`. For a step with an agent, the agent's own state
@@ -176,7 +176,7 @@ can have up to 5 answers to choose from, which Slack shows as buttons. VD tags w
 **Attached files are kept in the records (R70),** by conversation, because a goal has files before it has a request. Before each
 turn and each task, VD puts the ones that are not there yet in `files/` of the agent's workspace, outside its repos, and lists them in the prompt. A
 file can have at most 20 MB. A file named like Claude's own instructions, such as `CLAUDE.md`, gets another name there, and files that people
-from another workspace posted earlier in the thread are left out. Claude Code hands a file over in one message, a PDF even twice, so VD
+who may not use VD posted earlier in the thread are left out. Claude Code hands a file over in one message, a PDF even twice, so VD
 raises the agent SDK's limit of 1 MB for a message to 100 MB. A run that gets a larger message fails.
 
 **An agent can send files, too (R71).** `message_human` takes paths in the agent's workspace, at most 5 files of 20 MB each. A path that leads
@@ -219,9 +219,11 @@ after 20 at most.
    sent there as if it had been written in it, with a note for the agent that VD judged so. "Make it a new thread", a tag or words under the
    message move it, and the agent that had it is told.
 
-An edit or a deletion goes where the message went. When Claude cannot be reached, VD tries again for up to a day. After five answers in the wrong shape, it leaves those messages alone.
+An edit or a deletion goes where the message is by then, also after it was moved. What was judged already under a message is not done again when that message gets a
+thread of its own. When another company joins the channel, VD stops reading it and the threads in it. When Claude cannot be reached, VD tries again for up to a day. After five answers in the wrong shape, it leaves those messages alone.
 
-**Only some people may use VD (R80),** when `people` is set. `vd slack` checks it for messages, buttons, Stop and changes, before anything else is done.
+**Only some people may use VD (R80),** when `people` is set. `vd slack` checks it for messages, buttons, Stop, changes and
+who adds VD to a channel, before anything else is done. What others write in a channel is shown to the model that sorts, marked as theirs, and reaches no agent.
 
 **A schedule starts a request every day (R39).** The nightly cleanup is ordinary work: a manager gets the
 request, gives each repo to a worker with the `codebase-maintenance` skill, and the change goes through the

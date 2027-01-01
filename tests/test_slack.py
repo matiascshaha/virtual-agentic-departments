@@ -95,7 +95,9 @@ class FakeSlack:
         elif method == "chat.delete":
             self.deleted.append(sent["ts"])
         elif method == "chat.postEphemeral":
-            self.whispers.append(sent)
+            known = [*self.posts, *(message for said in (self.said or {}).values() for message in said)]
+            if "thread_ts" not in sent or any(message.get("thread_ts") == sent["thread_ts"] for message in known):
+                self.whispers.append(sent)  # Slack shows it in a thread only when that has an answer already
         else:
             assert method == "chat.postMessage"
             if self.refuse:
@@ -115,8 +117,10 @@ class FakeSlack:
         if method == "conversations.replies":
             found = [message for message in said if query["ts"] in (message["ts"], message.get("thread_ts"))]
             return {"ok": True, "messages": found} if found else {"ok": False, "error": "thread_not_found"}
-        found = [message for message in said if message.get("thread_ts") in (None, message["ts"]) and float(message["ts"]) <= latest]
-        return {"ok": True, "messages": found[::-1][: int(query.get("limit", 100))]}
+        oldest, start, most = float(query.get("oldest") or 0), int(query.get("cursor") or 0), int(query.get("limit", 100))
+        found = [m for m in said if m.get("thread_ts") in (None, m["ts"]) and oldest < float(m["ts"]) <= latest][::-1]
+        more = {"response_metadata": {"next_cursor": str(start + most)}} if start + most < len(found) else {}
+        return {"ok": True, "messages": found[start : start + most]} | more
 
     async def file(self, request: web.Request) -> web.Response:
         assert request.headers["Authorization"] == "Bearer xoxb-1"
@@ -131,6 +135,7 @@ class FakeSlack:
 
     async def change(self, ts: str, before: str, now: str | None, *, channel: str = "D1", thread: str | None = None, **extra) -> None:
         """A person changes a message, or deletes it when ``now`` is None."""
+        edited = extra.pop("edited", f"{ts}9")
         self._sent += 1
         envelope = f"envelope-{self._sent}"
         for message in (self.said or {}).get(channel, []):
@@ -143,8 +148,8 @@ class FakeSlack:
             "channel_type": "im" if channel.startswith("D") else "channel",
             "previous_message": was,
         }
-        event |= {"subtype": "message_changed" if now else "message_deleted", "ts": f"{ts}9"}
-        event |= {"message": was | {"text": now, "edited": {"user": "U1", "ts": f"{ts}9"}}} if now else {}
+        event |= {"subtype": "message_changed" if now else "message_deleted", "ts": edited}
+        event |= {"message": was | {"text": now, "edited": {"user": "U1", "ts": edited}}} if now else {}
         await self.until(lambda: self._socket)
         await self._socket.send_json({"type": "events_api", "envelope_id": envelope, "payload": {"event": event}})
         await self.until(lambda: envelope in self.confirmed)
@@ -197,10 +202,11 @@ class FakeSlack:
         }
         await self._socket.send_json({"type": "interactive", "envelope_id": f"envelope-{self._sent}", "payload": payload})
 
-    async def join(self, channel: str, user: str = "UBOT") -> None:
+    async def join(self, channel: str, user: str = "UBOT", **extra) -> None:
         """Someone is added to a channel."""
         self._sent += 1
         envelope, event = f"envelope-{self._sent}", {"type": "member_joined_channel", "user": user, "channel": channel, "channel_type": "C"}
+        event |= extra
         await self.until(lambda: self._socket)
         await self._socket.send_json({"type": "events_api", "envelope_id": envelope, "payload": {"event": event}})
         await self.until(lambda: envelope in self.confirmed)

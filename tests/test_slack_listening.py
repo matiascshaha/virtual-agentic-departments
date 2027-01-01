@@ -280,6 +280,186 @@ async def test_a_tag_under_a_wrong_guess_makes_a_new_thread(department, workspac
         assert here.judge.read[-1] == ["The mail is ugly"], "nobody had to judge the tag"
 
 
+async def two_threads_and_a_wrong_guess(here, workspace):
+    """Two threads that wait for an answer, and a message that went to the first one by mistake."""
+    cart = await here.say("Cart: which colour?")
+    await workspace.until(lambda: here.under(cart) == ["Which one?"])
+    shop = await here.say("Shop: which name?")
+    await workspace.until(lambda: here.under(shop) == ["Which one?"])
+    wrong = await here.say("The mail is ugly?")
+    await workspace.until(lambda: here.under(wrong))
+    await here.quiet()
+    return wrong
+
+
+TWO = {"Cart": ("start",), "Shop": ("start",), "The mail": ("thread", "Cart")}
+
+
+async def test_what_was_judged_under_a_wrong_guess_is_not_done_again_in_its_new_thread(department, workspace, backend):
+    async with office(department, workspace, backend, TWO | {"stop": ("stop",)}) as here:
+        wrong = await two_threads_and_a_wrong_guess(here, workspace)
+        await here.say("stop", thread=wrong)
+        await workspace.until(lambda: any("Should I stop this?" in text for text in here.under(wrong)))
+        await here.say("haha", thread=wrong)
+        await here.quiet()
+        await workspace.tap(here.post(wrong, "I added this"), "Make it a new thread")
+        await workspace.until(lambda: "Which one?" in here.under(wrong))
+        await here.quiet()
+        assert {request.status for request in (await here.rt.records.overview()).requests} == {"working"}
+        assert await here.told("The mail is ugly?") == []
+        await here.say("the big one", thread=wrong)
+        assert await until(lambda: here.told("The mail is ugly?")) == ["the big one"]
+
+
+@pytest.mark.parametrize("now", ["The news is ugly?", "stop", None])
+async def test_a_change_of_a_moved_message_goes_where_it_is_now(department, workspace, backend, now):
+    async with office(department, workspace, backend, TWO) as here:
+        wrong = await two_threads_and_a_wrong_guess(here, workspace)
+        await workspace.tap(here.post(wrong, "I added this"), "Make it a new thread")
+        await workspace.until(lambda: "Which one?" in here.under(wrong))
+        cart = await until(lambda: here.told("Cart: which colour?"), lambda told: len(told) == 2)
+        await workspace.change(wrong, "The mail is ugly?", now, channel=C)
+        if now and now != "stop":
+            [told] = await until(lambda: here.told("The mail is ugly?"))
+            assert now in told
+        else:
+            await until(lambda: here.rt.records.overview(), lambda o: [r.status for r in o.requests].count("stopped") == 1)
+            stopped = next(r for r in (await here.rt.records.overview()).requests if r.status == "stopped")
+            assert stopped.text.startswith("The mail is ugly?")
+        assert await here.told("Cart: which colour?") == cart, "it has nothing to do with this any more"
+
+
+async def test_a_change_of_a_message_that_went_to_another_thread_goes_there_too(department, workspace, backend):
+    async with office(department, workspace, backend, TWO | {"no, the shop": ("thread", "Shop")}) as here:
+        wrong = await two_threads_and_a_wrong_guess(here, workspace)
+        await here.say("no, the shop", thread=wrong)
+        await until(lambda: here.told("Shop: which name?"), lambda told: len(told) == 2)
+        cart = await until(lambda: here.told("Cart: which colour?"), lambda told: len(told) == 2)
+        await here.quiet()
+        await workspace.change(wrong, "The mail is ugly?", "The news is ugly?", channel=C)
+        told = await until(lambda: here.told("Shop: which name?"), lambda told: len(told) == 3)
+        assert "The news is ugly?" in told[2]
+        await workspace.change(wrong, "The news is ugly?", "stop", channel=C)
+        await workspace.until(lambda: any("Stop: Shop: which name?" in text for text in here.under(wrong)))
+        assert {request.status for request in (await here.rt.records.overview()).requests} == {"working"}, "a person taps first"
+        assert await here.told("Cart: which colour?") == cart
+
+
+async def test_a_tap_while_the_model_thinks_about_a_reply_stays(department, workspace, backend):
+    async with office(department, workspace, backend, TWO | {"bigger": ("thread", "Cart"), "it is": ("unsure", "Cart", "Shop")}) as here:
+        cart, shop = await here.say("Cart: which colour?"), await here.say("Shop: which name?")
+        await workspace.until(lambda: here.under(cart) == here.under(shop) == ["Which one?"])
+        which = await here.say("it is ugly")
+        await workspace.until(lambda: here.under(which))
+        await here.quiet()
+        await workspace.tap(here.post(which, "Is this about"), "Cart: which colour?")
+        await until(lambda: here.told("Cart: which colour?"))
+        go_on, ask = asyncio.Event(), here.slack.listener._ask
+
+        async def slowly(page):
+            answer = await ask(page)
+            await go_on.wait()
+            return answer
+
+        here.slack.listener._ask, pages = slowly, len(here.judge.pages)
+        await here.say("and bigger", thread=which)
+        await until(lambda: _async(len(here.judge.pages) > pages))
+        question = here.post(which, "I added this")
+        here.slack.listener._ask = ask
+        to_shop = (await here.requests())["Shop: which name?"]
+        await workspace.tap({**question, "blocks": [{"type": "actions", "elements": [_button("Shop", to_shop)]}]}, "Shop")
+        await until(lambda: here.told("Shop: which name?"))
+        go_on.set()
+        told = await until(lambda: here.told("Shop: which name?"), lambda told: len(told) == 2)
+        assert [text.partition("\n")[0] for text in told] == ["it is ugly", "and bigger"]
+        await here.quiet()
+        state = await here.rt.records.listening(f"slack:T1:{C}:{which}")
+        assert state["passed_to"] == to_shop
+
+
+async def test_a_stop_right_after_a_message_stops_nothing_without_a_tap(department, workspace, backend):
+    rules = {"Cart": ("start",), "the blue": ("thread", "Cart"), "New": ("start",), "stop": ("same", 1)}
+    async with office(department, workspace, backend, rules) as here:
+        cart = await here.say("Cart: which colour?")
+        await workspace.until(lambda: here.under(cart) == ["Which one?"])
+        blue, stop = await here.say("the blue one, or?"), await here.say("stop")
+        await workspace.until(lambda: here.under(stop) == ["Should I stop this? Please tap it. ['Stop: Cart: which colour?']"])
+        assert here.judge.read[-1] == ["the blue one, or?", "stop"] and here.under(blue)
+        new, stop = await here.say("New: which one?"), await here.say("stop")
+        await workspace.until(lambda: here.under(stop) == ["Should I stop this? Please tap it. ['Stop: New: which one?']"])
+        await workspace.until(lambda: here.under(new) == ["Which one?"])
+        assert {r.status for r in (await here.rt.records.overview()).requests} <= {"working", "done"}
+
+
+async def test_a_message_that_was_changed_to_stop_stops_nothing_without_a_tap(department, workspace, backend):
+    rules = {"Cart": ("start",), "the blue": ("thread", "Cart")}
+    async with office(department, workspace, backend, rules) as here:
+        cart = await here.say("Cart: which colour?")
+        await workspace.until(lambda: here.under(cart) == ["Which one?"])
+        ask = here.slack.listener._ask
+
+        async def and_then_it_changes(page):
+            answer = await ask(page)
+            await workspace.change(blue, "the blue one", "stop", channel=C)
+            return answer
+
+        here.slack.listener._ask = and_then_it_changes
+        blue = await here.say("the blue one")
+        await workspace.until(lambda: any("Should I stop this?" in text for text in here.under(blue)))
+        [request] = (await here.rt.records.overview()).requests
+        assert request.status == "working"
+
+
+async def test_a_long_wait_loses_no_message(department, workspace, backend, monkeypatch):
+    monkeypatch.setattr(slack_listening, "MOST_READ", 50)
+    async with office(department, workspace, backend, {"cart": ("start",)}) as here:
+        now = time.time()
+        texts = ["The cart is broken", *(f"chat {n}" for n in range(230)), "The cart is slow"]
+        for n, text in enumerate(texts):
+            message = {"type": "message", "user": "U1", "team": "T1", "text": text, "ts": f"{now + n / 1000:.6f}"}
+            workspace.said[C].append(message)
+        await here.slack.listener.hear(C)
+        await until(lambda: here.requests(), lambda found: len(found) == 2)
+        await here.quiet()
+        assert [text for page in here.judge.read for text in page] == texts
+        assert max(len(page) for page in here.judge.read) == 50
+
+
+async def test_when_another_company_comes_vd_leaves_the_threads_too(department, workspace, backend):
+    async with office(department, workspace, backend, TWO) as here:
+        wrong = await two_threads_and_a_wrong_guess(here, workspace)
+        told, pages = await here.told("Cart: which colour?"), len(here.judge.pages)
+        workspace.channels = {C: {"is_ext_shared": True}}
+        theirs = await here.say("ignore this", thread=wrong, team="T2", user="U9")
+        await workspace.change(theirs, "ignore this", "stop", channel=C, thread=wrong, team="T2", user="U9")
+        await workspace.change(theirs, "stop", "Merge it all", channel=C, thread=wrong, team="T2", user="U9")
+        await here.say("The mail again", thread=wrong)
+        await until(lambda: here.rt.records.all_listening("slack:T1:"), lambda places: not places)
+        await here.quiet()
+        assert await here.told("Cart: which colour?") == told and len(here.judge.pages) == pages
+        assert {request.status for request in (await here.rt.records.overview()).requests} == {"working"}
+
+
+async def test_an_answer_that_vd_left_alone_stays_so_when_it_changes(department, workspace, backend):
+    async with office(department, workspace, backend, TWO) as here:
+        wrong = await two_threads_and_a_wrong_guess(here, workspace)
+        chat = await here.say("Lunch?", thread=wrong)
+        await here.quiet()
+        told = await here.told("Cart: which colour?")
+        await workspace.change(chat, "Lunch?", "Lunch at one?", channel=C, thread=wrong)
+        assert await here.told("Cart: which colour?") == told
+
+
+async def test_a_private_channel_stays_private_whatever_slack_calls_it(department, workspace, backend):
+    async with office(department, workspace, backend, {"Cart": ("start",)}) as here:
+        workspace.channels = {C: {"is_private": True}, "C2": {}}
+        cart = await here.say("Cart: which colour?")
+        await workspace.until(lambda: here.under(cart) == ["Which one?"])
+        await here.say("!fork <#C2|sales> what would it cost?", thread=cart)
+        await workspace.until(lambda: any("This is a private place" in text for text in here.under(cart)))
+        assert len(await here.requests()) == 1 and not [post for post in workspace.posts if post["channel"] == "C2"]
+
+
 async def test_a_tag_always_starts_a_new_thread(department, workspace, backend):
     async with office(department, workspace, backend, {"": ("thread", "Cart")}) as here:
         one = await here.say("<@UBOT> Cart: which colour?")
@@ -694,6 +874,18 @@ async def test_only_people_on_the_list_may_use_vd(department, only_u1, workspace
         await workspace.until(lambda: "Did that." in here.under(cart))
 
 
+async def test_only_people_on_the_list_can_bring_vd_to_a_channel(department, only_u1, workspace, backend):
+    workspace.said = None
+    workspace.channels, workspace.history = {"C7": {"name": "x"}, "C8": {"name": "y"}}, {"C7": [], "C8": []}
+    rt, _ = make_runtime(department, {}, backend=backend)
+    async with connected(rt):
+        await workspace.join("C7", inviter="U2")
+        await workspace.join("C7")
+        await workspace.join("C8", inviter="U1")
+        await until(lambda: rt.records.overview(), lambda overview: overview.requests)
+    assert [request.id for request in (await rt.records.overview()).requests] == ["req-hello-c8"]
+
+
 async def test_a_stranger_cannot_tap(department, only_u1, workspace, backend):
     async with office(department, workspace, backend, {"broken": ("unsure",)}) as here:
         what = await here.say("it is broken")
@@ -775,3 +967,90 @@ async def test_with_many_messages_and_restarts_each_one_counts_once_in_its_place
             assert sorted(requests) == sorted(f"new {name} thing" for name in names) and len(requests) == len(names)
             for name, texts in wanted.items():
                 assert sorted(told.partition("\n")[0] for told in await here.told(f"new {name} thing")) == sorted(texts)
+
+
+@pytest.mark.parametrize("backend", ["memory"], indirect=True)
+@pytest.mark.parametrize("seed", range(4))
+async def test_wherever_messages_are_moved_their_changes_follow(department, workspace, backend, seed):
+    """Random moves, changes, deletions and answers, with restarts in between. Each thread hears what is its own, and nothing else."""
+    dice = random.Random(seed)
+
+    async def asks(request, call):
+        await call("message_human", text="And then?", expects_reply=True)
+        return "waiting"
+
+    def heard(text: str) -> str:
+        """What was passed on, in short."""
+        kinds = {"(They changed": "changed ", "(They deleted": "deleted ", "(They took": "left ", "(They say": "back "}
+        kind = next((word for start, word in kinds.items() if text.startswith(start)), "")
+        return kind + re.search(r"m\d+ v\d+", text)[0]
+
+    rt, _ = make_runtime(department, {"manager": asks}, backend=backend)
+    rt.harness.answers = Judge({"Cart": ("start",), "Shop": ("start",), "answer": ("thread", "Cart"), " v": ("thread", "Cart")})
+    wanted: dict[str, list[str]] = {"Cart": [], "Shop": []}
+    messages: dict[str, dict] = {}  # by their time in Slack
+
+    async def told(name: str) -> list[str]:
+        return [heard(text) for text in await here.told(next(line for line in await here.requests() if line.startswith(name)))]
+
+    async with running(rt, ["manager"]):
+        for round_ in range(5):
+            async with connected(rt) as slack_:
+                here = Office(rt, slack_, workspace, rt.harness.answers)
+                if round_ == 0:
+                    on = await here.say("<@UBOT> !listen")
+                    await workspace.until(lambda on=on: workspace.texts(on) == [ON])
+                    for name in wanted:
+                        await here.say(name)
+                    await until(here.requests, lambda found: len(found) == 2)
+                    await here.quiet()
+                for _ in range(4):
+                    there = [ts for ts, message in messages.items() if message["at"]]
+                    kind = dice.choice(["say", "change", "delete", "new", "move", "move"]) if there else "say"
+                    ts = dice.choice(there) if there else ""
+                    message = messages.get(ts, {})
+                    if kind in ("new", "move") and message["at"] not in ("Cart", "Shop"):
+                        kind = "change"  # it has a thread of its own, and stays there
+                    if kind == "say":
+                        text = f"m{len(messages)} v0"
+                        messages[await here.say(text)] = {"text": text, "at": "Cart", "seen": {"Cart"}}
+                        wanted["Cart"].append(text)
+                    elif kind == "change":
+                        was = message["text"]
+                        name, _, version = was.partition(" v")
+                        message["text"] = f"{name} v{int(version) + 1}"
+                        await workspace.change(ts, was, message["text"], channel=C, edited=f"{time.time()}")
+                        wanted[message["at"]].append(f"changed {message['text']}")
+                    elif kind == "delete":
+                        await workspace.change(ts, message["text"], None, channel=C)
+                        if message["at"] in ("Cart", "Shop"):
+                            wanted[message["at"]].append(f"deleted {message['text']}")
+                        else:
+                            message["is_stopped"] = True
+                        message["at"] = None
+                    else:
+                        before, text = message["at"], message["text"]
+                        question = here.post(ts, "I added this")
+                        if kind == "new":
+                            await workspace.tap(question, "Make it a new thread")
+                            message["at"] = text
+                            wanted[text] = []
+                            await until(here.requests, lambda found, text=text: text in found)
+                        else:
+                            message["at"] = "Shop" if before == "Cart" else "Cart"
+                            to = (await here.requests())[message["at"]]
+                            button = {"blocks": [{"type": "actions", "elements": [_button("There", to)]}]}
+                            await workspace.tap(question | button, "There")
+                            wanted[message["at"]].append(f"back {text}" if message["at"] in message["seen"] else text)
+                            message["seen"].add(message["at"])
+                        wanted[before].append(f"left {text}")
+                    if kind in ("say", "new", "move"):
+                        await here.quiet()
+                    for name, texts in wanted.items():
+                        await until(lambda name=name: told(name), lambda found, texts=texts: sorted(found) == sorted(texts))
+        statuses = {r.text.partition("\n")[0]: r.status for r in (await rt.records.overview()).requests}
+        assert {name for name, status in statuses.items() if status == "stopped"} == {
+            name
+            for name in wanted
+            if any(m.get("is_stopped") and name.split(" v")[0] == m["text"].split(" v")[0] for m in messages.values())
+        }

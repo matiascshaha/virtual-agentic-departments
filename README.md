@@ -219,7 +219,7 @@ Without `people`, everyone in the workspace who can write to the app can start r
 workspace. It can read every message in the
 channels it is added to, because that is how it hears replies in its threads, but without `!listen` it uses only what is in them.
 
-A request that starts inside a thread brings the thread's earlier messages along (the first one and the last 49), without those of people from another company.
+A request that starts inside a thread brings the thread's earlier messages along (the first one and the last 49), without those of people who may not use VD: from another company, or not in `people`. The agent is told that something was left out.
 
 ### Update the Slack app
 

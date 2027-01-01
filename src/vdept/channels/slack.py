@@ -216,7 +216,8 @@ class SlackChannel:
     async def _pass_on_change(self, event: dict, before: dict, now: dict | None, conversation: str) -> str | None:
         """``now`` is None for a message that was deleted."""
         records, channel, was = self.backend.records, event["channel"], self._typed(before)
-        if (goal := await records.goal_from(f"msg-{channel}-{before['ts']}")) and goal.request_id is None:
+        source = f"msg-{channel}-{before['ts']}"
+        if (goal := await records.goal_from(source)) and goal.request_id is None:
             return GOAL_STAYS.format(number=goal.number)
         request_id = goal.request_id if goal else await records.latest_request(conversation)
         if request_id is None:
@@ -225,9 +226,10 @@ class SlackChannel:
                 about = {"channel": channel, "channel_type": event.get("channel_type")}
                 return await self._pass_on(now | about, channel, before.get("thread_ts") or before["ts"])
             return None
-        message = await records.get_message(f"msg-{channel}-{before['ts']}")
+        message = await records.get_message(source)
         [request] = (await records.overview(request_id)).requests
-        has_started_it = message is None and before["ts"] in (await records.thread(request_id) or {}).get("asked", [])
+        asked = (await records.thread(request_id) or {}).get("asked", [])
+        has_started_it = goal.source == source if goal else message is None and before["ts"] in asked
         if request.status in ("done", "stopped") or not (message or has_started_it or goal):
             return None  # what is over does not start again because of a typo
         if now is None and has_started_it:
@@ -236,14 +238,14 @@ class SlackChannel:
         if now and re.fullmatch(STOP_WORDS, self._typed(now), re.IGNORECASE):
             return await self._stop(request_id)
         text = CHANGED.format(now=self._typed(now), before=was) if now else DELETED.format(before=was)
-        message_id = (
-            f"msg-{channel}-{before['ts']}-{'edit' if now else 'delete'}-{((now or {}).get('edited') or {}).get('ts') or event['ts']}"
-        )
+        message_id = f"{source}-{'edit' if now else 'delete'}-{((now or {}).get('edited') or {}).get('ts') or event['ts']}"
         if await records.get_message(message_id):
             return None  # Slack sent it again
-        task = await records.latest_task(message.recipient) if message else None
-        to = message.recipient if message and task and not task.is_finished else request_id  # no new run of an agent over a typo
-        await send_reply(self.backend, self.names, self.managers, to, text, message_id, can_answer=False)
+        boss = await records.first_manager(request_id)
+        for agent_id in [message.recipient, boss.id] if message else [boss.id]:
+            if not (await records.latest_task(agent_id)).is_finished:  # or it would start a new run over a typo
+                await send_reply(self.backend, self.names, self.managers, agent_id, text, message_id, can_answer=False)
+                break
         return None
 
     async def _link(self, request_id: str) -> str:

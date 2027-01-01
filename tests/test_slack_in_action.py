@@ -583,6 +583,44 @@ async def test_a_change_to_a_goal_is_not_dropped(department, workspace, backend)
     assert change.recipient == boss.id and "With a cart" in change.text and not change.can_answer
 
 
+async def test_deleting_the_message_that_added_a_goal_stops_it_wherever_it_was_written(department, workspace, backend):
+    rt, _ = make_runtime(department, {}, backend=backend)
+    async with connected(rt):
+        await workspace.say("backlog add Build a shop", "1.1", thread="1.0")
+        boss, task = new_request("manager", "", "backlog")
+        await backend.records.start_goal(1, boss, task, [])
+        await workspace.change("1.1", "backlog add Build a shop", None, thread="1.0")
+    assert "so I stopped" in workspace.texts("1.0")[-1]
+    assert (await backend.records.stopped(boss.request_id)).is_stopped
+
+
+async def test_a_change_does_not_start_a_finished_manager_when_only_a_worker_goes_on(department, workspace, backend):
+    async def manager(request, call):
+        if "A person sent" in request.prompt:
+            await call("assign_task", role="worker", task="Build it", name="the builder")
+            return "waiting"
+        await call("update_plan", markdown=DONE)
+        return await call("finish", status="done", summary="Built")
+
+    async def worker(request, call):
+        return await call("finish_task", status="done", summary="Nothing to change")
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend)
+    async with connected(rt):
+        async with running(rt, ["manager", "worker"]):
+            await workspace.say("Build a shop", "1.0")
+            await workspace.say("In euros", "1.1", thread="1.0")
+            await workspace.until(lambda: workspace.checklists("1.0")[-1].startswith("*Done*"))
+        [overview] = [await backend.records.overview()]
+        builder = next(member.agent for member in overview.members if member.agent.role == "worker")
+        boss = await backend.records.first_manager(builder.request_id)
+        await workspace.say(f"{builder.id}: and a cart", "1.2", thread="1.0")
+        assert await backend.records.request_status(builder.request_id) == "working"
+        before = await backend.records.latest_task(boss.id)
+        await workspace.change("1.1", "In euros", "In dollars", thread="1.0")
+    assert (await backend.records.latest_task(boss.id)).id == before.id and not await said(rt, "In dollars")
+
+
 async def test_what_is_over_does_not_start_again_because_of_a_typo(department, workspace, backend):
     async def manager(request, call):
         await call("update_plan", markdown=DONE)

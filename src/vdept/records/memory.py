@@ -180,7 +180,7 @@ class MemoryRecords:
             return None
         self._last_goal += 1
         self._sources |= {source: self._last_goal} if source else {}
-        self._goals.append(Goal(self._last_goal, text, conversation))
+        self._goals.append(Goal(self._last_goal, text, conversation, source=source))
         return replace(self._goals[-1])
 
     async def goals(self) -> list[Goal]:

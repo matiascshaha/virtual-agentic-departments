@@ -232,6 +232,7 @@ class Goal:
     text: str
     conversation: str | None = None
     request_id: str | None = None  # None while it waits for its turn
+    source: str | None = None  # the message that added it
 
 
 @dataclass

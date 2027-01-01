@@ -185,8 +185,8 @@ once and not tried again. The terminal shows only the names.
 **"Status" is answered by `vd slack` itself (R72),** from the records and with the same states as the checklist. No request is made of it.
 
 **A changed message comes as an event of its own (R73).** VD compares the old text with the new one, because Slack sends the same event when it only adds a
-preview of a link. The change goes to the agent that got the message, or to the request's manager when that agent has no open task. It
-answers nothing: a question that an agent asked before stays open (`can_answer` in `records/base.py`).
+preview of a link. The change goes to the agent that got the message, or to the request's manager when that agent has no open task. When
+the manager has none either, nobody is told, because that would start a finished agent again. A change answers nothing: a question that an agent asked before stays open (`can_answer` in `records/base.py`).
 
 **Some sentences are commands (R74 to R77).** `slack_commands.py` holds their patterns. A message that is not one from start to end goes to an
 agent, except that a model can be picked in a sentence of a longer message, and the rest is then the request.

@@ -40,6 +40,8 @@ class FakeSlack:
         self.deleted: list[str] = []
         self.sessions: list[dict] = []  # what the app said about them
         self.address = ""
+        self.history: dict[str, list[dict]] = {}  # of a channel, newest first
+        self.channels: dict[str, dict] = {}  # what Slack says about them
         self._changed = asyncio.Condition()
         self._socket: web.WebSocketResponse | None = None
         self._sent = 0
@@ -56,6 +58,10 @@ class FakeSlack:
             return web.json_response({"ok": True, "url": str(request.url.with_path("/socket").with_scheme("ws"))})
         if method == "conversations.replies":
             return web.json_response({"ok": True, "messages": self.earlier} if self.earlier else {"ok": False, "error": "thread_not_found"})
+        if method == "conversations.info":
+            return web.json_response({"ok": True, "channel": self.channels.get(request.query["channel"], {})})
+        if method == "conversations.history":
+            return web.json_response({"ok": True, "messages": self.history[request.query["channel"]]})
         sent = dict(request.query) | dict(await request.json() if request.content_type == "application/json" else await request.post())
         if method == "files.getUploadURLExternal":
             if self.refuse_files:
@@ -161,6 +167,14 @@ class FakeSlack:
             "message": {"text": post["text"], "blocks": post["blocks"]},
         }
         await self._socket.send_json({"type": "interactive", "envelope_id": f"envelope-{self._sent}", "payload": payload})
+
+    async def join(self, channel: str, user: str = "UBOT") -> None:
+        """Someone is added to a channel."""
+        self._sent += 1
+        envelope, event = f"envelope-{self._sent}", {"type": "member_joined_channel", "user": user, "channel": channel, "channel_type": "C"}
+        await self.until(lambda: self._socket)
+        await self._socket.send_json({"type": "events_api", "envelope_id": envelope, "payload": {"event": event}})
+        await self.until(lambda: envelope in self.confirmed)
 
     async def press_stop(self, channel: str, thread: str) -> None:
         """The Stop button that Slack shows itself, for an agent."""
@@ -290,7 +304,7 @@ async def test_a_request_from_inside_a_thread_brings_what_was_said_before(depart
     """So an answer to something an agent posted by itself makes sense to whoever gets it."""
     rt, _ = make_runtime(department, {}, backend=backend)
     workspace.earlier = [
-        {"ts": "1.0", "user": "UBOT", "text": "Main is broken. Fix it?"},
+        {"ts": "1.0", "user": "UBOT", "text": "Main is broken. Fix it?" + " It is long." * 1000},
         {"ts": "1.1", "user": "U1", "text": "yes"},
     ]
     async with connected(rt):
@@ -299,8 +313,8 @@ async def test_a_request_from_inside_a_thread_brings_what_was_said_before(depart
         await workspace.say("<@UBOT> and this?", "2.1", thread="2.0", channel="C1")
         await workspace.say("Add payments", "3.0")
     texts = {request.text for request in (await backend.records.overview()).requests}
-    assert "yes\n\nEarlier in this Slack thread, for context only:\n- UBOT: Main is broken. Fix it?" in texts
-    assert any(text.startswith("and this?") and "could not be read" in text for text in texts)
+    assert "yes\n\nEarlier in this Slack thread, for context only:\n- VD: Main is broken. Fix it?" + " It is long." * 1000 in texts
+    assert any(text.startswith("and this?") and "did not let VD read" in text for text in texts)
     assert "Add payments" in texts
 
 

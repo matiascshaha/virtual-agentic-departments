@@ -7,7 +7,8 @@ In short:
 
 - **Five tables hold the work:** what was asked, who is on it, what each agent was told to do, what
   happened each time, and who said what to whom. A sixth holds the sessions: each agent's memory.
-  Four more hold the pull requests that wait, the goals that have not started yet, the work that is not pushed yet and the files people attached.
+  Five more hold the pull requests that wait, those that people follow, the goals that have not started yet, the work that is not pushed yet
+  and the files people attached.
 - **NATS is the doorbell, Postgres is the notebook.** A NATS message says that something happened.
   The database says how things stand now. If a message is out of date, the database is right.
 - **An agent is not a machine.** `worker-1a2b3c4d5e` is an identity that a machine takes on while it works. If
@@ -21,7 +22,7 @@ Related decisions include [D03](design.md#d03), [D04](design.md#d04), [D58](desi
 
 | Place | What it holds |
 | --- | --- |
-| Postgres | Goals, requests, agents, tasks, runs, messages, locks, sessions, copies of work that is not pushed yet, attached files |
+| Postgres | Goals, requests, agents, tasks, runs, messages, locks, sessions, copies of work that is not pushed yet, attached files, pull requests that people follow |
 | NATS | Messages on their way: the queue of each role, and the inbox of each agent |
 | Git | Code, each manager's plan, and the roles (`agents/*.md`) |
 
@@ -66,6 +67,7 @@ session is its memory across runs.
 | `is_stopped` | `false` | The person stopped it (R68), and has not written to it since |
 | `stops` | `1` | How often it was stopped |
 | `resumed_by` | `msg-1` | The person's message after which it went on |
+| `model` | `claude-sonnet-5-6` | The model a person picked for its agents (R74). Empty: the one in each agent's file |
 | `thread` | `{"person": "U1", "is_open": true, "ts": "9.1"}` | What the Slack adapter keeps about its thread: who wrote last, and its checklist (R67) |
 | `created_at`, `finished_at` | | |
 
@@ -172,6 +174,18 @@ of the same agent.
 
 Repos that are not on GitHub have none.
 
+### `followed_pulls`: which pull requests does a thread want to hear about?
+
+One row for each pull request that a person asked to follow in Slack (R75). It is deleted when the pull request is merged or closed, or the person
+ends it.
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `conversation`, `url` | `slack:T1:D1:1.0` | Where the news goes, and the pull request |
+| `person` | `U1` | Who asked, to tag them when a check fails |
+| `told` | `["checks:1f3a...:passed"]` | The news that was told. Empty until the first look |
+| `looked_at`, `created_at` | | Due once a minute, as in `pull_requests` |
+
 ### `main_failures`: when did a failing main put us to work?
 
 | Column | Example | Meaning |
@@ -190,6 +204,7 @@ Repos that are not on GitHub have none.
 | `text` | Use Postgres instead | |
 | `expects_reply` | `true` | Whether the sender waits for an answer, and did not only tell something |
 | `options` | `["Euros", "Dollars"]` | Answers the person can choose from (R69) |
+| `model` | `claude-opus-5-6` | The model that wrote it (R74). Empty when VD or a person did |
 | `created_at`, `sent_at`, `read_at` | | `sent_at` works as in `tasks`. `read_at` stops the same message from being shown twice. It stays empty for a message to the person, since VD cannot know |
 
 This covers messages between agents, questions to the person, and the person's answers and

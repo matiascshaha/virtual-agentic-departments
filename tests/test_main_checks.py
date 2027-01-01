@@ -15,6 +15,7 @@ from test_slack import connected, workspace  # noqa: F401  a fixture
 from typer.testing import CliRunner
 
 from vdept import cli
+from vdept.channels.terminal import send_request
 from vdept.department.validate import validate
 from vdept.github import read_main
 from vdept.messages.envelope import Envelope
@@ -252,6 +253,20 @@ async def test_a_failure_whose_work_was_stopped_is_left_alone_until_main_has_pas
     await look(rt)
     newest, _ = await rt.records.main_failures("backend")
     assert newest.request_id != first and await rt.records.request_status(newest.request_id) == "working"
+
+
+async def test_a_request_that_started_fresh_goes_on_with_the_failure(rt, on_github):
+    on_github.add_run("failure", linux="failure")
+    [first] = await look(rt)
+    await rt.records.stop(first, rt.registry.managers())
+    new = await send_request(rt.backend, rt.names, "manager", "Fix main", instead_of=first)
+    on_github.add_run("failure", linux="failure")
+    await look(rt)
+    [failure] = await rt.records.main_failures("backend")
+    assert failure.request_id == new, "and nobody else starts on it"
+    await end(rt, new)
+    await look(rt)
+    assert "again, or still" in await instructions(rt, new), "it hears that its fix did not work"
 
 
 async def test_a_repo_puts_vd_to_work_three_times_a_day_at_most(rt, on_github, monkeypatch):

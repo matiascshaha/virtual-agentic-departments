@@ -176,13 +176,13 @@ async def test_a_question_tags_the_person_and_the_first_tap_answers_it(departmen
             await workspace.until(lambda: len(workspace.posts) == 2)
             question = workspace.posts[1]
             assert question["text"].startswith("<@U1> Which currency"), "the notification says what it is about"
-            assert [block["type"] for block in question["blocks"]] == ["section", "markdown", "actions"]
+            assert [block["type"] for block in question["blocks"]] == ["section", "markdown", "actions", "context"]
             await workspace.until(lambda: workspace.checklists("1.0")[0].startswith("*Waiting for you*"))
         before = dict(question)
         await workspace.tap(before, "Euros <EUR>", user="U2")
         await workspace.tap(before, "Dollars")
-        await workspace.until(lambda: question["blocks"][-1]["type"] == "context")
-        assert question["blocks"][-1]["elements"][0]["text"] == "<@U2> chose *Euros &lt;EUR&gt;*"
+        await workspace.until(lambda: question["blocks"][-2]["type"] == "context")
+        assert question["blocks"][-2]["elements"][0]["text"] == "<@U2> chose *Euros &lt;EUR&gt;*"
         async with running(rt, ["manager"]):
             await workspace.until(lambda: "Euros it is." in workspace.texts("1.0"))
     [answer] = [message for message in await said(rt, "tapped this") if message.sender == PERSON]
@@ -341,7 +341,7 @@ async def test_a_message_that_is_only_a_file_is_a_request(department, workspace)
         [request] = (await rt.records.overview()).requests
         assert "bug.png" in request.text and workspace.texts("1.0") == []
         await workspace.say("", "2.0", subtype="file_share", files=[workspace.attach("secret.pdf", None)])
-    assert len((await rt.records.overview()).requests) == 1 and "Please write what you need." in workspace.texts("2.0")[0]
+    assert len((await rt.records.overview()).requests) == 1 and "Write here what you need." in workspace.texts("2.0")[0]
 
 
 async def test_files_from_earlier_in_the_thread_and_of_a_goal_come_along(department, workspace):

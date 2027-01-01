@@ -28,6 +28,7 @@ from .base import (
     AtWork,
     FailedJob,
     File,
+    FollowedPull,
     Goal,
     Lock,
     LockLost,
@@ -60,7 +61,7 @@ PULL = "url, agent_id, repo, number, branch, commit, status, is_held, told, fail
 TASK = "id, agent_id, instructions, details, status, result, sent_at is not null as is_sent, finished_at is not null as is_finished, tries"
 MESSAGE = (
     "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read, created_at, "
-    "options, (select coalesce(jsonb_agg(f.name order by f.position), '[]') from sent_files f where f.message_id = messages.id) as files"
+    "options, model, (select coalesce(jsonb_agg(f.name order by f.position), '[]') from sent_files f where f.message_id = messages.id) as files"
 )
 RUN = """id, agent_id, task_id, role, version, about, machine, started_at, result, error, cost_usd::float8 as cost_usd,
     max_usd::float8 as max_usd, max_seconds::float8 as max_seconds,
@@ -98,9 +99,33 @@ class PostgresRecords:
     def __init__(self, pool: asyncpg.Pool, lock_seconds: float = LOCK_SECONDS):
         self.pool, self.lock_seconds = pool, lock_seconds
 
-    async def create_request(self, text: str, manager: Agent, task: Task, conversation: str | None = None, by_itself: bool = False) -> bool:
+    async def create_request(
+        self,
+        text: str,
+        manager: Agent,
+        task: Task,
+        conversation: str | None = None,
+        by_itself: bool = False,
+        model: str | None = None,
+        instead_of: str | None = None,
+    ) -> bool:
         async with self._changing() as db:
-            return await _create_request(db, text, manager, task, conversation, by_itself)
+            is_new = await _create_request(db, text, manager, task, conversation, by_itself, model)
+            if is_new and instead_of:
+                await db.execute("update goals set request_id = $1 where request_id = $2", manager.request_id, instead_of)
+                await db.execute("update main_failures set request_id = $1 where request_id = $2", manager.request_id, instead_of)
+                await db.execute(
+                    "update requests set by_itself = (select by_itself from requests where id = $2), asked_at = now() where id = $1",
+                    manager.request_id,
+                    instead_of,
+                )
+            return is_new
+
+    async def set_model(self, request_id: str, model: str | None) -> None:
+        await self.pool.execute("update requests set model = $2 where id = $1", request_id, model)
+
+    async def model(self, request_id: str) -> str | None:
+        return await self.pool.fetchval("select model from requests where id = $1", request_id)
 
     async def latest_request(self, conversation: str) -> str | None:
         return await self.pool.fetchval("select id from requests where conversation = $1 order by created_at desc limit 1", conversation)
@@ -662,6 +687,42 @@ class PostgresRecords:
             )
             return [await _deliver(db, message) for message in tell] if changed else []
 
+    async def follow_pull(self, followed: FollowedPull) -> bool:
+        return bool(
+            await self.pool.fetchval(
+                "insert into followed_pulls (conversation, url, person) values ($1, $2, $3) on conflict do nothing returning true",
+                followed.conversation,
+                followed.url,
+                followed.person,
+            )
+        )
+
+    async def followed_pulls(self, conversation: str) -> list[FollowedPull]:
+        rows = await self.pool.fetch("select * from followed_pulls where conversation = $1 order by created_at, url", conversation)
+        return [_followed(row) for row in rows]
+
+    async def due_followed(self, every: float) -> list[FollowedPull]:
+        rows = await self.pool.fetch(
+            """update followed_pulls set looked_at = now() where (conversation, url) in (
+                   select conversation, url from followed_pulls
+                   where looked_at is null or looked_at <= now() - make_interval(secs => $1)
+                   for update skip locked)
+               returning *""",
+            every,
+        )
+        return [_followed(row) for row in rows]
+
+    async def update_followed(self, followed: FollowedPull) -> None:
+        await self.pool.execute(
+            "update followed_pulls set told = $3::jsonb where conversation = $1 and url = $2",
+            followed.conversation,
+            followed.url,
+            json.dumps(followed.told),
+        )
+
+    async def unfollow_pull(self, conversation: str, url: str) -> None:
+        await self.pool.execute("delete from followed_pulls where conversation = $1 and url = $2", conversation, url)
+
     async def main_failures(self, repo: str) -> list[MainFailure]:
         rows = await self.pool.fetch(
             """select repo, number, jobs, request_id, extract(epoch from now() - created_at)::float8 as seconds_ago
@@ -802,17 +863,25 @@ class PostgresRecords:
         await self.pool.close()
 
 
-async def _create_request(db: asyncpg.Connection, text: str, manager: Agent, task: Task, conversation: str | None, by_itself: bool) -> bool:
+async def _create_request(
+    db: asyncpg.Connection, text: str, manager: Agent, task: Task, conversation: str | None, by_itself: bool, model: str | None = None
+) -> bool:
     is_new = await db.fetchval(
-        "insert into requests (id, text, conversation, by_itself) values ($1, $2, $3, $4) on conflict (id) do nothing returning true",
+        """insert into requests (id, text, conversation, by_itself, model) values ($1, $2, $3, $4, $5)
+           on conflict (id) do nothing returning true""",
         manager.request_id,
         text,
         conversation,
         by_itself,
+        model,
     )
     if is_new:
         await _add(db, manager, task)
     return bool(is_new)
+
+
+def _followed(row: asyncpg.Record) -> FollowedPull:
+    return FollowedPull(row["conversation"], row["url"], row["person"], json.loads(row["told"] or "null"))
 
 
 async def _add_failure(db: asyncpg.Connection, failure: MainFailure) -> None:
@@ -851,7 +920,8 @@ async def _add_task(db: asyncpg.Connection, task: Task) -> None:
 
 async def _add_message(db: asyncpg.Connection, message: Message) -> None:
     await db.execute(
-        "insert into messages (id, request_id, sender, recipient, text, expects_reply, options) values ($1, $2, $3, $4, $5, $6, $7::jsonb)",
+        """insert into messages (id, request_id, sender, recipient, text, expects_reply, options, model)
+           values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)""",
         message.id,
         message.request_id,
         message.sender,
@@ -859,6 +929,7 @@ async def _add_message(db: asyncpg.Connection, message: Message) -> None:
         message.text,
         message.expects_reply,
         json.dumps(message.options),
+        message.model,
     )
     for position, file in enumerate(message.files):
         await db.execute(

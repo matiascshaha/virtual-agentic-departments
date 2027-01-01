@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import re
+import struct
 import time
+import zlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -173,6 +176,31 @@ async def test_an_agent_that_is_killed_goes_on_from_its_last_turn(department, tm
     remembered = json.dumps(requests[-1]["messages"])
     assert (result.text, result.error) == ("Hi.", None)
     assert all(text in remembered for text in ("Say hi", "what the first file says", "what the second file says", "Go on"))
+
+
+def a_screenshot(side: int) -> bytes:
+    """A PNG of noise, which does not get smaller when it is packed: about 3 bytes for each pixel."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    noise = random.Random(1)
+    rows = b"".join(b"\0" + noise.randbytes(3 * side) for _ in range(side))
+    header = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 0)) + chunk(b"IEND", b"")
+
+
+async def test_an_agent_can_open_a_large_screenshot_and_go_on_later(department, tmp_path, monkeypatch):
+    """With the real Claude Code, which hands over a whole file in one message. The SDK refuses messages over 1 MB by default."""
+    session, screenshot = await a_session(), tmp_path / "screenshot.png"
+    screenshot.write_bytes(a_screenshot(side=1000))
+    request = a_request(department, session, resume=False)
+    async with a_fake_claude(monkeypatch, [screenshot]) as requests:
+        result = await ClaudeHarness().run(request)
+        assert (result.text, result.error) == ("Hi.", None)
+        went_on = await ClaudeHarness().run(replace(request, prompt="Go on", resume=True))
+    assert (went_on.text, went_on.error) == ("Hi.", None)
+    assert '"type": "image"' in json.dumps(requests[-1]["messages"])
 
 
 async def test_a_session_that_cannot_be_saved_is_logged_and_the_run_goes_on(department, monkeypatch, caplog):

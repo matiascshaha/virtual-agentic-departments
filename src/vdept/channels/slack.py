@@ -26,13 +26,17 @@ from slack_sdk.socket_mode.response import SocketModeResponse
 from slack_sdk.web.async_client import AsyncWebClient
 
 from ..backends.base import Backend, Delivery
-from ..department.config import Project
+from ..department.config import Project, model_name
 from ..messages.envelope import Envelope
 from ..messages.naming import Names
+from ..records.base import FollowedPull, Request
 from ..records.describe import first_line
 from ..runtime.backlog import unanswered
-from . import at_a_glance, slack_checklist
+from ..runtime.followed_pulls import CannotFollow, address, name_of
+from ..runtime.sending import OUTAGE
+from . import at_a_glance, slack_checklist, slack_threads
 from .backlog import BacklogCommands, after_the_word, parse
+from .slack_commands import FORK, RESTART, Pick, PullAsked, is_about_models, picked_model, plain, pull_to_follow, pull_to_unfollow
 from .slack_files import fetch, share
 from .terminal import send_reply, send_request
 
@@ -40,7 +44,7 @@ BOT_TOKEN, APP_TOKEN = "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"
 CONSUMER = "channel-slack"  # its place in the human outbox, so a restart loses nothing
 MOST_FALLBACK = 3_000  # characters of a message with blocks, for its notification
 MAX_TEXT = 12_000  # characters in one Slack message with Markdown
-MAX_EARLIER = 50  # messages of a thread that a new request brings along
+MOST_IN_A_THREAD = 1000  # messages that Slack gives in one answer
 MAX_RETRY_SECONDS = 300
 FROM_PEOPLE = {None, "file_share", "thread_broadcast"}  # other kinds are edits, joins and the like
 GONE = {"channel_not_found", "is_archived", "not_in_channel", "cannot_reply_to_message"}  # trying again does not help
@@ -101,6 +105,8 @@ class SlackChannel:
                 await self.session_stopped(event)
             elif event.get("subtype") in ("message_changed", "message_deleted"):
                 await self.changed(event)
+            elif event.get("type") == "member_joined_channel":
+                await slack_threads.say_hello(self, event)
             else:
                 await self.receive(event)
         await client.send_socket_mode_response(SocketModeResponse(envelope_id=request.envelope_id))
@@ -113,7 +119,7 @@ class SlackChannel:
         channel, thread = event["channel"], event.get("thread_ts") or event["ts"]
         try:
             if request_id := await self._to_stop(event, channel, thread):
-                answer = await self._stop(request_id)
+                answer = await self._stop_all(request_id, f"slack:{self.team}:{channel}:{thread}")
             else:
                 async with self._one_at_a_time:
                     answer = await self._pass_on(event, channel, thread)
@@ -121,7 +127,7 @@ class SlackChannel:
             log.exception("could not pass on a Slack message")
             answer = "This did not reach the department, so nobody is working on it. Please send it again."
         if answer:
-            await self._post(channel, thread, answer)
+            await self.post(channel, thread, answer)
 
     async def _to_stop(self, event: dict, channel: str, thread: str) -> str | None:
         """The request that a message stops, if it is that. A stop waits for nothing, such as the files of other messages."""
@@ -138,20 +144,31 @@ class SlackChannel:
         conversation = f"slack:{self.team}:{channel}:{thread}"
         request_id = await self.backend.records.latest_request(conversation)
         mention, in_thread = f"<@{self.bot}>", event["ts"] != thread
+        if in_thread and not self._is_foreign(event) and (answer := await self._unfollow(conversation, self._typed(event))):
+            return answer
         is_about_goal = in_thread and any(goal.conversation == conversation for goal in await self.backend.records.goals())
         if request_id is None and not is_about_goal and event.get("channel_type") != "im" and mention not in event.get("text", ""):
             return None  # people talking to each other
         if self._is_foreign(event):
             return "I only take requests from people in this workspace."
         text, attached = self._typed(event), event.get("files") or []
+        write_here = "Write here" if event.get("channel_type") == "im" else "Tag me here and write"  # nothing else is for us yet
         if not text and not attached:
-            return "What would you like the department to do?"
+            return f"What would you like the department to do? {write_here} what you need."
         if at_a_glance.is_status(text):
             if request_id and in_thread:
                 return await at_a_glance.one_request(self.backend, self.project, request_id)
             return await at_a_glance.department(self.backend, self.project, self._link)
         if request_id and in_thread and re.fullmatch(STOP_WORDS, text, re.IGNORECASE):
-            return await self._stop(request_id)
+            return await self.stop(request_id)
+        if RESTART.fullmatch(text):
+            return await slack_threads.restart(self, event, thread, request_id)
+        if FORK.fullmatch(text):
+            return await slack_threads.fork(self, event, thread, request_id)
+        if asked := pull_to_follow(text):
+            return await self._follow_pull(conversation, asked, event["user"])
+        if re.match("unfollow", text, re.IGNORECASE) and pull_to_unfollow(text)[0]:
+            return "I am not following that here. Write _unfollow_ in the thread where I am."
         words = after_the_word(text)
         if words is not None and (parse(words) or request_id is None):
             its_thread = f"{TO_OPEN}{channel}" if in_thread else conversation  # each goal gets a thread of its own
@@ -161,35 +178,105 @@ class SlackChannel:
             else:
                 note = await self._keep_files(conversation, attached)
             return answer and f"{answer} {note}".strip()
+        pick = None if is_about_goal and request_id is None else picked_model(text)  # a goal has no model before it has a request
+        if pick and request_id and await self._was_asked_about_models(request_id):
+            pick = None  # it is the answer
+        if pick and not pick.rest and not attached:
+            return await self._pick(request_id, pick, write_here)
+        text = pick.rest if pick else text
         if request_id or not is_about_goal:
-            await self._react(channel, event["ts"], SEEN)
+            await self.react(channel, event["ts"], SEEN)
         note = await self._keep_files(conversation, attached)
         if not text and not await self.backend.records.files(conversation):
-            return f"{note} Please write what you need."
+            return f"{note} {write_here} what you need.".strip()
         text = _with_names(text, attached, note)
         if is_about_goal and request_id is None:
             if goal := await self.backend.records.add_to_goal(conversation, text, f"msg-{channel}-{event['ts']}"):
                 return f"Added to goal {goal.number}. {note}".strip()
             request_id = await self.backend.records.latest_request(conversation)  # it has just started
         if request_id is None:
-            earlier = await self._earlier(channel, thread, event["ts"]) if in_thread else []
+            earlier = await self.earlier(channel, thread, event["ts"]) if in_thread else []
             opening = earlier[0].get("text", "") if earlier else ""
             was_for_us = event.get("channel_type") == "im" or mention in opening
             if was_for_us and after_the_word(plain(opening.replace(mention, ""))) is not None:
                 return f"This thread is about the backlog, so nothing started. {self.backlog.help()}"
-            text += _as_context(earlier)
+            text += f"{slack_threads.EARLIER}{slack_threads.told(self, earlier)}" if earlier != [] else ""
+            pick = pick or self._picked_before(earlier)
             older = [file for message in earlier or [] if not self._is_foreign(message) for file in message.get("files") or []]
             note = f"{note} {await self._keep_files(conversation, older)}".strip()
-            request_id = await send_request(self.backend, self.names, self.target, text, "slack", conversation)
-            await self._follow(request_id, event)
-            return note or None
+            model = pick and pick.model
+            request_id = await send_request(self.backend, self.names, self.target, text, "slack", conversation, model=model)
+            await self.follow(request_id, event)
+            return _joined(pick and pick.problem, note)
         message_id = f"msg-{channel}-{event['ts']}"
         if event["ts"] == thread or await self.backend.records.get_message(message_id):
             return None  # Slack sent it again
+        if pick and not pick.problem:
+            await self.backend.records.set_model(request_id, pick.model)
         to, text = await self._addressee(request_id, text)
         await send_reply(self.backend, self.names, self.managers, to, text, message_id)
-        await self._follow(request_id, event)
-        return note or None
+        await self.follow(request_id, event)
+        return _joined(pick and pick.problem, note)
+
+    async def _pick(self, request_id: str | None, pick: Pick, write_here: str) -> str:
+        """A message that only says which model to use (R74)."""
+        if pick.problem:
+            return pick.problem
+        name = model_name(pick.model) if pick.model else "its usual model"
+        if request_id is None:
+            return f"{write_here} what you need, and I'll use {name} for it." if pick.model else f"{write_here} what you need."
+        await self.backend.records.set_model(request_id, pick.model)
+        return f"From the next step on, this thread uses {name}."
+
+    async def _was_asked_about_models(self, request_id: str) -> bool:
+        records = self.backend.records
+        questions = unanswered((await records.overview(request_id)).members, await records.messages([request_id]))
+        return any(is_about_models(question) for question in questions.values())
+
+    def _picked_before(self, earlier: list[dict] | None) -> Pick | None:
+        """The model that someone asked for in a message of its own, before there was a request."""
+        said = [message for message in earlier or [] if not message.get("bot_id") and not self._is_foreign(message)]
+        picks = [picked_model(self._typed(message)) for message in said]
+        return next((pick for pick in reversed(picks) if pick and not pick.rest and not pick.problem), None)
+
+    async def _follow_pull(self, conversation: str, asked: PullAsked, person: str) -> str:
+        """Start telling a thread about a pull request (R75). The managers' machines look at it, because this one may not see GitHub."""
+        try:
+            url = address(self.project, asked.repo, asked.number)
+        except CannotFollow as e:
+            return str(e)
+        link = f"[{name_of(url)}]({url})"
+        if not await self.backend.records.follow_pull(FollowedPull(conversation, url, person)):
+            return f"I am following {link} already."
+        return (
+            f"I am following {link}. I'll write here when its checks finish, when someone reviews it, and when it is merged. To end that, "
+            "write _unfollow_."
+        )
+
+    async def _unfollow(self, conversation: str, text: str) -> str:
+        """Returns nothing when that is not what the text asks."""
+        is_asked, pull = pull_to_unfollow(text)
+        if not is_asked and not re.fullmatch(STOP_WORDS, text, re.IGNORECASE):
+            return ""
+        followed = [one.url for one in await self.backend.records.followed_pulls(conversation)]
+        if pull:
+            try:
+                place = address(self.project, pull.repo, pull.number) if pull.repo else f"/pull/{pull.number}"
+            except CannotFollow:
+                return ""
+            followed = [url for url in followed if url.lower().endswith(place.lower())]
+        for url in followed:
+            await self.backend.records.unfollow_pull(conversation, url)
+        return f"I stopped following {', '.join(f'[{name_of(url)}]({url})' for url in followed)}." if followed else ""
+
+    async def _stop_all(self, request_id: str, conversation: str) -> str:
+        """What "stop" ends in a thread: its request, and the news about pull requests."""
+        unfollowed, is_over = await self._unfollow(conversation, "stop"), (await self._request(request_id)).status == "done"
+        return unfollowed if unfollowed and is_over else _joined(await self.stop(request_id), unfollowed)
+
+    async def _request(self, request_id: str) -> Request:
+        [request] = (await self.backend.records.overview(request_id)).requests
+        return request
 
     def _typed(self, message: dict) -> str:
         """What a person wrote to us, without the mention."""
@@ -211,7 +298,7 @@ class SlackChannel:
             log.exception("could not pass on a changed message in Slack")
             answer = "Your change did not reach the department. Please write it here as a new message."
         if answer:
-            await self._post(channel, thread, answer)
+            await self.post(channel, thread, answer)
 
     async def _pass_on_change(self, event: dict, before: dict, now: dict | None, conversation: str) -> str | None:
         """``now`` is None for a message that was deleted."""
@@ -233,27 +320,37 @@ class SlackChannel:
         if request.status in ("done", "stopped") or not (message or has_started_it or goal):
             return None  # what is over does not start again because of a typo
         if now is None and has_started_it:
-            await self._stop(request_id)
+            await self.stop(request_id)
             return f"You deleted the message that started this, so I stopped. {STOPPED.removeprefix('Stopped. ')}"
         if now and re.fullmatch(STOP_WORDS, self._typed(now), re.IGNORECASE):
-            return await self._stop(request_id)
+            return await self.stop(request_id)
         text = CHANGED.format(now=self._typed(now), before=was) if now else DELETED.format(before=was)
         message_id = f"{source}-{'edit' if now else 'delete'}-{((now or {}).get('edited') or {}).get('ts') or event['ts']}"
         if await records.get_message(message_id):
             return None  # Slack sent it again
         boss = await records.first_manager(request_id)
-        for agent_id in [message.recipient, boss.id] if message else [boss.id]:
+        for agent_id in [await self._now(message.recipient), boss.id] if message else [boss.id]:
             if not (await records.latest_task(agent_id)).is_finished:  # or it would start a new run over a typo
                 await send_reply(self.backend, self.names, self.managers, agent_id, text, message_id, can_answer=False)
                 break
         return None
 
+    async def _now(self, agent_id: str) -> str:
+        """The agent, or the manager that took its place after a `!restart`: writing to the old one would start it again."""
+        records = self.backend.records
+        request_id = (await records.get_agent(agent_id)).request_id
+        latest = await records.latest_request(await records.conversation(request_id) or "")
+        return agent_id if latest in (None, request_id) else (await records.first_manager(latest)).id
+
     async def _link(self, request_id: str) -> str:
         """The address of a request's thread."""
         if not (await self.backend.records.conversation(request_id) or "").startswith(f"slack:{self.team}:"):
             return ""
-        channel, ts = await self._place(request_id)
-        return f"{self.address}archives/{channel}/p{ts.replace('.', '')}" if self.address and ts else ""
+        channel, ts = await self.place(request_id)
+        return self.link_to(channel, ts) if self.address and ts else ""
+
+    def link_to(self, channel: str, ts: str) -> str:
+        return f"{self.address}archives/{channel}/p{ts.replace('.', '')}"
 
     async def _keep_files(self, conversation: str, attached: list[dict]) -> str:
         """Save what is attached to a message, for the agents (R70). Returns what to tell the person about files that are missing."""
@@ -265,7 +362,7 @@ class SlackChannel:
         await self.backend.records.save_files(conversation, files)
         return f"I could not open {'; '.join(problems)}." if problems else ""
 
-    async def _react(self, channel: str, ts: str, name: str) -> None:
+    async def react(self, channel: str, ts: str, name: str) -> None:
         if CAN_REACT in self.scopes:
             await _try(self.web.reactions_add(channel=channel, timestamp=ts, name=name))
 
@@ -279,25 +376,25 @@ class SlackChannel:
         try:
             for action in payload.get("actions") or []:
                 if action["action_id"] == slack_checklist.STOP:
-                    answer = await self._stop(action["value"], user["id"])
-                    await self._post(channel, thread, answer)
+                    answer = await self.stop(action["value"], user["id"])
+                    await self.post(channel, thread, answer)
                 elif action["action_id"].startswith(ANSWER):
                     await self._answered(channel, ts, user["id"], action, payload.get("message") or {})
         except Exception:
             log.exception("could not pass on a tap in Slack")
-            await self._post(channel, thread, "That tap did not reach the department. Please write it here instead.")
+            await self.post(channel, thread, "That tap did not reach the department. Please write it here instead.")
 
     async def session_stopped(self, event: dict) -> None:
         """Someone pressed the Stop button that Slack itself shows for an agent."""
         channel, thread = event["channel"], event["thread_ts"]
         try:
             request_id = await self.backend.records.latest_request(f"slack:{self.team}:{channel}:{thread}")
-            answer = await self._stop(request_id, event.get("user")) if request_id else ""
+            answer = await self.stop(request_id, event.get("user")) if request_id else ""
         except Exception:
             log.exception("could not pass on a stop in Slack")
             answer = "That did not reach the department, so the work goes on. Please write _stop_ here."
         if answer:
-            await self._post(channel, thread, answer)
+            await self.post(channel, thread, answer)
 
     async def _answered(self, channel: str, ts: str, user: str, action: dict, question: dict) -> None:
         """The first tap on a question is the answer. It then shows in place of the buttons."""
@@ -306,16 +403,17 @@ class SlackChannel:
             if await self.backend.records.get_message(message_id):
                 return
             text = f'{tapped["option"]}\n\n(They tapped this under your question: "{first_line(tapped["question"], 300)}")'
-            agent, _ = await send_reply(self.backend, self.names, self.managers, tapped["agent"], text, message_id)
-            await self._follow(agent.request_id, {"user": user})
-        kept = [block for block in question.get("blocks") or [] if block["type"] != "actions"]
+            to = await self._now(tapped["agent"])
+            agent, _ = await send_reply(self.backend, self.names, self.managers, to, text, message_id)
+            await self.follow(agent.request_id, {"user": user})
         chose = {
             "type": "context",
             "elements": [{"type": "mrkdwn", "text": f"<@{user}> chose *{html.escape(tapped['option'], quote=False)}*"}],
         }
-        await _try(self.web.chat_update(channel=channel, ts=ts, text=question.get("text") or tapped["option"], blocks=[*kept, chose]))
+        blocks = [chose if block["type"] == "actions" else block for block in question["blocks"]]
+        await _try(self.web.chat_update(channel=channel, ts=ts, text=question.get("text") or tapped["option"], blocks=blocks))
 
-    async def _stop(self, request_id: str, user: str | None = None) -> str:
+    async def stop(self, request_id: str, user: str | None = None) -> str:
         """Stop a request (R68). Returns what to tell the person."""
         records = self.backend.records
         if not await records.stop(request_id, self.managers):
@@ -323,14 +421,15 @@ class SlackChannel:
         await self.update(request_id)
         return f"<@{user}> stopped this. {STOPPED.removeprefix('Stopped. ')}" if user else STOPPED
 
-    async def _earlier(self, channel: str, thread: str, ts: str) -> list[dict] | None:
-        """What was said in a thread before the message in it that starts a request, such as a post it answers. None if Slack refuses."""
+    async def earlier(self, channel: str, thread: str, ts: str) -> list[dict] | None:
+        """What was said in a thread before a message in it: its first message and the last ones. None if Slack refuses."""
         try:
-            answer = await self.web.conversations_replies(channel=channel, ts=thread, latest=ts, limit=MAX_EARLIER)
+            answer = await self.web.conversations_replies(channel=channel, ts=thread, latest=ts, limit=MOST_IN_A_THREAD)
         except SlackApiError as e:
             log.warning("slack: could not read the earlier messages of a thread: %s", e)
             return None
-        return [message for message in answer["messages"] if message["ts"] != ts]
+        said = [message for message in answer["messages"] if message["ts"] != ts]
+        return [*said[:1], *said[1:][1 - slack_threads.MAX_EARLIER :]]
 
     async def _addressee(self, request_id: str, text: str) -> tuple[str, str]:
         """The request's manager, or the agent of this request whose id the message starts with."""
@@ -342,9 +441,9 @@ class SlackChannel:
 
     # --- the checklist in the thread (R67) ---
 
-    async def _follow(self, request_id: str, event: dict) -> None:
+    async def follow(self, request_id: str, event: dict, others: Collection[str] = ()) -> None:
         """Show the person how the request is doing from now on. What we keep about its thread: who wrote last, the messages that get a
-        check mark in the end, the checklist's message, and the steps that were done before."""
+        check mark in the end, the checklist's message, and the steps that were done before. ``others`` are more messages that get a mark."""
         records = self.backend.records
         async with self._threads:
             thread = await records.thread(request_id) or {}
@@ -354,7 +453,8 @@ class SlackChannel:
                 thread = {"person": thread.get("person"), "is_open": True, "is_first": not thread, "before": before, "asked": []}
                 self._shown.pop(request_id, None)
             thread["person"] = event.get("user") or thread["person"]
-            thread["asked"] += [event["ts"]] if event.get("ts") else []
+            asked = [*others, *([event["ts"]] if event.get("ts") else [])]
+            thread["asked"] += [ts for ts in asked if ts not in thread["asked"]]
             await records.save_thread(request_id, thread)
         await self.update(request_id)
 
@@ -384,7 +484,7 @@ class SlackChannel:
 
     async def _update(self, request_id: str) -> None:
         records = self.backend.records
-        channel, thread_ts = await self._place(request_id)
+        channel, thread_ts = await self.place(request_id)
         thread = await records.thread(request_id)
         if thread is None:  # a goal that has started: the message that added it opened the thread
             thread = {"person": None, "is_open": True, "is_first": True, "before": [], "asked": [thread_ts]}
@@ -407,7 +507,7 @@ class SlackChannel:
         if is_over:
             for ts in thread["asked"] if CAN_REACT in self.scopes else []:
                 await _try(self.web.reactions_remove(channel=channel, timestamp=ts, name=SEEN))
-                await self._react(channel, ts, FINISHED)
+                await self.react(channel, ts, FINISHED)
             del self._shown[request_id]
             self._sessions.pop(request_id, None)
             thread = {"person": thread["person"], "is_open": False}
@@ -425,9 +525,11 @@ class SlackChannel:
             session |= {"title": first_line(request.text, 200)} | ({"initiator_user_id": person} if person else {})
         await _try(self.web.api_call("agents.sessions.setStatus", json=session))
 
-    async def _place(self, request_id: str) -> tuple[str, str]:
+    async def place(self, request_id: str) -> tuple[str, str]:
         """The channel of a request, and its thread there: empty while no message has opened one."""
-        conversation = await self.backend.records.conversation(request_id) or ""
+        return self._place_of(await self.backend.records.conversation(request_id) or "")
+
+    def _place_of(self, conversation: str) -> tuple[str, str]:
         channel, _, thread = conversation.removeprefix(TO_OPEN).removeprefix(f"slack:{self.team}:").partition(":")
         return channel, thread
 
@@ -450,23 +552,25 @@ class SlackChannel:
         except ValueError:
             log.error("slack: dropping a message that is not a valid envelope")
             return await delivery.ack()
-        conversation = await self.backend.records.conversation(env.request_id) or ""
+        is_pull_news = env.type == "pull.news"
+        conversation = env.payload["conversation"] if is_pull_news else await self.backend.records.conversation(env.request_id) or ""
         if not conversation.startswith((f"slack:{self.team}:", TO_OPEN)):
             return await delivery.ack()  # another channel's
-        channel, thread = await self._place(env.request_id)
-        manager = await self.backend.records.first_manager(env.request_id)
+        channel, thread = self._place_of(conversation)
         try:
-            thread = thread or await self._open_thread(channel, env.request_id)
-            buttons = _buttons(env) if CAN_REACT in self.scopes else []  # an app that is too old to react cannot be tapped either
-            if text := render(env, is_manager=env.reply_to == manager.id, has_buttons=bool(buttons)):
-                await self._post(channel, thread, text, await self._person(env) if needs_person(env) else None, buttons)
-                if env.payload.get("files"):
-                    await self._share_files(channel, thread, env)
-            await self.update(env.request_id)
+            if is_pull_news:
+                await self.post(channel, thread, env.payload["text"], env.payload["person"])
+            else:
+                await self._post_for_agent(channel, thread, env)
         except SlackApiError as e:
             if e.response["error"] in GONE:
+                if is_pull_news:
+                    await self.backend.records.unfollow_pull(conversation, env.payload["url"])
                 log.error(
-                    "slack: cannot post in %s any more (%s), so a message of %s is dropped", channel, e.response["error"], env.request_id
+                    "slack: cannot post in %s any more (%s), so a message of %s is dropped",
+                    channel,
+                    e.response["error"],
+                    env.request_id or env.from_,
                 )
                 return await delivery.ack()
             await self._later(delivery, e, int(e.response.headers.get("Retry-After", 0)))
@@ -475,6 +579,28 @@ class SlackChannel:
         else:
             await delivery.ack()
 
+    async def _post_for_agent(self, channel: str, thread: str, env: Envelope) -> None:
+        manager = await self.backend.records.first_manager(env.request_id)
+        buttons = _buttons(env) if CAN_REACT in self.scopes else []  # an app that is too old to react cannot be tapped either
+        text = render(env, is_manager=env.reply_to == manager.id, has_buttons=bool(buttons))
+        model = env.payload.get("model")
+        footer = model_name(model) if model else ""
+        is_hello = not thread and slack_threads.is_hello(env.request_id)
+        if is_hello and env.payload.get("failure"):
+            return log.error("slack: could not say hello in %s: %s", channel, env.payload.get("summary"))
+        if is_hello and (env.message_id or "").startswith(OUTAGE):
+            return log.warning("slack: the greeting in %s has to wait: %s", channel, text)
+        if is_hello and text:  # the greeting itself opens the thread
+            thread = await self.post(channel, None, text, buttons=buttons, footer=footer)
+            await self._has_opened(channel, thread, env.request_id)
+        else:
+            thread = thread or await self._open_thread(channel, env.request_id)
+            if text:
+                await self.post(channel, thread, text, await self._person(env) if needs_person(env) else None, buttons, footer)
+        if env.payload.get("files"):
+            await self._share_files(channel, thread, env)
+        await self.update(env.request_id)
+
     async def _open_thread(self, channel: str, request_id: str) -> str:
         """A thread for a request that no person's message started. What people write in it goes to that request."""
         [request] = (await self.backend.records.overview(request_id)).requests
@@ -482,9 +608,12 @@ class SlackChannel:
         what = schedule[1].replace("-", " ").capitalize() if schedule else first_line(request.text, 100)
         text = f"**{what}**\nThis started by itself in {self.names.project}. Write in this thread to add something or to answer."
         thread = (await self.web.chat_postMessage(channel=channel, markdown_text=text))["ts"]
+        await self._has_opened(channel, thread, request_id)
+        return thread
+
+    async def _has_opened(self, channel: str, thread: str, request_id: str) -> None:
         await self.backend.records.save_thread(request_id, {"is_open": False})  # nobody waits for it, so it has no checklist
         await self.backend.records.set_conversation(request_id, f"slack:{self.team}:{channel}:{thread}")
-        return thread
 
     async def _share_files(self, channel: str, thread: str, env: Envelope) -> None:
         """Put an agent's files under its message (R71). The message is there already, so what goes wrong is told and not tried again."""
@@ -497,7 +626,7 @@ class SlackChannel:
             except Exception as e:
                 log.warning("slack: could not send %s: %s", names, e)
                 problem = e.response["error"].replace("_", " ") if isinstance(e, SlackApiError) else type(e).__name__
-        await _try(self._post(channel, thread, f"I could not attach {names}: {problem}."))
+        await _try(self.post(channel, thread, f"I could not attach {names}: {problem}."))
 
     async def _later(self, delivery: Delivery, error: Exception, at_least: int = 0) -> None:
         delay = max(at_least, min(5 * 2 ** min(delivery.num_delivered - 1, 10), MAX_RETRY_SECONDS))
@@ -509,17 +638,25 @@ class SlackChannel:
         thread = await self.backend.records.thread(env.request_id) or {}
         return thread.get("person") or await self.backend.records.last_writer(f"slack:{self.team}:")
 
-    async def _post(self, channel: str, thread: str, text: str, person: str | None = None, buttons: Collection[dict] = ()) -> None:
+    async def post(
+        self, channel: str, thread: str | None, text: str, person: str | None = None, buttons: Collection[dict] = (), footer: str = ""
+    ) -> str:
+        """Returns the time of the first message, which is its id. Without a thread it opens one."""
         parts = split(text)
         for number, part in enumerate(parts, 1):
             content: dict = {"markdown_text": part}
             tag = f"<@{person}>" if person and number == 1 else ""
-            if tag or (buttons and number == len(parts)):  # a tag and buttons are blocks, and those do not go with markdown_text
+            is_last = number == len(parts)
+            if tag or (is_last and (buttons or footer)):  # these are blocks, and those do not go with markdown_text
                 blocks: list[dict] = [{"type": "section", "text": {"type": "mrkdwn", "text": tag}}] if tag else []
                 blocks.append({"type": "markdown", "text": part})
-                blocks += [{"type": "actions", "elements": buttons}] if buttons and number == len(parts) else []
-                content = {"text": f"{tag} {part}".strip()[:MOST_FALLBACK], "blocks": blocks}
-            await self.web.chat_postMessage(channel=channel, thread_ts=thread, unfurl_links=False, **content)
+                blocks += [{"type": "actions", "elements": buttons}] if buttons and is_last else []
+                blocks += [{"type": "context", "elements": [{"type": "mrkdwn", "text": footer}]}] if footer and is_last else []
+                said = f"{tag} {part}".strip()
+                content = {"text": said[:MOST_FALLBACK] + (slack_threads.MORE if len(said) > MOST_FALLBACK else ""), "blocks": blocks}
+            posted = await self.web.chat_postMessage(channel=channel, thread_ts=thread, unfurl_links=False, **content)
+            thread = thread or posted["ts"]
+        return thread
 
 
 async def _try(call: Awaitable) -> None:
@@ -556,16 +693,8 @@ def _buttons(env: Envelope) -> list[dict]:
     ]
 
 
-def _as_context(earlier: list[dict] | None) -> str:
-    if earlier is None:
-        return "\n\n(This was written in a Slack thread whose earlier messages could not be read.)"
-    said = [f"- {message.get('user', 'an app')}: {plain(message.get('text', ''))}" for message in earlier]
-    return "\n\nEarlier in this Slack thread, for context only:\n" + "\n".join(said) if said else ""
-
-
-def plain(text: str) -> str:
-    """What the person typed: Slack wraps links in <...|...> and escapes &, < and >."""
-    return html.unescape(re.sub(r"<((?:https?|mailto):[^|>]+)(?:\|[^>]*)?>", r"\1", text)).strip()
+def _joined(*parts: str | None) -> str:
+    return " ".join(part for part in parts if part)
 
 
 def render(env: Envelope, is_manager: bool, has_buttons: bool = False) -> str:

@@ -37,6 +37,7 @@ settings:
       - message.channels
       - message.groups
       - agent_session_stopped
+      - member_joined_channel
   interactivity:
     is_enabled: true
   socket_mode_enabled: true

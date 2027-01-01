@@ -2,8 +2,8 @@
 
 Every agent: list_agents, describe_agent, send_message, message_human.
 Workers: answer_on_pull_request, finish_task.
-Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, mark_step, open_pull_request, answer_on_pull_request, check_criteria, finish,
-and for a GitHub organization open_repo and create_repo.
+Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, mark_step, open_pull_request, answer_on_pull_request,
+follow_pull_request, check_criteria, finish, and for a GitHub organization open_repo and create_repo.
 """
 
 from __future__ import annotations
@@ -20,8 +20,9 @@ from ..github import GitHubError, comment, reply_in_thread
 from ..harness.base import ToolError, ToolSpec, schema
 from ..messages.envelope import new_id
 from ..messages.naming import token
-from ..records.base import PERSON, Agent, File, LockLost, Message, Pull, Task, TooManyOpen
+from ..records.base import PERSON, Agent, File, FollowedPull, LockLost, Message, Pull, Task, TooManyOpen
 from .criteria import check_criteria
+from .followed_pulls import PULL_URL, CannotFollow, address
 from .gate import ROUNDS, changed_repos, feedback, in_words, try_change
 from .mail import next_message
 from .pauses import was_paused_since
@@ -51,7 +52,7 @@ async def _send(
     turn: Turn, to: str, text: str, expects_reply: bool = False, options: Sequence[str] = (), files: Sequence[File] = ()
 ) -> Task | Message:
     """Save the message, then send it. If sending fails, the message goes out later. An agent that had finished gets it as a task."""
-    message = Message(turn.me.request_id, turn.me.id, to, text, expects_reply, options=list(options), files=list(files))
+    message = Message(turn.me.request_id, turn.me.id, to, text, expects_reply, options=list(options), files=list(files), model=turn.model)
     try:
         saved = await turn.rt.records.add_message(message, turn.lock)
     except LockLost as e:
@@ -695,6 +696,30 @@ def _answer_on_pull_request(turn: Turn) -> ToolSpec:
     )
 
 
+def _follow_pull_request(turn: Turn) -> ToolSpec:
+    async def handler(args: dict) -> str:
+        records, found = turn.rt.records, PULL_URL.match(args["url"].strip())
+        if found is None:
+            raise ToolError("give the full link, such as https://github.com/acme/shop/pull/12")
+        conversation = await records.conversation(turn.me.request_id) or ""
+        if not conversation.startswith("slack:"):
+            raise ToolError("the person did not write in Slack, and only there VD can tell them about a pull request")
+        try:
+            url = address(turn.rt.project, *found.groups())
+        except CannotFollow as e:
+            raise ToolError(str(e)) from e
+        await records.follow_pull(FollowedPull(conversation, url, (await records.thread(turn.me.request_id) or {}).get("person")))
+        return "VD tells the person from now on, in their thread. You have nothing left to do for it."
+
+    return ToolSpec(
+        "follow_pull_request",
+        "When the person wants to hear how a pull request goes, have VD write in their thread when its checks finish, someone reviews it or it "
+        "is merged. Not needed for your team's own.",
+        schema({"url": {"type": "string"}}, required=["url"]),
+        handler,
+    )
+
+
 async def _not_merged(turn: Turn) -> tuple[list[Pull], list[Pull]]:
     """The scope's pull requests that are still open, as GitHub has them now, and those that were closed without this manager hearing it."""
     team, waiting, closed = await turn.rt.records.team(turn.me.id), [], []
@@ -797,6 +822,7 @@ def manager_tools(turn: Turn) -> list[ToolSpec]:
         *([_open_repo(turn), _create_repo(turn)] if turn.rt.project.github_org else []),
         _open_pull_request(turn),
         _answer_on_pull_request(turn),
+        _follow_pull_request(turn),
         _check_criteria(turn),
         _finish(turn),
     ]

@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 
 from ..backends.base import Backend
 from ..department.config import Project
-from ..records.base import Member, Request
+from ..records.base import Member, Records, Request
 from ..records.describe import cost, duration, first_line
 from ..runtime.backlog import unanswered, waits_for
 from . import slack_checklist
@@ -26,6 +26,7 @@ async def department(backend: Backend, project: Project, link: Link) -> str:
     """Everything that is going on."""
     records = backend.records
     requests = [request for request in (await records.overview()).requests if request.status != "done"]
+    requests = [request for request in requests if not await _was_replaced(records, request)]
     parts: dict[str, list[str]] = {"working": [], "blocked": [], "stopped": []}
     for request in reversed(requests):  # oldest first
         state, line = await _line(backend, project, request)
@@ -48,6 +49,12 @@ async def department(backend: Backend, project: Project, link: Link) -> str:
     if paused := await records.pause_ends_in():
         lines += [f"Paused: the usage limit of the Claude plan is reached. It tries again in {duration(paused)}."] if paused > 0 else []
     return "\n".join(lines).strip()
+
+
+async def _was_replaced(records: Records, request: Request) -> bool:
+    """Whether a person had a new agent start fresh on it (R76)."""
+    conversation = await records.conversation(request.id) or ""
+    return request.status == "stopped" and conversation.startswith("slack:") and await records.latest_request(conversation) != request.id
 
 
 async def one_request(backend: Backend, project: Project, request_id: str) -> str:

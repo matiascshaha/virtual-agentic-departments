@@ -21,6 +21,12 @@ from .mcp_servers import McpServer
 NAME_RE = re.compile(r"^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$")
 NAME_RULE = "must be lowercase letters, digits and dashes, and not end in a dash"
 DEFAULT_MODEL = "claude-opus-5-6"
+MODELS = {  # the newest of each family, for a person who asks for one by name (R74)
+    "opus": DEFAULT_MODEL,
+    "sonnet": "claude-sonnet-5-6",
+    "haiku": "claude-haiku-5-5",
+    "fable": "claude-fable-5-2",
+}
 CONTEXT_REPO = "vd-context"  # the default with github_org: without a context repo no manager can finish
 
 
@@ -169,6 +175,12 @@ class Project(_Strict):
     def starts_often(self) -> bool:
         """Whether `vd start-due` has to run every 5 minutes, and not only at the times of the schedules."""
         return bool(self.events or self.backlog or self.daily_limit)
+
+
+def model_name(model: str) -> str:
+    """How a person calls it: Sonnet 5.6."""
+    found = re.fullmatch(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?", model)
+    return f"{found[1].capitalize()} {'.'.join(filter(None, found.groups()[1:]))}" if found else model
 
 
 class AgentHeader(_Strict):

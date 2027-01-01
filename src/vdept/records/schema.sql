@@ -15,6 +15,7 @@ alter table requests add column if not exists asked_at timestamptz;
 alter table requests add column if not exists is_stopped boolean not null default false;
 alter table requests add column if not exists stops integer not null default 0;
 alter table requests add column if not exists resumed_by text;
+alter table requests add column if not exists model text;  -- the one a person asked for. Null: each agent's own
 alter table requests add column if not exists thread jsonb;
 create index if not exists requests_thread_open on requests (created_at) where thread @> '{"is_open": true}';
 
@@ -132,6 +133,7 @@ create table if not exists messages (
     read_at timestamptz
 );
 alter table messages add column if not exists options jsonb not null default '[]';
+alter table messages add column if not exists model text not null default '';
 create index if not exists messages_request_id on messages (request_id, created_at);
 create index if not exists messages_unread on messages (recipient) where read_at is null;
 create index if not exists messages_unsent on messages (created_at) where sent_at is null;
@@ -143,6 +145,17 @@ create table if not exists sent_files (
     name text not null,
     content bytea not null,
     primary key (message_id, position)
+);
+
+-- Pull requests that a person asked to hear about, by conversation. told: null until the first look at GitHub.
+create table if not exists followed_pulls (
+    conversation text not null,
+    url text not null,
+    person text,
+    told jsonb,
+    looked_at timestamptz,
+    created_at timestamptz not null default now(),
+    primary key (conversation, url)
 );
 
 -- json, not jsonb: entries are kept as Claude wrote them, and jsonb refuses some text that tool output can hold.

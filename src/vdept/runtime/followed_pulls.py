@@ -15,6 +15,7 @@ from ..github import FROM_US, GitHubError, PullActivity, github_name, is_in, rea
 from ..messages.envelope import Envelope
 from ..records.base import GITHUB, FollowedPull
 from ..records.describe import first_line
+from ..reviewer.gate import APPROVAL
 from .shared import Runtime, log
 
 PULL_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
@@ -94,7 +95,8 @@ def news_of(activity: PullActivity, told: list[str] | None) -> tuple[list[str], 
     approvals = dict(activity.approvals)
     checks_before = next((key for key in told or [] if key.startswith("checks:")), None)
     checks, lines, has_failed = checks_before, [], False
-    if (activity.failing or activity.passing) and not activity.running:
+    running = [name for name in activity.running if not name.endswith(f"/ {APPROVAL}")]  # the reviewer's, which waits for a person
+    if (activity.failing or activity.passing) and not running:
         checks = f"checks:{activity.head}:{','.join(activity.failing) or 'passed'}"
         if checks != checks_before:
             has_failed, count = bool(activity.failing), len(activity.failing) + len(activity.passing)

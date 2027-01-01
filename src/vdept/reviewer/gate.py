@@ -11,6 +11,8 @@ from .pulls import PullActivity, PullRequest
 
 REVIEW = "vd/review"
 APPROVAL = "vd/approval"
+WAITING = "Waiting"  # how the title starts while the Claude plan is at its limit
+UNFINISHED = "The review could not finish. A new commit starts it again"
 CLAUDE = "claude"  # the GitHub account that Claude Code commits as
 
 

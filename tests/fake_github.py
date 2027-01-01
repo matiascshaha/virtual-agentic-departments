@@ -13,6 +13,7 @@ from vdept.git import HOOK_VARIABLES
 from vdept.github import GitHubError
 
 BOT = "acme-department"
+REVIEWER_APP = 77
 OWNED_BY = {BOT: "COLLABORATOR", "ana": "OWNER", "luis": "COLLABORATOR"}
 
 
@@ -211,6 +212,16 @@ class FakeGitHub:
 
     def comment(self, author: str, text: str, path: str, line: int | None) -> dict:
         return {"author": who(author), "authorAssociation": OWNED_BY.get(author, "NONE"), "body": text, "path": path, "line": line}
+
+    def reviewer_says(self, review: tuple[str | None, str] | None, approval: tuple[str | None, str] = (None, "")) -> None:
+        """The checks of the department's reviewer on the newest commit: a conclusion, or None while it runs, and the title."""
+        self.checks = [check for check in self.checks if not check["name"].startswith("vd/")]
+        suite = {"app": {"slug": "acme-reviewer", "databaseId": REVIEWER_APP}, "workflowRun": None}
+        for name, (conclusion, title) in {"vd/review": review, "vd/approval": approval}.items() if review else ():
+            status = "COMPLETED" if conclusion else "IN_PROGRESS"
+            self.checks.append(
+                {"name": name, "title": title, "status": status, "conclusion": conclusion, "startedAt": "1", "checkSuite": suite}
+            )
 
     def add_run(self, conclusion: str | None, workflow: str = "CI", repo: str = "backend", twice: str = "", **jobs: str) -> dict:
         """A run on main. A job is its conclusion, or "no machine" for one that never started. Without a conclusion the run goes on."""

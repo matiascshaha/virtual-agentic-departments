@@ -175,6 +175,16 @@ message shows.
   too, for example a picture of the page they built. For that they need a browser: see [Environments](#environments).
 - **Status:** write "status" to see everything that is going on, or in a thread to see only that request. VD answers at once, and no agent
   runs for it.
+- **Model:** write "use Sonnet", "use Opus", "use Haiku" or "use Fable" in a thread, or at the start of a request. All agents on that request
+  use it from their next step on, until you write "use the default model". Under each answer you see which model wrote it. Code reviews
+  keep the model in the agents' files.
+- **Follow a pull request:** write "follow" and its link, or "follow PR 12 in shop". It can be anyone's, in any repo of the project. VD
+  writes in the thread when its checks finish, when someone reviews or comments, and when it is merged, and tags you when a check fails. No agent runs
+  for it. "Unfollow" ends it.
+- **Start fresh:** write `!restart` in a thread whose agent is stuck. A new agent rereads the thread and does what is left.
+- **Side question:** write `!fork` and your question in a thread. It gets a thread of its own, with what was said so far, and the first one goes
+  on. `!fork #sales ...` takes it to another channel, which works only from a public channel.
+- **Hello:** add the app to a channel, and it reads the last 50 messages there and suggests two or three tasks.
 - **Changes:** when you change or delete a message, the agent that works on it hears of it. Deleting the message that started a request
   stops it.
 
@@ -204,13 +214,13 @@ Everyone in the workspace who can write to the app can start requests, and each 
 workspace. It can read every message in the
 channels it is added to, because that is how it hears replies in its threads.
 
-A request that starts inside a thread brings the thread's earlier messages along (the first 50).
+A request that starts inside a thread brings the thread's earlier messages along (the first one and the last 49).
 
 ### Update the Slack app
 
 An app made before Dec 31, 2026 cannot react to messages, open files or show buttons, and is not an agent to Slack. One that you updated on
-that day may still lack `files:write`, so agents cannot send you files. The rest works, and `vd slack` says in its log
-what is missing. To add it:
+that day may still lack `files:write`, so agents cannot send you files, or the event `member_joined_channel`, so it does not say hello. The rest works, and `vd slack` says in its log
+which permissions are missing. To add it:
 
 1. Open the app on [api.slack.com/apps](https://api.slack.com/apps) and go to **App Manifest**.
 2. Replace the YAML there with [the manifest](src/vdept/channels/slack-manifest.yaml) and save.
@@ -782,9 +792,10 @@ VD can merge its own pull requests, so work goes on while you are away. Add this
 merged_by: vd   # the default is person
 ```
 
-A pull request is then merged a minute or two after it passed the checks, the code review and its checks on GitHub. No person sees the change first.
-These still wait for you, and the manager tells you: one that a person wrote on, one that a manager let through without a pass, and one
-that GitHub does not let VD merge, for example because main asks for an approval. To hold one back, write a comment on it.
+A pull request is then merged a minute or two after it passed the checks, the code review and its checks on GitHub. With a [reviewer](#the-reviewer) for the
+repo's account, VD also waits for its pass, and the workers fix what it finds. Without one, no person sees the change first.
+These still wait for you, and the manager tells you: one whose risk needs your approval, one that the reviewer could not finish or has not passed within
+two hours (a day while the Claude plan is at its limit), one that a person wrote on, one that a manager let through without a pass, and one that GitHub does not let VD merge, for example because main asks for an approval. To hold one back, write a comment on it.
 Every repo needs a `scripts/check.sh` for this, which runs its lint, type checks, tests and build. In a repo without one, the first change adds it.
 
 VD looks at pull requests only while a manager is running, which is always, unless you set `always_on: false`.
@@ -811,7 +822,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `backends/` | The bus: NATS, or in memory for tests |
 | `reviewer/` | The agent that reviews pull requests on GitHub, and `vd review` |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
-| `channels/` | The terminal channel, the Slack channel with its checklist, files and status, the backlog's commands, the status view and the live page (`vd watch`) |
+| `channels/` | The terminal channel, the Slack channel with its checklist, files, status and commands, the backlog's commands, the status view and the live page (`vd watch`) |
 | `deploy/` | The base image, one image per environment and one per agent; the Helm chart; deploy and ship |
 | `templates/` | The department `vd init` creates, and the chart's fixed templates |
 

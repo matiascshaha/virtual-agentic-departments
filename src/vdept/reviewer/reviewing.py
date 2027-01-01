@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 
 from ..git import Git
-from ..github import FIXED, says_fixed
+from ..github import FIXED, FROM_REVIEWER, says_fixed
 from .client import GitHub
 from .comments import MAX_ROUNDS, comment_on, summary
 from .memory import Memory, Reviewed, ToPost
@@ -53,7 +53,7 @@ async def review_round(
             risk=risk,
         ),
         to_post=ToPost(
-            summary=summary(review, len(still_open) - len(review.fixed), number, pull.head, asker.spent_usd),
+            summary=f"{summary(review, len(still_open) - len(review.fixed), number, pull.head, asker.spent_usd)}\n\n{FROM_REVIEWER}",
             comments=[comment_on(finding, lines, change.files_in_new_version) for finding in review.findings],
             fixed_threads=[still_open[i].id for i in review.fixed],
         ),

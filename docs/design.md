@@ -188,6 +188,22 @@ once and not tried again. The terminal shows only the names.
 preview of a link. The change goes to the agent that got the message, or to the request's manager when that agent has no open task. It
 answers nothing: a question that an agent asked before stays open (`can_answer` in `records/base.py`).
 
+**Some sentences are commands (R74 to R77).** `slack_commands.py` holds their patterns. A message that is not one from start to end goes to an
+agent, except that a model can be picked in a sentence of a longer message, and the rest is then the request.
+
+- **The model** is saved with the request. Each run takes it in place of the one in the agent's file, and the message to the person holds the name
+  of the model that wrote it. What VD writes itself has none.
+- **A followed pull request** is a row for the thread, and needs no request. `followed_pulls.py` looks at each one once a minute and keeps what was told.
+  The first look notes the comments that are there already. Asked in other words, a manager can do the same with `follow_pull_request`.
+- **`!restart`** stops the request and starts a new one in the same thread, and what people write goes to the newest. Its text is the old request, the
+  thread so far and the open pull requests of the old one, which VD itself does not merge.
+- **`!fork`** posts a message that opens a new thread and starts a request there, with the old thread as context and copies of its files.
+
+The ids of these requests are made of the message's channel and time, so a message that Slack sends twice counts once.
+
+**VD says hello in a channel it was added to (R78).** Slack tells it with `member_joined_channel`. The greeting itself opens the thread, and what people
+write there goes to the request that wrote it.
+
 **A schedule starts a request every day (R39).** The nightly cleanup is ordinary work: a manager gets the
 request, gives each repo to a worker with the `codebase-maintenance` skill, and the change goes through the
 same checks, code review and pull request as any other. Only the start is different:
@@ -538,6 +554,9 @@ never does. When VD looks at an open pull request, it merges it if:
 - its commit is the one that passed the checks and the code review. GitHub gets that commit with the request and refuses when the
   branch has moved. What a manager let through did not pass, so the person merges that;
 - the checks on GitHub have ended and none failed, it does not conflict with main, and no comment thread is without an answer;
+- the reviewer passed that commit and enough people approved it, where the department has a reviewer for the repo's account. It counts only what the
+  reviewer's own App says. When the risk asks for a person, when the review could not finish, or when its check has said
+  the same for two hours without a pass, the person merges it. While the Claude plan is at its limit, VD waits a day;
 - its author is not at work, for example on a fix or on a next task on the same branch;
 - no person wrote on it. Then it is theirs to merge, unless all they wrote was in threads that are closed by then. Once the manager was told, it stays theirs;
 - all of that was so a minute ago too, because GitHub needs a moment to start its checks.
@@ -550,6 +569,7 @@ about once a minute: failing checks, conflicts with main, open review threads, r
 repo it listens only to people who can write there, and to bots that were installed. Each piece of news goes to the agent once, and one that
 had finished goes on with its memory. After 3 fixes in a row that did not help, the manager is told that it is stuck;
 a person's comment starts the count again. The manager also hears when it is merged or closed.
+What the reviewer finds is told once it has failed the commit, and again when it still finds it in a later one. Its summary is not told, and only its pass ends the count.
 
 **A manager hears about its own pull request itself**, also when it is below another manager. When its own is stuck, the one above it
 is told, or the first manager itself, which has to ask the person. `open_pull_request` then takes one more fix after each answer, and no
@@ -863,11 +883,11 @@ GitHub workflow that agent-commons shares. This repo has that workflow, started 
 **The backlog and the daily limit (R61, R62) are built, but have not run for real yet.** A goal cannot wait for another
 goal, agents cannot add goals, and the list is not on the live page. Changing the limit takes a restart.
 
-**The reviewer (R40) is new, and on for this repo since Dec 31.** A trial on three merged pull requests is in [its requirements](reviewer/requirements.md#risks). With `merged_by: vd`, VD does not know about it: it waits for a
-check that runs or failed, but can merge before the reviewer has shown its first one. [How it works](reviewer/design.md).
+**The reviewer (R40) is new, and on for this repo since Dec 31.** A trial on three merged pull requests is in [its requirements](reviewer/requirements.md#risks). With `merged_by: vd`, VD
+waits for its pass, and workers fix what it finds. Only tests have shown that so far. [How it works](reviewer/design.md).
 
-**What was tried in a real Slack (R31).** Direct messages, mentions, the checklist, buttons and an attached picture work there (Dec 31). Stop, files that agents send,
-"status" and changed messages (R68, R71 to R73) are tested with a pretend Slack only. The channel connects one workspace,
+**What was tried in a real Slack (R31).** Direct messages, mentions, the checklist, buttons and files in both directions work there (Dec 31). Stop,
+"status", changed messages, the commands and the hello (R68, R72 to R78) are tested with a pretend Slack only. The channel connects one workspace,
 and takes requests from everyone who can write to the app.
 
 **The central database (R48) is built, apart from backups.** Postgres keeps the requests, agents,
@@ -1003,6 +1023,12 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d90"></a>D90 | [R69](requirements.md#r69) | Ask for short messages in the prompt, and let code send one back once when it is long or holds ids (Dec 31). | A prompt alone is forgotten in a long session. The check costs nothing when the message is fine, and cannot block one for good. | A second model that rewrites messages (cost, and it can change the meaning)<br>Cut long messages off (loses what matters) |
 | <a name="d91"></a>D91 | [R70](requirements.md#r70) | Keep attached files in Postgres and copy them into the workspaces (Dec 31). | Agents run on any machine, and Postgres is what all of them reach. The agents need no Slack token, and Claude opens images and PDFs from disk. | A cloud bucket (one more thing to set up)<br>Agents fetch files with Slack's token (they would get to read everything the app can) |
 | <a name="d92"></a>D92 | [R31](requirements.md#r31), [R67](requirements.md#r67), [R69](requirements.md#r69), [R70](requirements.md#r70) | Look up what the Slack app may do when `vd slack` starts, and leave out what needs a newer app (Dec 31). | Updating VD should not break a Slack app that a person has to update by hand. | Refuse to start until the app is updated (rejected) |
-| <a name="d93"></a>D93 | [R71](requirements.md#r71) | Let an agent attach files from its workspace to a message, and save them with the message in Postgres (Dec 31). | `vd slack` runs on another machine than the agent, whose workspace is gone soon after. The files survive a restart like the message does. Agents need no Slack token. | Agents upload with Slack's own tools (each would need the token)<br>Links to files in the repo (a screenshot does not belong in the code) |
-| <a name="d94"></a>D94 | [R72](requirements.md#r72) | Answer "status" with code, from the records (Dec 31). | It is right at once, also while every agent is busy or the plan's limit is reached, and it costs nothing. Only a message that says just that counts, so a request that contains the word goes to the manager. | Ask the manager (a turn that costs money, and it knows only its own request)<br>A Slack slash command (it does not work in threads) |
-| <a name="d95"></a>D95 | [R73](requirements.md#r73) | Pass a change on as a new message with the old and the new text (Dec 31). | An agent may have acted on the old text already, so it has to know both. | Replace the text in the records (an agent that has read it would never know)<br>Start over with the new text (loses work over a typo) |
+| <a name="d93"></a>D93 | [R40](requirements.md#r40), [R51](requirements.md#r51) | VD waits for its reviewer in every repo of the accounts under `pull_reviews`, and knows the reviewer's checks by its App's ID (Dec 31). After two hours without a pass or any news, or a day while the Claude plan is at its limit, the person merges. | A check's name can be copied by a job of the repo, its App cannot. When the reviewer is down or was not given a repo, nothing is merged without it, and no pull request waits for it forever. | Wait only for checks that GitHub shows (VD could merge before the first one)<br>A list of reviewed repos in project.yaml (a second place to keep in step with GitHub) |
+| <a name="d94"></a>D94 | [R71](requirements.md#r71) | Let an agent attach files from its workspace to a message, and save them with the message in Postgres (Dec 31). | `vd slack` runs on another machine than the agent, whose workspace is gone soon after. The files survive a restart like the message does. Agents need no Slack token. | Agents upload with Slack's own tools (each would need the token)<br>Links to files in the repo (a screenshot does not belong in the code) |
+| <a name="d95"></a>D95 | [R72](requirements.md#r72) | Answer "status" with code, from the records (Dec 31). | It is right at once, also while every agent is busy or the plan's limit is reached, and it costs nothing. Only a message that says just that counts, so a request that contains the word goes to the manager. | Ask the manager (a turn that costs money, and it knows only its own request)<br>A Slack slash command (it does not work in threads) |
+| <a name="d96"></a>D96 | [R73](requirements.md#r73) | Pass a change on as a new message with the old and the new text (Dec 31). | An agent may have acted on the old text already, so it has to know both. | Replace the text in the records (an agent that has read it would never know)<br>Start over with the new text (loses work over a typo) |
+| <a name="d97"></a>D97 | [R74](requirements.md#r74), [R75](requirements.md#r75), [R76](requirements.md#r76), [R77](requirements.md#r77) | `vd slack` recognizes these commands by itself, and only when a whole sentence or the whole message is one (Dec 31). | They work at once, also when the agent is stuck or the plan's limit is reached, and cost nothing. Anything else goes to an agent, so a request that mentions a model is not taken for a command. | Let the manager decide (a stuck one cannot, and a turn costs money)<br>Slack slash commands (they do not work in threads) |
+| <a name="d98"></a>D98 | [R74](requirements.md#r74) | Keep the model with the request, and let it count for the next run of each of its agents (Dec 31). | One sentence covers the whole team. Claude Code can go on with a session in another model, so no memory is lost. A review keeps its model, so a cheaper one for the work does not weaken the check. | Change it in the middle of a run (the run would have to start over)<br>A setting for each agent in the thread (people do not know them) |
+| <a name="d99"></a>D99 | [R75](requirements.md#r75) | The managers' machines ask GitHub once a minute, as for VD's own pull requests, and the news goes to Slack without an agent (Dec 31). | `vd slack` has no access to GitHub. Only repos of the project are followed, because the same login may see others. | GitHub webhooks (need a public address)<br>Wake an agent for each piece of news (costs money, and there is nothing to decide) |
+| <a name="d100"></a>D100 | [R76](requirements.md#r76) | `!restart` stops the request and starts a new one in the same thread (Dec 31). | It uses what Stop does already, and nothing of the old agents can mix with the new ones. The records keep both. | Clear the manager's session and keep the request (its plan, workers and branches would still steer it) |
+| <a name="d101"></a>D101 | [R78](requirements.md#r78) | An agent writes the hello, as work that started by itself (Dec 31). | Suggestions that fit need the channel and the repos. As such work it waits at the daily limit, and its id holds the channel, so it happens once. | A fixed text (says nothing about this channel) |

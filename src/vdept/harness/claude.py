@@ -136,7 +136,7 @@ class ClaudeHarness:
             model=question.model,
             effort=question.effort,
             cwd=str(question.cwd),
-            tools=READ_ONLY_TOOLS,
+            tools=READ_ONLY_TOOLS if question.can_read else [],
             permission_mode="dontAsk",
             max_budget_usd=question.max_budget_usd,
             max_buffer_size=MOST_BYTES,
@@ -148,10 +148,14 @@ class ClaudeHarness:
         ended = await _until_the_end(question.prompt, options, question.timeout_s)
         result = ended.result
         if result is None:
-            return Answer(None, None, ended.error)
+            return Answer(None, None, ended.error, came=False)
         cost = result.total_cost_usd or 0.0
         if result.is_error or result.structured_output is None:
-            return Answer(None, cost, "; ".join(result.errors or []) or f"no answer ({result.subtype})", ended.limit)
+            why = "; ".join(result.errors or []) or f"no answer ({result.subtype})"
+            is_down = (
+                result.is_error and result.subtype == "success"
+            )  # an error of the API. Claude's own ends have a name, such as its budget
+            return Answer(None, cost, why, ended.limit, came=not is_down)
         return Answer(result.structured_output, cost)
 
 

@@ -6,7 +6,7 @@ first; the in-memory backend is for tests and single-process runs.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -52,7 +52,10 @@ class Bus(Protocol):
     async def delete_consumer(self, subject: str, durable: str) -> None: ...
 
     async def ask(self, subject: str, data: bytes, timeout: float) -> bytes:
-        """The answer of the one process that serves ``subject``. Nothing is kept: raises ``NobodyAnswers`` when there is none in time."""
+        """The answer of a process that serves ``subject``. Nothing is kept: raises ``NobodyAnswers`` when there is none in time."""
+
+    async def serve(self, subject: str, answer: Callable[[bytes], Awaitable[bytes]]) -> None:
+        """Answer what is asked on ``subject``, until it is cancelled. Of several that serve it, one gets each question."""
 
 
 @dataclass

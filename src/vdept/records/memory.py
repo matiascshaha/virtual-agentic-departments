@@ -76,6 +76,7 @@ class MemoryRecords:
         self._threads: dict[str, dict[str, Any]] = {}  # by request id
         self._files: dict[str, dict[str, File]] = {}  # by conversation and file id
         self._followed: dict[tuple[str, str], tuple[FollowedPull, float]] = {}  # by conversation and url, with when GitHub was asked
+        self._listening: dict[str, dict[str, Any]] = {}  # by conversation
         self._sent_files: dict[str, list[File]] = {}  # by message id
         self._sessions: dict[tuple[str, str], list[dict[str, Any]]] = {}  # agent id and part to entries
 
@@ -179,6 +180,33 @@ class MemoryRecords:
     async def open_threads(self, prefix: str) -> list[str]:
         new = {id_ for id_, request in self._requests.items() if id_ not in self._threads and request.status != "done"}
         return [id_ for id_ in self._in(prefix) if id_ in new or self._threads.get(id_, {}).get("is_open")]
+
+    async def recent_conversations(self, prefix: str, days: int, most: int) -> list[str]:
+        since, last = datetime.now(UTC) - timedelta(days=days), {}
+        for request_id, conversation in self._sent_from.items():
+            times = [self._started.get(request_id), self._asked.get(request_id), self._finished.get(request_id)]
+            at = max(time for time in times if time)
+            if conversation.startswith(prefix) and at > since:
+                last[conversation] = max(at, last.get(conversation, at))
+        return sorted(last, key=last.get, reverse=True)[:most]
+
+    async def listen(self, conversation: str, state: dict[str, Any]) -> None:
+        self._listening[conversation] = deepcopy(state)
+
+    async def listening(self, conversation: str) -> dict[str, Any] | None:
+        return deepcopy(self._listening.get(conversation))
+
+    async def update_listening(self, conversation: str, state: dict[str, Any]) -> bool:
+        if conversation not in self._listening:
+            return False
+        self._listening[conversation] = deepcopy(state)
+        return True
+
+    async def stop_listening(self, conversation: str) -> None:
+        self._listening.pop(conversation, None)
+
+    async def all_listening(self, prefix: str) -> list[str]:
+        return sorted(conversation for conversation in self._listening if conversation.startswith(prefix))
 
     async def last_writer(self, prefix: str) -> str | None:
         found = [id_ for id_ in self._in(prefix) if self._threads.get(id_, {}).get("person")]

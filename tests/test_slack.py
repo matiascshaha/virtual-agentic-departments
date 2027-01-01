@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import time
 from contextlib import asynccontextmanager
 
 import pytest
@@ -42,6 +43,8 @@ class FakeSlack:
         self.address = ""
         self.history: dict[str, list[dict]] = {}  # of a channel, newest first
         self.channels: dict[str, dict] = {}  # what Slack says about them
+        self.said: dict[str, list[dict]] | None = None  # by channel, oldest first, once a test wants Slack to remember what was said
+        self.whispers: list[dict] = []  # what only one person sees
         self._changed = asyncio.Condition()
         self._socket: web.WebSocketResponse | None = None
         self._sent = 0
@@ -56,6 +59,8 @@ class FakeSlack:
             )
         if method == "apps.connections.open":
             return web.json_response({"ok": True, "url": str(request.url.with_path("/socket").with_scheme("ws"))})
+        if self.said is not None and method in ("conversations.replies", "conversations.history"):
+            return web.json_response(self._read(method, request.query))
         if method == "conversations.replies":
             return web.json_response({"ok": True, "messages": self.earlier} if self.earlier else {"ok": False, "error": "thread_not_found"})
         if method == "conversations.info":
@@ -78,6 +83,10 @@ class FakeSlack:
             return web.json_response({"ok": False, "error": "file_not_found"})
         if method.startswith("reactions."):
             on_message = self.reactions.setdefault(sent["timestamp"], [])
+            if method == "reactions.remove" and sent["name"] not in on_message:
+                return web.json_response({"ok": False, "error": "no_reaction"})
+            if method == "reactions.add" and sent["name"] in on_message:
+                return web.json_response({"ok": False, "error": "already_reacted"})
             (on_message.append if method == "reactions.add" else on_message.remove)(sent["name"])
         elif method == "agents.sessions.setStatus":
             self.sessions.append(sent)
@@ -85,13 +94,33 @@ class FakeSlack:
             next(post for post in self.posts if post["ts"] == sent["ts"]).update(sent)
         elif method == "chat.delete":
             self.deleted.append(sent["ts"])
+        elif method == "chat.postEphemeral":
+            known = [*self.posts, *(message for said in (self.said or {}).values() for message in said)]
+            if "thread_ts" not in sent or any(message.get("thread_ts") == sent["thread_ts"] for message in known):
+                self.whispers.append(sent)  # Slack shows it in a thread only when that has an answer already
         else:
             assert method == "chat.postMessage"
             if self.refuse:
                 return web.json_response({"ok": False, "error": self.refuse.pop(0)})
-            self.posts.append(sent | {"ts": f"9.{len(self.posts)}"})
+            self.posts.append(sent | {"ts": f"9.{len(self.posts)}" if self.said is None else f"{time.time():.6f}"})
+            self._keep(sent["channel"], {"text": sent.get("text", ""), "user": "UBOT", "bot_id": "B1"} | self.posts[-1])
         await self._tell()
         return web.json_response({"ok": True, "ts": sent.get("ts") or sent.get("timestamp") or self.posts[-1]["ts"]})
+
+    def _keep(self, channel: str, message: dict) -> None:
+        if self.said is not None:
+            self.said.setdefault(channel, []).append(message)
+
+    def _read(self, method: str, query) -> dict:
+        """As Slack does it: a channel newest first and without the answers in its threads, a thread oldest first."""
+        said, latest = self.said.get(query["channel"], []), float(query.get("latest") or "inf")
+        if method == "conversations.replies":
+            found = [message for message in said if query["ts"] in (message["ts"], message.get("thread_ts"))]
+            return {"ok": True, "messages": found} if found else {"ok": False, "error": "thread_not_found"}
+        oldest, start, most = float(query.get("oldest") or 0), int(query.get("cursor") or 0), int(query.get("limit", 100))
+        found = [m for m in said if m.get("thread_ts") in (None, m["ts"]) and oldest < float(m["ts"]) <= latest][::-1]
+        more = {"response_metadata": {"next_cursor": str(start + most)}} if start + most < len(found) else {}
+        return {"ok": True, "messages": found[start : start + most]} | more
 
     async def file(self, request: web.Request) -> web.Response:
         assert request.headers["Authorization"] == "Bearer xoxb-1"
@@ -106,8 +135,12 @@ class FakeSlack:
 
     async def change(self, ts: str, before: str, now: str | None, *, channel: str = "D1", thread: str | None = None, **extra) -> None:
         """A person changes a message, or deletes it when ``now`` is None."""
+        edited = extra.pop("edited", f"{ts}9")
         self._sent += 1
         envelope = f"envelope-{self._sent}"
+        for message in (self.said or {}).get(channel, []):
+            if message["ts"] == ts:
+                message.update({"text": now} if now else {"text": "This message was deleted.", "subtype": "tombstone", "user": "USLACKBOT"})
         was = {"type": "message", "user": "U1", "text": before, "ts": ts} | ({"thread_ts": thread} if thread else {}) | extra
         event = {
             "type": "message",
@@ -115,8 +148,8 @@ class FakeSlack:
             "channel_type": "im" if channel.startswith("D") else "channel",
             "previous_message": was,
         }
-        event |= {"subtype": "message_changed" if now else "message_deleted", "ts": f"{ts}9"}
-        event |= {"message": was | {"text": now, "edited": {"user": "U1", "ts": f"{ts}9"}}} if now else {}
+        event |= {"subtype": "message_changed" if now else "message_deleted", "ts": edited}
+        event |= {"message": was | {"text": now, "edited": {"user": "U1", "ts": edited}}} if now else {}
         await self.until(lambda: self._socket)
         await self._socket.send_json({"type": "events_api", "envelope_id": envelope, "payload": {"event": event}})
         await self.until(lambda: envelope in self.confirmed)
@@ -150,6 +183,7 @@ class FakeSlack:
         kind = "im" if channel.startswith("D") else "channel"
         event = {"type": "message", "channel": channel, "channel_type": kind, "user": "U1", "team": "T1", "text": text, "ts": ts}
         event |= ({"thread_ts": thread} if thread else {}) | extra
+        self._keep(channel, {key: value for key, value in event.items() if key not in ("channel", "channel_type")})
         await self.until(lambda: self._socket)
         await self._socket.send_json({"type": "events_api", "envelope_id": envelope, "payload": {"event": event}})
         await self.until(lambda: envelope in self.confirmed)
@@ -163,15 +197,16 @@ class FakeSlack:
             "type": "block_actions",
             "user": {"id": user, "team_id": "T1"},
             "container": {"channel_id": post["channel"], "message_ts": post["ts"], "thread_ts": post["thread_ts"]},
-            "actions": [{"action_id": button["action_id"], "value": button["value"]}],
+            "actions": [{"action_id": button["action_id"], "value": button["value"], "text": button["text"]}],
             "message": {"text": post["text"], "blocks": post["blocks"]},
         }
         await self._socket.send_json({"type": "interactive", "envelope_id": f"envelope-{self._sent}", "payload": payload})
 
-    async def join(self, channel: str, user: str = "UBOT") -> None:
+    async def join(self, channel: str, user: str = "UBOT", **extra) -> None:
         """Someone is added to a channel."""
         self._sent += 1
         envelope, event = f"envelope-{self._sent}", {"type": "member_joined_channel", "user": user, "channel": channel, "channel_type": "C"}
+        event |= extra
         await self.until(lambda: self._socket)
         await self._socket.send_json({"type": "events_api", "envelope_id": envelope, "payload": {"event": event}})
         await self.until(lambda: envelope in self.confirmed)

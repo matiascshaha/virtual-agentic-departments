@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from ..records.base import RECENT_DAYS, Member, Overview, Run
-from ..records.describe import cost, duration, first_line, without_cost
+from ..records.base import LISTENING, RECENT_DAYS, Member, Overview, Run
+from ..records.describe import asked_for, cost, duration, first_line, without_cost
 
 
 def render(overview: Overview) -> str:
@@ -15,7 +15,9 @@ def render(overview: Overview) -> str:
     rows = [_agent_row(member) for members in by_request.values() for member in members]
     rows += [_review_row([run for run in overview.reviews if run.about == url]) for url in dict.fromkeys(r.about for r in overview.reviews)]
     costs = [f"{request_id} {cost(run for m in members for run in m.runs)}" for request_id, members in by_request.items()]
-    costs += [f"reviews of pull requests {cost(overview.reviews)}"] if overview.reviews else []
+    reading, reviews = ([run for run in overview.reviews if (run.about == LISTENING) == is_reading] for is_reading in (True, False))
+    costs += [f"reviews of pull requests {cost(reviews)}"] if reviews else []
+    costs += [f"reading channels {cost(reading)}"] if reading else []
     roles = sorted({run.role for run in runs})
     lines = [
         _table(["AGENT", "NAME", "REQUEST", "STATE", "RUNS", "COST", "LAST"], rows),
@@ -37,7 +39,7 @@ def render_request(overview: Overview) -> str:
     agents = [_agent_row(member) for member in overview.members]
     history = sorted(((run, member) for member in overview.members for run in member.runs), key=lambda pair: pair[0].started_at)
     lines = [
-        f"{request.id} ({request.status}): {first_line(request.text, 200)}",
+        f"{request.id} ({request.status}): {asked_for(request.text, 200)}",
         "",
         _table(["AGENT", "NAME", "STATE", "RUNS", "COST", "LAST"], [row[:2] + row[3:] for row in agents]),
         "",
@@ -68,7 +70,7 @@ def _agent_row(member: Member) -> list[str]:
 
 
 def _review_row(runs: list[Run]) -> list[str]:
-    """The reviews of one pull request."""
+    """The reviews of one pull request, or the times that a channel was read."""
     last = runs[-1]
     return [
         last.about.removeprefix("https://github.com/"),

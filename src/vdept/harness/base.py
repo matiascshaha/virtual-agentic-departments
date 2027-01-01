@@ -65,7 +65,7 @@ class HarnessResult:
 
 @dataclass
 class Question:
-    """One question about the files in ``cwd``, answered in a fixed shape. It can read them and nothing else."""
+    """One question, answered in a fixed shape. With ``can_read`` it can open the files in ``cwd``, and nothing else."""
 
     prompt: str
     system_prompt: str
@@ -75,6 +75,7 @@ class Question:
     effort: str
     max_budget_usd: float
     timeout_s: float
+    can_read: bool = True
 
 
 @dataclass
@@ -83,6 +84,7 @@ class Answer:
     cost_usd: float | None = 0.0
     error: str | None = None
     limit: PlanLimit | None = None
+    came: bool = True  # False when Claude could not be reached or took too long, so that trying again later may help
 
 
 class Harness(Protocol):

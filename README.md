@@ -185,6 +185,10 @@ message shows.
 - **Side question:** write `!fork` and your question in a thread. It gets a thread of its own, with what was said so far, and the first one goes
   on. `!fork #sales ...` takes it to another channel, which works only from a public channel.
 - **Hello:** add the app to a channel, and it reads the last 50 messages there and suggests two or three tasks.
+- **Without a tag:** write `!listen` after the app's name in a channel, and VD reads the new messages there and answers those that are for it. It
+  starts a thread for something new, adds to a thread what belongs there, and asks when it is not sure. If it guessed wrong, tap **Make it
+  a new thread**. Tag it when you want an answer for certain. `!listen off` ends it. Reading costs about a cent each time, and `vd status` shows
+  how much in all.
 - **Changes:** when you change or delete a message, the agent that works on it hears of it. Deleting the message that started a request
   stops it.
 
@@ -194,6 +198,7 @@ message shows.
      - adapter: slack
        target: manager            # the manager that gets the requests
        credentials: slack-token   # only for a cluster: the Kubernetes secret with the two tokens
+       people: [U0123ABCD]        # optional: who may use it. In Slack, open a profile, then ⋮ and "Copy member ID"
    ```
 2. Run `uv run vd slack`. Without tokens it prints a link that creates the Slack app with the right settings
    ([the manifest](src/vdept/channels/slack-manifest.yaml)). Open it, choose your workspace and create the app.
@@ -210,11 +215,11 @@ In a cluster the chart runs it as a pod of its own, which waits until the secret
 kubectl create secret generic slack-token --from-literal=SLACK_BOT_TOKEN=... --from-literal=SLACK_APP_TOKEN=...
 ```
 
-Everyone in the workspace who can write to the app can start requests, and each one costs money. The app connects one
+Without `people`, everyone in the workspace who can write to the app can start requests, and each one costs money. The app connects one
 workspace. It can read every message in the
-channels it is added to, because that is how it hears replies in its threads.
+channels it is added to, because that is how it hears replies in its threads, but without `!listen` it uses only what is in them.
 
-A request that starts inside a thread brings the thread's earlier messages along (the first one and the last 49), without those of people from another company.
+A request that starts inside a thread brings the thread's earlier messages along (the first one and the last 49), without those of people who may not use VD: from another company, or not in `people`. The agent is told that something was left out.
 
 ### Update the Slack app
 

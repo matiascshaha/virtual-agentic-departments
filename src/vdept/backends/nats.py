@@ -145,6 +145,14 @@ class NatsBus:
         except (NoRespondersError, NatsTimeoutError, TimeoutError) as e:
             raise NobodyAnswers(subject) from e
 
+    async def serve(self, subject: str, answer: Callable[[bytes], Awaitable[bytes]]) -> None:
+        sub = await self.nc.subscribe(subject, queue="answers")
+        try:
+            async for message in sub.messages:
+                await message.respond(await answer(message.data))
+        finally:
+            await sub.unsubscribe()
+
     async def close(self) -> None:
         # Pull subscriptions first: a drain waits on every open subscription.
         for sub in self._subs.values():

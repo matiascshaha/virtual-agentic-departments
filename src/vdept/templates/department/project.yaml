@@ -50,6 +50,7 @@ limits:
 #   - adapter: slack
 #     target: manager            # the manager that gets the requests
 #     credentials: slack-token   # the Kubernetes secret with SLACK_BOT_TOKEN and SLACK_APP_TOKEN
+#     people: [U0123ABCD]        # who may use it, by member ID. Without this, everyone in the workspace
 
 # Requests that start every day (R39). In a cluster `vd generate` makes a CronJob for each; on one machine its own
 # scheduler has to run `vd start-due` (see the README). These are the three jobs of the codebase-maintenance skill: remove

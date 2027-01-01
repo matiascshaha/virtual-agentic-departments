@@ -136,9 +136,9 @@ again, and `told_reset_at` is the reset time that the person was told about, so 
 | Column | Example | Meaning |
 | --- | --- | --- |
 | `id` | `run-2` | One row each time Claude is started, so a failed try and its retry are two |
-| `agent_id`, `task_id` | | `task_id` is empty when a manager reads a message or a report |
-| `role`, `version` | `worker`, `a1b36bc4d5e6` | The role file, and which version of it. The version is git's own name for the content, so `git log --find-object=a1b36bc4d5e6` finds the commit |
-| `about` | `code review` | Only when the run reviewed the agent's change (R50) |
+| `agent_id`, `task_id` | | `task_id` is empty when a manager reads a message or a report. Both are empty for the reviewer (R40) and for reading a Slack channel (R79), which belong to no request |
+| `role`, `version` | `worker`, `a1b36bc4d5e6` | The role file, and which version of it. The version is git's own name for the content, so `git log --find-object=a1b36bc4d5e6` finds the commit. For reading a channel it is the model |
+| `about` | `code review` | Empty for an agent's ordinary run. `code review` when it reviewed the agent's change (R50), the address of the pull request for the reviewer, or `reading a channel` |
 | `machine` | `pod-c` | |
 | `started_at`, `ended_at` | | No `ended_at` means that it is still running, or that it crashed and nobody has taken over yet |
 | `result` | `done` | Empty while it runs, then `done`, `blocked`, `failed`, `crashed` or `stopped` (by the person, R68) |
@@ -185,6 +185,16 @@ ends it.
 | `person` | `U1` | Who asked, to tag them when a check fails |
 | `told` | `["checks:1f3a...:passed"]` | The news that was told. Empty until the first look |
 | `looked_at`, `created_at` | | Due once a minute, as in `pull_requests` |
+
+### `listening`: where does VD read what nobody tagged it in?
+
+One row for a Slack channel where someone turned it on (R79), and one for each message of it that VD passed on to another thread or asked about.
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `conversation` | `slack:T1:C1:` | The channel, or with a time at the end the message in it |
+| `state` | `{"until": "1.0", "todo": []}` | The last message that was read, what VD decided and has not done yet, and the exact `commands` after that last message that are done. For a message also its text, where it went (`passed_to`) and the other messages that went along (`with`) |
+| `created_at` | | |
 
 ### `main_failures`: when did a failing main put us to work?
 

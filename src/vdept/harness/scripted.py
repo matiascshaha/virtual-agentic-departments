@@ -65,5 +65,7 @@ class ScriptedHarness:
             return Answer(self.answers(question), self.cost_per_run)
         except LimitReached as e:
             return Answer(None, 0.0, str(e), e.limit)
+        except (TimeoutError, ConnectionError) as e:
+            return Answer(None, None, f"{type(e).__name__}: {e}", came=False)
         except Exception as e:
             return Answer(None, self.cost_per_run, f"{type(e).__name__}: {e}")

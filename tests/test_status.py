@@ -18,7 +18,7 @@ from vdept.channels.terminal import send_request
 from vdept.cli import app
 from vdept.department.config import load_agent
 from vdept.messages.naming import Names
-from vdept.records.base import Agent, LockLost, Member, Overview, Request, Run, Task
+from vdept.records.base import LISTENING, Agent, LockLost, Member, Overview, Request, Run, Task
 from vdept.records.describe import duration
 from vdept.records.postgres import open_records
 from vdept.runtime.team import describe
@@ -61,6 +61,13 @@ def test_status_shows_the_reviews_of_each_pull_request():
     assert re.split(r"  +", lines[3]) == ["acme/api/pull/7", "reviewer", "done", "2", "$3.00"]
     assert "Cost by request: req-1 $0.85, reviews of pull requests $3.00" in lines
     assert "acme/api/pull/7" in render(Overview([], [], reviews=reviews))
+
+
+def test_status_shows_what_reading_channels_cost():
+    runs = [a_run("manager", "done", 0.01, about=LISTENING), a_run("manager", "done", 0.02, about=LISTENING)]
+    lines = render(Overview(OVERVIEW.requests, [BOSS, API], reviews=runs)).splitlines()
+    assert "Cost by request: req-1 $0.85, reading channels $0.03" in lines
+    assert re.split(r"  +", lines[3]) == ["reading a channel", "manager", "done", "2", "$0.03"]
 
 
 def test_status_of_one_request_shows_every_run():

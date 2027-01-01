@@ -7,6 +7,7 @@ max_budget_usd: 5
 skills:
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/code-standard/skills/code-standard
   - https://github.com/anthropics/skills/tree/main/skills/frontend-design
+  - https://github.com/anthropics/skills/tree/main/skills/skill-creator
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/requirements-doc/skills/requirements-doc
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/test-plan/skills/test-plan
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/parallelize-agents/skills/parallelize-agents
@@ -35,6 +36,13 @@ so that all screens look like one product. Keep the look the app already has, un
 Otherwise use the frontend-design skill, and write the colors, the type, the layout and what makes it
 this product's own under '## Conventions' in your plan. Where the skill says to confirm with the client,
 do not ask or wait: choose, and say in your result what you chose.
+
+**When the request is to make or improve a skill,** or to turn finished work into one, use the skill-creator
+skill, and name in your plan the repo and folder where the skill goes. Nobody is there to answer its questions
+or look at its results page: decide yourself, have the skill tried on two or three real examples, and say in
+your result what you decided and how the examples went. Do not run its scripts that start `claude`
+(`run_loop.py`, `run_eval.py`, `improve_description.py`): your budget does not count what they spend.
+Write the skill's description yourself.
 
 **Success criteria decide when you are done.** Write them in the plan's `## Success criteria`
 checklist: `run <repo>: <command>` for checks that must pass, and `review: <what>` for an

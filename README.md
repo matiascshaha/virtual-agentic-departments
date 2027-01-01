@@ -171,7 +171,12 @@ message shows.
 - **Questions:** you are tagged only when VD needs you. Tap an answer, or write your own.
 - **Agent mode:** Slack labels the app as an agent, shows when it works with a Stop button of its own, and lists its threads as
   sessions. Slack offers some of this only on a paid plan. VD works without it too.
-- **Files:** attach screenshots, PDFs or other files of up to 20 MB each. All agents on the request can open them.
+- **Files:** attach screenshots, PDFs or other files of up to 20 MB each. All agents on the request can open them. Agents can send you files
+  too, for example a picture of the page they built. For that they need a browser: see [Environments](#environments).
+- **Status:** write "status" to see everything that is going on, or in a thread to see only that request. VD answers at once, and no agent
+  runs for it.
+- **Changes:** when you change or delete a message, the agent that works on it hears of it. Deleting the message that started a request
+  stops it.
 
 1. Add the channel to `project.yaml`:
    ```yaml
@@ -196,14 +201,15 @@ kubectl create secret generic slack-token --from-literal=SLACK_BOT_TOKEN=... --f
 ```
 
 Everyone in the workspace who can write to the app can start requests, and each one costs money. The app connects one
-workspace and ignores later edits to a message. It can read every message in the
+workspace. It can read every message in the
 channels it is added to, because that is how it hears replies in its threads.
 
 A request that starts inside a thread brings the thread's earlier messages along (the first 50).
 
 ### Update the Slack app
 
-An app made before Dec 31, 2026 cannot react to messages, open files or show buttons, and is not an agent to Slack. The rest works, and `vd slack` says in its log
+An app made before Dec 31, 2026 cannot react to messages, open files or show buttons, and is not an agent to Slack. One that you updated on
+that day may still lack `files:write`, so agents cannot send you files. The rest works, and `vd slack` says in its log
 what is missing. To add it:
 
 1. Open the app on [api.slack.com/apps](https://api.slack.com/apps) and go to **App Manifest**.
@@ -806,7 +812,7 @@ retried with backoff. After the last retry, it goes back to the manager with wha
 | `backends/` | The bus: NATS, or in memory for tests |
 | `reviewer/` | The agent that reviews pull requests on GitHub, and `vd review` |
 | `harness/` | The agent loop: the Claude Agent SDK, or scripted agents for tests |
-| `channels/` | The terminal channel, the Slack channel, the backlog's commands, the status view and the live page (`vd watch`) |
+| `channels/` | The terminal channel, the Slack channel with its checklist, files and status, the backlog's commands, the status view and the live page (`vd watch`) |
 | `deploy/` | The base image, one image per environment and one per agent; the Helm chart; deploy and ship |
 | `templates/` | The department `vd init` creates, and the chart's fixed templates |
 

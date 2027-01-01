@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 from contextlib import asynccontextmanager
 
 import pytest
@@ -33,6 +34,8 @@ class FakeSlack:
         self.scopes = "chat:write,reactions:write,files:read"
         self.reactions: dict[str, list[str]] = {}  # by the message's time
         self.files: dict[str, bytes | None] = {}  # None is one that the app may not read
+        self.shared: list[tuple[str, str, str, bytes]] = []  # channel, thread, name and content of what the app put there
+        self.refuse_files = ""  # an error for them
         self.hold_files: asyncio.Event | None = None  # until it is set, Slack gives none of them
         self.deleted: list[str] = []
         self.sessions: list[dict] = []  # what the app said about them
@@ -46,12 +49,25 @@ class FakeSlack:
         if "bad" in token:
             return web.json_response({"ok": False, "error": "invalid_auth"})
         if method == "auth.test":
-            return web.json_response({"ok": True, "team_id": "T1", "user_id": "UBOT"}, headers={"X-OAuth-Scopes": self.scopes})
+            return web.json_response(
+                {"ok": True, "team_id": "T1", "user_id": "UBOT", "url": "https://acme.slack.com/"}, headers={"X-OAuth-Scopes": self.scopes}
+            )
         if method == "apps.connections.open":
             return web.json_response({"ok": True, "url": str(request.url.with_path("/socket").with_scheme("ws"))})
         if method == "conversations.replies":
             return web.json_response({"ok": True, "messages": self.earlier} if self.earlier else {"ok": False, "error": "thread_not_found"})
         sent = dict(request.query) | dict(await request.json() if request.content_type == "application/json" else await request.post())
+        if method == "files.getUploadURLExternal":
+            if self.refuse_files:
+                return web.json_response({"ok": False, "error": self.refuse_files})
+            id_ = f"F{len(self.files) + 1}"
+            self.files[id_] = b""
+            return web.json_response({"ok": True, "file_id": id_, "upload_url": f"{self.address}/upload/{id_}"})
+        if method == "files.completeUploadExternal":
+            done = json.loads(sent["files"]) if isinstance(sent["files"], str) else sent["files"]
+            self.shared += [(sent["channel_id"], sent["thread_ts"], file["title"], self.files[file["id"]]) for file in done]
+            await self._tell()
+            return web.json_response({"ok": True, "files": done})
         if method == "files.info":
             return web.json_response({"ok": False, "error": "file_not_found"})
         if method.startswith("reactions."):
@@ -77,6 +93,27 @@ class FakeSlack:
             await self.hold_files.wait()
         content = self.files[request.match_info["id"]]
         return web.Response(body=content) if content else web.Response(text="<html>Sign in</html>", content_type="text/html")
+
+    async def upload(self, request: web.Request) -> web.Response:
+        self.files[request.match_info["id"]] = await request.read()
+        return web.Response(text="OK")
+
+    async def change(self, ts: str, before: str, now: str | None, *, channel: str = "D1", thread: str | None = None, **extra) -> None:
+        """A person changes a message, or deletes it when ``now`` is None."""
+        self._sent += 1
+        envelope = f"envelope-{self._sent}"
+        was = {"type": "message", "user": "U1", "text": before, "ts": ts} | ({"thread_ts": thread} if thread else {}) | extra
+        event = {
+            "type": "message",
+            "channel": channel,
+            "channel_type": "im" if channel.startswith("D") else "channel",
+            "previous_message": was,
+        }
+        event |= {"subtype": "message_changed" if now else "message_deleted", "ts": f"{ts}9"}
+        event |= {"message": was | {"text": now, "edited": {"user": "U1", "ts": f"{ts}9"}}} if now else {}
+        await self.until(lambda: self._socket)
+        await self._socket.send_json({"type": "events_api", "envelope_id": envelope, "payload": {"event": event}})
+        await self.until(lambda: envelope in self.confirmed)
 
     def attach(self, name: str, content: bytes | None) -> dict:
         id_ = f"F{len(self.files) + 1}"
@@ -161,6 +198,7 @@ async def workspace(monkeypatch):
     server.router.add_route("*", "/api/{method}", fake.api)
     server.router.add_get("/socket", fake.socket)
     server.router.add_get("/files/{id}", fake.file)
+    server.router.add_post("/upload/{id}", fake.upload)
     runner = web.AppRunner(server, shutdown_timeout=0.1)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -185,7 +223,7 @@ async def backend(request):
 @asynccontextmanager
 async def connected(rt):
     channel, client = await slack.connect(rt.backend, rt.project, rt.registry.managers(), "manager", "xoxb-1", "xapp-1")
-    delivering = asyncio.gather(channel.deliver_forever(), channel.follow_forever())
+    delivering = asyncio.ensure_future(channel.run_forever())
     try:
         yield channel
     finally:

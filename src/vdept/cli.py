@@ -627,7 +627,7 @@ def slack(path: Path = PathArg, nats_url: str = NatsOpt, database: str = Databas
             await backend.close()
             _fail(f"Slack refused a token ({e.response['error']}). Check {BOT_TOKEN} (xoxb-...) and {APP_TOKEN} (xapp-...).")
         typer.echo(f"Connected to Slack. New requests go to {target}. Ctrl-C to stop.")
-        delivering = asyncio.gather(channel.deliver_forever(), channel.follow_forever())
+        delivering = asyncio.ensure_future(channel.run_forever())
         for sig in (signal.SIGINT, signal.SIGTERM):
             asyncio.get_running_loop().add_signal_handler(sig, delivering.cancel)
         with contextlib.suppress(asyncio.CancelledError):

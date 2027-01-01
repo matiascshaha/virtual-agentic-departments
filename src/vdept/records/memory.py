@@ -65,7 +65,7 @@ class MemoryRecords:
         self._limit: tuple[float, float] | None = None  # until when all agents pause, and the reset the person was told about
         self._goals: list[Goal] = []  # in their order
         self._last_goal = 0
-        self._sources: set[str] = set()  # the messages that added a goal or to one
+        self._sources: dict[str, int] = {}  # the messages that added a goal or to one, and its number
         self._asked: dict[str, datetime] = {}  # request id to when the person last wrote to it
         self._started: dict[str, datetime] = {}  # request id to when it was made
         self._resend: dict[str, datetime] = {}  # the tasks on hold, and when each is due
@@ -73,6 +73,7 @@ class MemoryRecords:
         self._stops: dict[str, Stop] = {}  # by request id
         self._threads: dict[str, dict[str, Any]] = {}  # by request id
         self._files: dict[str, dict[str, File]] = {}  # by conversation and file id
+        self._sent_files: dict[str, list[File]] = {}  # by message id
         self._sessions: dict[tuple[str, str], list[dict[str, Any]]] = {}  # agent id and part to entries
 
     def _is_locked(self, agent_id: str) -> bool:
@@ -168,15 +169,18 @@ class MemoryRecords:
     async def file_content(self, conversation: str, file_id: str) -> bytes:
         return self._files[conversation][file_id].content
 
+    async def message_files(self, message_id: str) -> list[File]:
+        return self._sent_files.get(message_id, [])
+
     async def latest_dated(self, prefix: str) -> str | None:
         return max((id_ for id_ in self._requests if re.fullmatch(rf"{prefix}-\d{{4}}-\d\d-\d\d", id_)), default=None)
 
     async def add_goal(self, text: str, conversation: str | None = None, source: str | None = None) -> Goal | None:
         if source in self._sources:
             return None
-        self._sources |= {source} - {None}
         self._last_goal += 1
-        self._goals.append(Goal(self._last_goal, text, conversation))
+        self._sources |= {source: self._last_goal} if source else {}
+        self._goals.append(Goal(self._last_goal, text, conversation, source=source))
         return replace(self._goals[-1])
 
     async def goals(self) -> list[Goal]:
@@ -206,8 +210,12 @@ class MemoryRecords:
     async def add_to_goal(self, conversation: str, text: str, source: str) -> Goal | None:
         goal = next((goal for goal in self._waiting_goals() if goal.conversation == conversation), None)
         if goal and source not in self._sources:
-            self._sources.add(source)
+            self._sources[source] = goal.number
             goal.text += f"\n\n{text}"
+        return goal and replace(goal)
+
+    async def goal_from(self, source: str) -> Goal | None:
+        goal = next((goal for goal in self._goals if goal.number == self._sources.get(source)), None)
         return goal and replace(goal)
 
     async def remove_goal(self, number: int) -> Goal | None:
@@ -344,7 +352,9 @@ class MemoryRecords:
         return any(not task.is_finished for task in self._tasks_of(agent_id))
 
     def _save(self, message: Message) -> None:
-        self._messages[message.id] = replace(message, created_at=datetime.now(UTC))
+        self._sent_files[message.id] = [File(str(number), file.name, file.content) for number, file in enumerate(message.files)]
+        named = [File(file.id, file.name) for file in self._sent_files[message.id]]
+        self._messages[message.id] = replace(message, created_at=datetime.now(UTC), files=named)
         self._created[message.id] = time.monotonic()
 
     def _deliver(self, message: Message) -> Task | Message:

@@ -60,13 +60,13 @@ PULL = "url, agent_id, repo, number, branch, commit, status, is_held, told, fail
 TASK = "id, agent_id, instructions, details, status, result, sent_at is not null as is_sent, finished_at is not null as is_finished, tries"
 MESSAGE = (
     "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read, created_at, "
-    "options"
+    "options, (select coalesce(jsonb_agg(f.name order by f.position), '[]') from sent_files f where f.message_id = messages.id) as files"
 )
 RUN = """id, agent_id, task_id, role, version, about, machine, started_at, result, error, cost_usd::float8 as cost_usd,
     max_usd::float8 as max_usd, max_seconds::float8 as max_seconds,
     case when result is null or ended_at is not null then extract(epoch from coalesce(ended_at, now()) - started_at)::float8 end as seconds"""
 
-GOAL = "number, text, conversation, request_id"
+GOAL = "number, text, conversation, request_id, source"
 STOPS_AT_LIMIT = "(by_itself and (asked_at is null or asked_at < date_trunc('day', now() at time zone $1) at time zone $1))"
 
 
@@ -82,7 +82,8 @@ def _agent(row: asyncpg.Record) -> Agent:
 
 
 def _message(row: asyncpg.Record) -> Message:
-    return Message(**{**dict(row), "options": json.loads(row["options"])})
+    files = [File(str(number), name) for number, name in enumerate(json.loads(row["files"]))]
+    return Message(**{**dict(row), "options": json.loads(row["options"]), "files": files})
 
 
 def _task(row: Mapping[str, Any]) -> Task:
@@ -188,6 +189,10 @@ class PostgresRecords:
     async def file_content(self, conversation: str, file_id: str) -> bytes:
         return await self.pool.fetchval("select content from files where conversation = $1 and id = $2", conversation, file_id)
 
+    async def message_files(self, message_id: str) -> list[File]:
+        rows = await self.pool.fetch("select position, name, content from sent_files where message_id = $1 order by position", message_id)
+        return [File(str(row["position"]), row["name"], row["content"]) for row in rows]
+
     async def latest_dated(self, prefix: str) -> str | None:
         return await self.pool.fetchval("select id from requests where id like $1 order by id desc limit 1", f"{prefix}-____-__-__")
 
@@ -238,6 +243,10 @@ class PostgresRecords:
             text,
             source,
         )
+        return row and Goal(**dict(row))
+
+    async def goal_from(self, source: str) -> Goal | None:
+        row = await self.pool.fetchrow(f"select {GOAL} from goals where source = $1 or $1 = any(replies)", source)
         return row and Goal(**dict(row))
 
     async def remove_goal(self, number: int) -> Goal | None:
@@ -851,6 +860,14 @@ async def _add_message(db: asyncpg.Connection, message: Message) -> None:
         message.expects_reply,
         json.dumps(message.options),
     )
+    for position, file in enumerate(message.files):
+        await db.execute(
+            "insert into sent_files (message_id, position, name, content) values ($1, $2, $3, $4)",
+            message.id,
+            position,
+            file.name,
+            file.content,
+        )
 
 
 async def _mark_read(db: asyncpg.Connection, message_ids: list[str]) -> None:

@@ -54,16 +54,16 @@ def new_request(target: str, text: str, channel: str, request_id: str | None = N
 
 
 async def send_reply(
-    backend: Backend, names: Names, managers: Collection[str], to: str, text: str, message_id: str | None = None
+    backend: Backend, names: Names, managers: Collection[str], to: str, text: str, message_id: str | None = None, can_answer: bool = True
 ) -> tuple[Agent, bool]:
     """Send what the person writes to an agent, or to a request's manager. Returns the agent, and whether it
-    had finished and now goes on."""
+    had finished and now goes on. With ``can_answer`` False it leaves open what the agent asked."""
     records = backend.records
     message_id = message_id or new_id("msg")
     agent = await records.first_manager(to) or await records.get_agent(to)
     if agent is None:
         raise NoSuchAgent(f"There is no agent or request {to!r}. Copy the id as it was shown.")
-    saved = await records.add_message(Message(agent.request_id, PERSON, agent.id, text, expects_reply=True, id=message_id))
+    saved = await records.add_message(Message(agent.request_id, PERSON, agent.id, text, expects_reply=can_answer, id=message_id))
     await send_saved(backend, names, managers, saved)
     if note := await records.get_message(note_id(message_id)):  # a stopped request goes on, and its manager may not be running
         await send_saved(backend, names, managers, note)
@@ -82,6 +82,8 @@ def render(env: Envelope) -> str:
     p = env.payload
     if env.type == "human.question":
         text = p.get("text", "")
+        if files := p.get("files"):
+            text += f"\n(With {', '.join(files)}. Files are shown in Slack only.)"
         if p.get("expects_reply"):
             text += "".join(f"\n  - {option}" for option in p.get("options") or [])
             return f'[{env.request_id}] {env.from_} asks:\n{text}\n  reply with: vd reply --to {env.reply_to} "..."'

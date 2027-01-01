@@ -35,6 +35,6 @@ def open_questions(messages: Iterable[Message]) -> dict[str, str]:
     for message in messages:
         if message.recipient == PERSON and message.expects_reply:
             questions[message.sender] = message.text
-        elif message.sender == PERSON:
+        elif message.can_answer:
             questions.pop(message.recipient, None)
     return questions

@@ -177,6 +177,17 @@ turn and each task, VD puts the ones that are not there yet in `files/` of the a
 file can have at most 20 MB. A file named like Claude's own instructions, such as `CLAUDE.md`, gets another name there, and files that people
 from another workspace posted earlier in the thread are left out.
 
+**An agent can send files, too (R71).** `message_human` takes paths in the agent's workspace, at most 5 files of 20 MB each. A path that leads
+out of the workspace, also through a link, is refused. The files are saved in one step with the message. The message to the person holds only
+their names, and `vd slack` reads the content from the records and uploads it into the thread. The text is posted first, so an upload that fails is told
+once and not tried again. The terminal shows only the names.
+
+**"Status" is answered by `vd slack` itself (R72),** from the records and with the same states as the checklist. No request is made of it.
+
+**A changed message comes as an event of its own (R73).** VD compares the old text with the new one, because Slack sends the same event when it only adds a
+preview of a link. The change goes to the agent that got the message, or to the request's manager when that agent has no open task. It
+answers nothing: a question that an agent asked before stays open (`can_answer` in `records/base.py`).
+
 **A schedule starts a request every day (R39).** The nightly cleanup is ordinary work: a manager gets the
 request, gives each repo to a worker with the `codebase-maintenance` skill, and the change goes through the
 same checks, code review and pull request as any other. Only the start is different:
@@ -859,9 +870,9 @@ goal, agents cannot add goals, and the list is not on the live page. Changing th
 **The reviewer (R40) is new, and on for this repo since Dec 31.** A trial on three merged pull requests is in [its requirements](reviewer/requirements.md#risks). With `merged_by: vd`, VD
 waits for its pass, and workers fix what it finds. Only tests have shown that so far. [How it works](reviewer/design.md).
 
-**The Slack channel has met a real workspace only through direct messages (R31).** It connects one workspace,
-and takes requests from everyone who can write to the app. `vd status` has no Slack version. The checklist, Stop, buttons and
-files (R67 to R70) are tested with a pretend Slack only.
+**What was tried in a real Slack (R31).** Direct messages, mentions, the checklist, buttons and files in both directions work there (Dec 31). Stop,
+"status" and changed messages (R68, R72, R73) are tested with a pretend Slack only. The channel connects one workspace,
+and takes requests from everyone who can write to the app.
 
 **The central database (R48) is built, apart from backups.** Postgres keeps the requests, agents,
 tasks, runs, messages, locks and sessions; [Database design](database.md) has the tables. Agents cannot read its password on Linux; on
@@ -973,7 +984,7 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d67"></a>D67 | [R62](requirements.md#r62), [R4](requirements.md#r4) | Hold only work that started by itself, between pieces of work, once today's runs cost the limit (Dec 23). Count a run without a known cost by its cap and how long it ran. | The person's own requests should never be refused. Stopping a run midway would lose work that was paid for. | — |
 | <a name="d68"></a>D68 | [R64](requirements.md#r64), [R20](requirements.md#r20), [R23](requirements.md#r23) | Keep the places of the agents at work and the files they are in with the agents' locks in the records, under one number (Dec 23). Leave one place for managers. | It holds over all processes and machines, and a crashed machine frees its places by itself. Without the kept place, long tasks could hold back every question and message. | A number of copies per role (kept as an option: it did not limit managers); only instructions about files (replaced: two requests do not know of each other) |
 | <a name="d69"></a>D69 | [R64](requirements.md#r64), [R35](requirements.md#r35) | Pause every agent at the usage limit of the Claude plan and try again at least every 30 minutes (Dec 23). | Retries ran out within a minute, and one limit made nearly every open task fail. A refused run costs nothing, and the limit can be lifted early. | A pause for each model (open) |
-| <a name="d70"></a>D70 | [R2](requirements.md#r2), [R64](requirements.md#r64) | Let workers write to the person only to ask or to answer (Dec 23). Everything else goes in their report. | With more agents, progress messages would bury the questions that need the person. | — |
+| <a name="d70"></a>D70 | [R2](requirements.md#r2), [R64](requirements.md#r64) | Let workers write to the person only to ask or to answer (Dec 23). Everything else goes in their report. Since [D94](#d94) they may also send the files that they made. | With more agents, progress messages would bury the questions that need the person. | — |
 | <a name="d71"></a>D71 | [R40](requirements.md#r40), [R51](requirements.md#r51) | Let VD merge on GitHub until the PR bot does, off by default (Dec 24). Keep it in one file. It stays, because the reviewer never merges ([D82](#d82)). | Each merge waited for the person, and so did every piece that builds on it. The person builds the bot separately and then removes this. | Only a person merges until the bot is ready (still the default) |
 | <a name="d72"></a>D72 | [R65](requirements.md#r65) | Wake a manager with a message in its own mailbox, at most three times in a row (Dec 24). The manager checks the criteria, not the runner. | It uses the same queue, limits and saved session as any other message. The criteria can take half an hour to run, and `finish` runs them anyway. | A timer that looks at every open scope (rejected: the end of a turn is the only moment it can happen) |
 | <a name="d73"></a>D73 | [R53](requirements.md#r53), [R40](requirements.md#r40) | With `merged_by: vd`, a repo without `scripts/check.sh` fails the checks (Dec 25). | In the first long run, two workers reported a failing test, and VD merged both changes, because nothing had run the tests. A new repo has no checks on GitHub either. | Let VD guess the command from package.json or the like (rejected in D36); only tell the managers to add the script (done too, but nothing enforces it) |
@@ -997,3 +1008,6 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d91"></a>D91 | [R70](requirements.md#r70) | Keep attached files in Postgres and copy them into the workspaces (Dec 31). | Agents run on any machine, and Postgres is what all of them reach. The agents need no Slack token, and Claude opens images and PDFs from disk. | A cloud bucket (one more thing to set up)<br>Agents fetch files with Slack's token (they would get to read everything the app can) |
 | <a name="d92"></a>D92 | [R31](requirements.md#r31), [R67](requirements.md#r67), [R69](requirements.md#r69), [R70](requirements.md#r70) | Look up what the Slack app may do when `vd slack` starts, and leave out what needs a newer app (Dec 31). | Updating VD should not break a Slack app that a person has to update by hand. | Refuse to start until the app is updated (rejected) |
 | <a name="d93"></a>D93 | [R40](requirements.md#r40), [R51](requirements.md#r51) | VD waits for its reviewer in every repo of the accounts under `pull_reviews`, and knows the reviewer's checks by its App's ID (Dec 31). After two hours without a pass or any news, or a day while the Claude plan is at its limit, the person merges. | A check's name can be copied by a job of the repo, its App cannot. When the reviewer is down or was not given a repo, nothing is merged without it, and no pull request waits for it forever. | Wait only for checks that GitHub shows (VD could merge before the first one)<br>A list of reviewed repos in project.yaml (a second place to keep in step with GitHub) |
+| <a name="d94"></a>D94 | [R71](requirements.md#r71) | Let an agent attach files from its workspace to a message, and save them with the message in Postgres (Dec 31). | `vd slack` runs on another machine than the agent, whose workspace is gone soon after. The files survive a restart like the message does. Agents need no Slack token. | Agents upload with Slack's own tools (each would need the token)<br>Links to files in the repo (a screenshot does not belong in the code) |
+| <a name="d95"></a>D95 | [R72](requirements.md#r72) | Answer "status" with code, from the records (Dec 31). | It is right at once, also while every agent is busy or the plan's limit is reached, and it costs nothing. Only a message that says just that counts, so a request that contains the word goes to the manager. | Ask the manager (a turn that costs money, and it knows only its own request)<br>A Slack slash command (it does not work in threads) |
+| <a name="d96"></a>D96 | [R73](requirements.md#r73) | Pass a change on as a new message with the old and the new text (Dec 31). | An agent may have acted on the old text already, so it has to know both. | Replace the text in the records (an agent that has read it would never know)<br>Start over with the new text (loses work over a typo) |

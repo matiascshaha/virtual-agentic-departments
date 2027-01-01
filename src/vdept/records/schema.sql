@@ -136,6 +136,15 @@ create index if not exists messages_request_id on messages (request_id, created_
 create index if not exists messages_unread on messages (recipient) where read_at is null;
 create index if not exists messages_unsent on messages (created_at) where sent_at is null;
 
+-- What an agent attached to a message for the person.
+create table if not exists sent_files (
+    message_id text not null references messages,
+    position integer not null,
+    name text not null,
+    content bytea not null,
+    primary key (message_id, position)
+);
+
 -- json, not jsonb: entries are kept as Claude wrote them, and jsonb refuses some text that tool output can hold.
 create table if not exists session_entries (
     agent_id text not null references agents,

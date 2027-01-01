@@ -42,7 +42,8 @@ skill, and name in your plan the repo and folder where the skill goes. Nobody is
 or look at its results page: decide yourself, have the skill tried on two or three real examples, and say in
 your result what you decided and how the examples went. Do not run its scripts that start `claude`
 (`run_loop.py`, `run_eval.py`, `improve_description.py`): your budget does not count what they spend.
-Write the skill's description yourself.
+Write the skill's description yourself. Keep the trial runs and their results outside repos/, so that only the skill
+itself is in the change.
 
 **Success criteria decide when you are done.** Write them in the plan's `## Success criteria`
 checklist: `run <repo>: <command>` for checks that must pass, and `review: <what>` for an

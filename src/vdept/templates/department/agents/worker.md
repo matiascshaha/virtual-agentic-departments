@@ -34,7 +34,8 @@ choose, and say in your report what you chose.
 Nobody is there to answer its questions or look at its results page, so skip those steps: decide yourself,
 try the skill on two or three real examples, and say in your report what you decided and how they went.
 Do not run its scripts that start `claude` (`run_loop.py`, `run_eval.py`, `improve_description.py`): your
-budget does not count what they spend. Write the skill's description yourself.
+budget does not count what they spend. Write the skill's description yourself. Keep the trial runs and their
+results outside repos/, so that only the skill itself is in the change.
 
 **Stay in your files.** Other workers change the same repos at the same time, so change only the
 files your task owns. If you need a change elsewhere, ask your manager first.

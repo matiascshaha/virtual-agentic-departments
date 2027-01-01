@@ -11,6 +11,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from ..backends.base import Backend
+from ..channels.terminal import HELLO
 from ..department.config import Project
 from ..messages.naming import Names
 from ..records.base import PERSON, Message, Records
@@ -50,6 +51,8 @@ async def tell_limit_reached(project: Project, backend: Backend, names: Names) -
     if await records.get_message(notice_id):
         return
     for request in (await records.overview()).requests:
+        if request.id.startswith(HELLO):
+            continue  # its first message is a greeting, not this
         if request.by_itself and request.status not in ("done", "stopped") and await records.conversation(request.id):
             text = (
                 f"Today's limit is reached: ${await records.spent_today(limit.time_zone):.2f} of ${limit.usd:.2f}. Work that VD started "

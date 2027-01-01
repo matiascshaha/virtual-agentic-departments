@@ -82,6 +82,11 @@ class Runtime:
         folder = self.skills_dir and self.skills_dir / agent
         return folder if folder and folder.is_dir() else None
 
+    async def as_asked(self, agent: AgentSpec, request_id: str) -> AgentSpec:
+        """The agent, with the model that a person asked for in this request (R74). A code review keeps the agent's own."""
+        model = await self.records.model(request_id)
+        return agent.model_copy(update={"header": agent.header.model_copy(update={"model": model})}) if model else agent
+
     async def send(self, subject: str, env: Envelope) -> None:
         await self.backend.bus.publish(subject, env.to_bytes())
 
@@ -112,13 +117,15 @@ class Runtime:
             reply_to=agent.id,
             payload={"summary": task.result, "name": agent.name, **{k: v for k, v in task.details.items() if k in ("failure", "routed")}},
         )
+        if "failure" not in task.details:  # VD wrote that one itself
+            env.payload["model"] = task.details.get("model", "")
         if agent.manager_id is None:
             await self.send(self.names.humans_outbox, env)
             return
         manager = await self.records.get_agent(agent.manager_id)
         await self.send_to_agent(manager.id, env.model_copy(update={"to": manager.role}))
 
-    async def results(self, me: Agent, task: Task, status: str, summary: str, merged: Sequence[str] = ()) -> list[Message]:
+    async def results(self, me: Agent, task: Task, status: str, summary: str, merged: Sequence[str] = (), model: str = "") -> list[Message]:
         """Who hears the result of a task that came as a message: whoever waits for the answer, and the agent's manager if the
         result changed main, or if nobody else would hear that it failed. The news about a pull request goes to it by itself."""
         waiting, manager = task.details.get("answer_to"), await self.records.get_agent(me.manager_id or "")
@@ -126,7 +133,7 @@ class Runtime:
             return []  # report_back tells the person
         asked_by = {PERSON: "the person", GITHUB: "GitHub"}.get(task.details["from"], task.details["from"])
         result = f'{status.capitalize()} with what {asked_by} wrote ("{task.instructions[:200]}"):\n\n{summary}'
-        told = [Message(me.request_id, me.id, waiting, summary if waiting == PERSON else result)] if waiting else []
+        told = [Message(me.request_id, me.id, waiting, summary if waiting == PERSON else result, model=model)] if waiting else []
         if manager and manager.id != waiting and (merged or (status == "blocked" and not waiting)):
             told.append(Message(me.request_id, me.id, manager.id, result))
         return told
@@ -176,6 +183,7 @@ class Turn:
     repos: dict[str, Git]
     context: Git | None
     task: Task | None = None  # a worker's
+    model: str = ""  # of its last run
     start: dict[str, str] = field(default_factory=dict)  # a worker's: the commit each repo was at before the task
     kept: dict[str, tuple[str, str]] = field(default_factory=dict)  # a worker's: what the last copy of each repo has (unpushed.py)
     outcome: Outcome | None = None
@@ -199,6 +207,7 @@ async def run_agent(turn: Turn, request: HarnessRequest, task_id: str | None) ->
     run = Run(turn.agent.name, turn.agent.version, rt.copy_id, turn.me.id, task_id, **limits)
     await rt.records.start_run(run, turn.lock)
     turn.runs.append(run)
+    turn.model = request.agent.header.model
     result = await rt.harness.run(request)
     turn.runs.remove(run)
     if result.is_error:

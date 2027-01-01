@@ -12,6 +12,7 @@ from test_flow import running
 from test_slack import connected, workspace  # noqa: F401  a fixture
 from typer.testing import CliRunner
 
+from vdept.channels.terminal import send_request
 from vdept.cli import app
 from vdept.department.validate import validate
 from vdept.runtime import schedules
@@ -99,6 +100,20 @@ async def test_nothing_starts_while_the_last_one_is_open_and_a_missed_night_is_m
     await finish(rt, "req-maintenance-2026-12-26")
     await due(rt)
     assert len(await requests(rt)) == 2, "today's is done"
+
+
+async def test_nothing_starts_while_the_one_that_started_fresh_is_open(department, clock, backend):
+    schedule(department, NIGHTLY | {"slack_channel": "C7"}, channels=[{"adapter": "slack", "target": "manager"}])
+    rt, _ = make_runtime(department, {}, backend=backend)
+    clock("2026-12-23T02:00-05:00")
+    [first] = await due(rt)
+    await rt.records.set_conversation(first, "slack:T1:C7:1.0")
+    await rt.records.stop(first, rt.registry.managers())
+    await send_request(rt.backend, rt.names, "manager", "Again", "slack", "slack:T1:C7:1.0", "req-restart-c7-1", instead_of=first)
+    clock("2026-12-24T02:00-05:00")
+    assert await due(rt) == []
+    await finish(rt, "req-restart-c7-1")
+    assert await due(rt) == ["req-maintenance-2026-12-24"]
 
 
 async def test_its_thread_in_slack_works_like_any_other(department, clock, backend, workspace):  # noqa: F811

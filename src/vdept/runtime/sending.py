@@ -20,6 +20,8 @@ NOTICE_RETRY_DELAYS = (0.5, 2.0, 5.0)
 
 log = logging.getLogger("vdept")
 
+OUTAGE = "msg-outage-"  # how the id of a notice begins that says that work cannot go on right now
+
 
 async def send_task(backend: Backend, names: Names, task: Task) -> None:
     """Tell the role's machines that a saved task is waiting."""
@@ -47,7 +49,7 @@ async def send_message(backend: Backend, names: Names, managers: Collection[str]
         env = Envelope(type="message.new", agent_id=recipient.id, to=recipient.role, reply_to=sender and sender.id, **common)
         await send_to_agent(backend, names, managers, recipient.id, env)
     else:
-        payload = {"text": message.text, "expects_reply": message.expects_reply, "options": message.options}
+        payload = {"text": message.text, "expects_reply": message.expects_reply, "options": message.options, "model": message.model}
         if message.files:
             payload["files"] = [file.name for file in message.files]  # their content is in the records
         env = Envelope(type="human.question", to="human", reply_to=sender.id, payload=payload, **common)

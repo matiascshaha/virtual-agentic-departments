@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
 from typing import Any, Literal
@@ -16,6 +16,7 @@ from .github_app import TOKEN_FILE, new_repo
 GITHUB_URL = re.compile(r"^(?:(?:https?|ssh)://)?(?:[^@/]+@)?(?:www\.)?github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.IGNORECASE)
 TIMEOUT_SECONDS = 120
 WRITERS = {"OWNER", "MEMBER", "COLLABORATOR"}
+UNREAD = "more than 100 checks"  # stands for those that were not read
 PASSING = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 WAITING = {"PENDING", "EXPECTED"}
 ACTIVITY = """
@@ -133,6 +134,7 @@ class PullActivity:
     running: list[str]
     passing: list[str]
     verdicts: dict[str, Verdict]  # the reviewer's checks, which are not in the three lists
+    approvals: list[tuple[str, str]] = field(default_factory=list)  # the review's id and who approved
 
 
 @dataclass(frozen=True)
@@ -263,7 +265,7 @@ async def read_activity(repo: str, number: int, reviewer_app: int | None = None)
     contexts = (commit["statusCheckRollup"] or {}).get("contexts") or {"nodes": [], "pageInfo": {"hasNextPage": False}}
     from_reviewer = [node for node in contexts["nodes"] if reviewer_app and _app_id(node) == reviewer_app]
     checks = _checks([node for node in contexts["nodes"] if node not in from_reviewer])
-    unread = ["more than 100 checks"] if contexts["pageInfo"]["hasNextPage"] else []
+    unread = [UNREAD] if contexts["pageInfo"]["hasNextPage"] else []
     threads = [_thread(node, is_public) for page in pages for node in page["reviewThreads"]["nodes"]]
     return PullActivity(
         status=pages[0]["state"].lower(),
@@ -277,6 +279,11 @@ async def read_activity(repo: str, number: int, reviewer_app: int | None = None)
         running=sorted(name for name, state in checks.items() if state in WAITING) + unread,
         passing=sorted(name for name, state in checks.items() if state in PASSING),
         verdicts=_verdicts(from_reviewer),
+        approvals=[
+            (node["id"], _comment(node).author)
+            for node in pages[0]["reviews"]["nodes"]
+            if node["state"] == "APPROVED" and (not is_public or _is_trusted(node))
+        ],
     )
 
 

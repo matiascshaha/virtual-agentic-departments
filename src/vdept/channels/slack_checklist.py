@@ -96,6 +96,11 @@ def of(overview: Overview, project: str, before: list[str], has_question: bool) 
     return Checklist(state, project, shown, links, overview.paused_for)
 
 
+def is_one(text: str, project: str) -> bool:
+    """Whether a message of ours is a checklist, by the text that goes with it."""
+    return bool(re.match(rf"(?:{'|'.join(TITLES.values())}|Paused, tries again in [^:]+): {re.escape(project)}(?:,|$)", text))
+
+
 def _owns(member: Member, step: Step) -> bool:
     agent = member.agent
     return bool(re.search(rf"(?<![\w-]){re.escape(agent.id)}(?![\w-])", step.owner)) or bool(

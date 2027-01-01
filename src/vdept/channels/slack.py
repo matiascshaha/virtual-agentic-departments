@@ -652,7 +652,8 @@ class SlackChannel:
                 blocks.append({"type": "markdown", "text": part})
                 blocks += [{"type": "actions", "elements": buttons}] if buttons and is_last else []
                 blocks += [{"type": "context", "elements": [{"type": "mrkdwn", "text": footer}]}] if footer and is_last else []
-                content = {"text": f"{tag} {part}".strip()[:MOST_FALLBACK], "blocks": blocks}
+                said = f"{tag} {part}".strip()
+                content = {"text": said[:MOST_FALLBACK] + (slack_threads.MORE if len(said) > MOST_FALLBACK else ""), "blocks": blocks}
             posted = await self.web.chat_postMessage(channel=channel, thread_ts=thread, unfurl_links=False, **content)
             thread = thread or posted["ts"]
         return thread

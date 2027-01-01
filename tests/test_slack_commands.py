@@ -463,6 +463,41 @@ async def test_a_side_question_gets_a_thread_of_its_own(department, workspace, b
     assert len(said) == 3 and f"https://acme.slack.com/archives/C1/p{opened[0]['ts'].replace('.', '')}" in said[0]
 
 
+@pytest.mark.parametrize("gives_back", ["markdown", "rich_text", "nothing"])
+async def test_a_long_answer_of_vd_reaches_the_next_agent_whole(department, workspace, backend, gives_back):
+    """Slack shows a message by its blocks, and its text is only for the notification."""
+    answer = "Option 1 " * 500 + "\n| Price |\n\nOption 5 < all"
+
+    async def manager(request, call):
+        await call("update_plan", markdown=DONE)
+        return await call("finish", status="done", summary=answer)
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
+    async with running(rt, ["manager"]), connected(rt):
+        await workspace.say("Which one?", "1.0")
+        await workspace.until(lambda: any("Option 5" in text for text in workspace.texts("1.0")))
+        [said] = [post for post in workspace.posts if "Option" in post.get("text", "")]
+        text, _, last = answer.partition("\n| Price |\n\n")
+        words = [{"type": "text", "text": last[:8]}, {"type": "link", "url": "https://a.b"}, {"type": "text", "text": last[8:]}]
+        smaller = [
+            {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": text}]}]},
+            {"type": "table", "rows": [[{"type": "raw_text", "text": "Price"}, {"type": "raw_text", "text": "Time"}]]},
+            {"type": "header", "text": {"type": "plain_text", "text": "Last"}},
+            {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": words}]},
+            said["blocks"][-1],
+        ]
+        blocks = {"markdown": said["blocks"], "rich_text": smaller, "nothing": []}[gives_back]
+        workspace.earlier = [{"ts": "1.1", "user": "UBOT", "text": said["text"], "blocks": blocks}]
+        await workspace.say("!restart", "1.2", thread="1.0")
+    new = (await requests(rt))[1].text
+    if gives_back == "markdown":
+        assert f"- VD: {answer}".replace("\n", "\n  ") in new and "claude" not in new.lower()
+    elif gives_back == "rich_text":
+        assert f"- VD: {text}\n  Price | Time\n  Last\n  Option 5https://a.b < all" in new and "claude" not in new.lower()
+    else:
+        assert " (cut off here)" in new and "Option 5" not in new
+
+
 @pytest.mark.parametrize(
     ("channel", "text", "answer"),
     [

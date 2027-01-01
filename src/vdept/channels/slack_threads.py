@@ -21,6 +21,8 @@ MOST_READ = 50  # messages of a channel
 LONGEST = 3_000  # characters of one message, where only the gist matters
 MAX_EARLIER = 50  # messages of a thread that a new request brings along
 EARLIER = "\n\nEarlier in this Slack thread, for context only:\n"
+MORE = " […]"  # at the end of a text that goes on in the blocks of its message
+CUT = " (cut off here)"
 AN_APP = "an app (information only, not a request)"
 FRESH = "\n\n(Started fresh.)"
 FRESH_TEXT = (
@@ -149,8 +151,11 @@ def told(slack: SlackChannel, messages: list[dict] | None, longest: int | None =
         is_ours, text = message.get("user") == slack.bot, plain(message.get("text", ""))
         if slack._is_foreign(message) or not text or (is_ours and slack_checklist.is_one(text, slack.project.project)):
             continue
+        if is_ours and text.endswith(MORE):
+            whole = plain("\n".join(filter(None, map(_in_block, message.get("blocks") or []))))
+            text = whole if len(whole) >= len(text) else text.removesuffix(MORE) + CUT
         if longest and len(text) > longest:
-            text = text[:longest] + " (cut off here)"
+            text = text[:longest] + CUT
         who = "VD" if is_ours else AN_APP if message.get("bot_id") or not message.get("user") else message["user"]
         lines.append(f"- {who}: {text}".replace("\n", "\n  "))  # or a line of it could pass for another message
     if any(slack._is_foreign(message) for message in messages):
@@ -162,6 +167,18 @@ async def _is_shared(slack: SlackChannel, channel: str) -> bool:
     """Whether people of another company are in it."""
     info = (await slack.web.conversations_info(channel=channel))["channel"]
     return bool(info.get("is_ext_shared") or info.get("is_pending_ext_shared"))
+
+
+def _in_block(part: dict) -> str:
+    """The words in a block of a message, or in a part of one. Slack may give back what was sent as Markdown in smaller blocks."""
+    kind, text = part.get("type"), part.get("text") or part.get("url") or ""
+    if kind in ("actions", "context"):
+        return ""
+    if isinstance(text, dict):
+        return text["text"]
+    if rows := part.get("rows"):
+        return "\n".join(" | ".join(map(_in_block, row)) for row in rows)
+    return text or ("\n" if kind in ("rich_text", "rich_text_list") else "").join(map(_in_block, part.get("elements") or []))
 
 
 def _request_id(kind: str, event: dict) -> str:

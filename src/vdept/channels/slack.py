@@ -234,7 +234,8 @@ class SlackChannel:
 
     def _picked_before(self, earlier: list[dict] | None) -> Pick | None:
         """The model that someone asked for in a message of its own, before there was a request."""
-        picks = [picked_model(self._typed(message)) for message in earlier or [] if not message.get("bot_id")]
+        said = [message for message in earlier or [] if not message.get("bot_id") and not self._is_foreign(message)]
+        picks = [picked_model(self._typed(message)) for message in said]
         return next((pick for pick in reversed(picks) if pick and not pick.rest and not pick.problem), None)
 
     async def _follow_pull(self, conversation: str, asked: PullAsked, person: str) -> str:
@@ -258,8 +259,11 @@ class SlackChannel:
             return ""
         followed = [one.url for one in await self.backend.records.followed_pulls(conversation)]
         if pull:
-            place = f"/{pull.repo}/pull/{pull.number}".replace("//", "/").lower()
-            followed = [url for url in followed if url.lower().endswith(place)]
+            try:
+                place = address(self.project, pull.repo, pull.number) if pull.repo else f"/pull/{pull.number}"
+            except CannotFollow:
+                return ""
+            followed = [url for url in followed if url.lower().endswith(place.lower())]
         for url in followed:
             await self.backend.records.unfollow_pull(conversation, url)
         return f"I stopped following {', '.join(f'[{name_of(url)}]({url})' for url in followed)}." if followed else ""
@@ -324,11 +328,18 @@ class SlackChannel:
         if await records.get_message(message_id):
             return None  # Slack sent it again
         boss = await records.first_manager(request_id)
-        for agent_id in [message.recipient, boss.id] if message else [boss.id]:
+        for agent_id in [await self._now(message.recipient), boss.id] if message else [boss.id]:
             if not (await records.latest_task(agent_id)).is_finished:  # or it would start a new run over a typo
                 await send_reply(self.backend, self.names, self.managers, agent_id, text, message_id, can_answer=False)
                 break
         return None
+
+    async def _now(self, agent_id: str) -> str:
+        """The agent, or the manager that took its place after a `!restart`: writing to the old one would start it again."""
+        records = self.backend.records
+        request_id = (await records.get_agent(agent_id)).request_id
+        latest = await records.latest_request(await records.conversation(request_id) or "")
+        return agent_id if latest in (None, request_id) else (await records.first_manager(latest)).id
 
     async def _link(self, request_id: str) -> str:
         """The address of a request's thread."""
@@ -391,7 +402,8 @@ class SlackChannel:
             if await self.backend.records.get_message(message_id):
                 return
             text = f'{tapped["option"]}\n\n(They tapped this under your question: "{first_line(tapped["question"], 300)}")'
-            agent, _ = await send_reply(self.backend, self.names, self.managers, tapped["agent"], text, message_id)
+            to = await self._now(tapped["agent"])
+            agent, _ = await send_reply(self.backend, self.names, self.managers, to, text, message_id)
             await self.follow(agent.request_id, {"user": user})
         chose = {
             "type": "context",

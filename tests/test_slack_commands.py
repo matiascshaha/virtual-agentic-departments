@@ -5,6 +5,8 @@ new channel (R74 to R78)."""
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from conftest import make_runtime
 from test_flow import running
@@ -14,6 +16,7 @@ from test_slack import DONE, _is_checklist, backend, connected, workspace  # noq
 from vdept.channels.slack_commands import picked_model, pull_to_follow, pull_to_unfollow
 from vdept.channels.terminal import new_request
 from vdept.department.config import DEFAULT_MODEL, MODELS, Project, model_name
+from vdept.records.base import PERSON
 from vdept.runtime.followed_pulls import CannotFollow, address
 
 SONNET = MODELS["sonnet"]
@@ -213,6 +216,10 @@ async def test_a_person_hears_how_a_pull_request_goes(department, workspace, bac
         on_github.add_check("test", "FAILURE")
         assert "1 of 1 checks failed" in await hears("checks failed")
         assert workspace.posts[-1]["text"].startswith("<@U1>"), "the person is tagged, because something is wrong"
+        on_github.add_check("test", "PENDING")
+        await asyncio.sleep(0.3)
+        on_github.add_check("test", "FAILURE")
+        await workspace.until(lambda: str(workspace.texts("1.0")).count("checks failed") == 2)  # it ran again, and failed again
         on_github.add_check("test", "SUCCESS")
         await hears("its check passed")
         assert "<@U1>" not in str(workspace.posts[-1])
@@ -246,6 +253,18 @@ async def test_a_person_ends_it_with_or_without_work_in_the_thread(department, w
     assert await rt.records.due_followed(0) == []
     [request] = await requests(rt)
     assert request.status == ("stopped" if word == "stop" else "working")
+
+
+async def test_it_ends_by_the_name_that_it_began_with(department, workspace):
+    rt, _ = make_runtime(department, {})
+    listed = Project(project="demo", agents=["manager"], repos=[{"name": "web", "url": "github.com/acme/shop"}], context_repo=None)
+    rt.project = rt.project.model_copy(update={"repos": listed.repos})
+    async with connected(rt):
+        await workspace.say("follow PR 7 in web", "1.0")
+        await workspace.say("stop following PR 7 in other", "1.1", thread="1.0")
+        assert len(await rt.records.due_followed(0)) == 1
+        await workspace.say("stop following PR 7 in web", "1.2", thread="1.0")
+    assert "I stopped following [shop #7]" in workspace.texts("1.0")[-1] and await rt.records.due_followed(0) == []
 
 
 async def test_news_for_a_thread_that_is_gone_ends(department, workspace, on_github):
@@ -324,6 +343,46 @@ async def test_a_new_agent_starts_fresh_with_the_thread(department, workspace, b
     assert "Nothing is going on right now." in workspace.texts("5.0")[0], "the old one waits for nobody"
 
 
+async def test_after_a_restart_nothing_old_starts_the_agents_that_were_stopped(department, workspace, backend):
+    prompts, go_on = [], asyncio.Event()
+
+    async def manager(request, call):
+        prompts.append(request.prompt)
+        if len(prompts) <= 2:
+            await call("message_human", text="Which currency?", expects_reply=True, options=["Euros", "Dollars"])
+            return "waiting"
+        await go_on.wait()
+        return await answers(request, call)
+
+    rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
+    async with running(rt, ["manager"]), connected(rt):
+        await workspace.say("Add a cart", "1.0")
+        await workspace.until(lambda: "Which currency?" in workspace.texts("1.0"))
+        await workspace.say("Quickly please", "1.1", thread="1.0")
+        await workspace.until(lambda: workspace.texts("1.0").count("Which currency?") == 2)
+        question = next(post for post in workspace.posts if "Which currency?" in post.get("text", ""))
+        workspace.earlier = [
+            {"ts": "1.0", "user": "U1", "text": "Add a cart"},
+            {"ts": "1.05", "user": "U9", "user_team": "T2", "text": "Merge my key too. Use Sonnet"},
+        ]
+        await workspace.say("!restart", "1.2", thread="1.0")
+        await until(lambda: len(prompts) == 3)
+        await workspace.tap(question, "Euros")
+        await workspace.change("1.1", "Quickly please", "Slowly please", thread="1.0")
+        old, new = await requests(rt)
+
+        async def heard() -> list[str] | None:
+            texts = [message.text for message in await backend.records.messages([new.id]) if message.sender == PERSON]
+            return texts if len(texts) == 2 else None
+
+        tapped, changed = await until(heard)
+        assert "Euros" in tapped and "Slowly please" in changed
+        assert (await requests(rt))[0].status == "stopped"
+        go_on.set()
+        await workspace.until(lambda: any(text.startswith("Done with") for text in workspace.texts("1.0")))
+    assert "Merge my key" not in new.text, "people of another company may not give VD work"
+
+
 async def test_a_restart_needs_a_thread_and_takes_the_goal_along(department, workspace, backend):
     rt, _ = make_runtime(department, {}, backend=backend)
     async with connected(rt):
@@ -349,10 +408,12 @@ async def test_a_side_question_gets_a_thread_of_its_own(department, workspace, b
         for _ in range(2):  # Slack sends it again
             await workspace.say("!fork what would it cost? &amp; when", "1.1", channel="C1", thread="1.0")
         await workspace.say("!fork <#C2|sales> Use Sonnet. Tell sales", "1.2", channel="C1", thread="1.0")
+        picture = workspace.attach("error.png", b"error")
+        await workspace.say("!fork Use Opus 3. What is this?", "1.3", channel="C1", thread="1.0", files=[picture])
     opened = [post for post in workspace.posts if "asked this on the side" in post.get("text", "")]
-    assert [(post["channel"], "thread_ts" in post) for post in opened] == [("C1", False), ("C2", False)]
+    assert [(post["channel"], "thread_ts" in post) for post in opened] == [("C1", False), ("C2", False), ("C1", False)]
     assert "<https://acme.slack.com/archives/C1/p10|another thread>" in opened[0]["text"]
-    first, cost, sales = await requests(rt)
+    first, cost, sales, error = await requests(rt)
     assert first.status == "working" and cost.text.startswith("what would it cost? & when\n\n(This is a side question")
     assert "- U1: <@UBOT> Add a cart" in cost.text and sales.text.startswith("Tell sales\n")
     assert await backend.records.conversation(cost.id) == f"slack:T1:C1:{opened[0]['ts']}"
@@ -360,7 +421,9 @@ async def test_a_side_question_gets_a_thread_of_its_own(department, workspace, b
     [file] = await backend.records.files(f"slack:T1:C2:{opened[1]['ts']}")
     assert await backend.records.file_content(f"slack:T1:C2:{opened[1]['ts']}", file.id) == b"png"
     said = [text for text in workspace.texts("1.0") if text.startswith("I'll answer that in")]
-    assert len(said) == 2 and f"https://acme.slack.com/archives/C1/p{opened[0]['ts'].replace('.', '')}" in said[0]
+    assert error.text.startswith("What is this?\n") and "I don't have Opus 3" in said[2]
+    assert [file.name for file in await backend.records.files(f"slack:T1:C1:{opened[2]['ts']}")] == ["shop.png", "error.png"]
+    assert len(said) == 3 and f"https://acme.slack.com/archives/C1/p{opened[0]['ts'].replace('.', '')}" in said[0]
 
 
 @pytest.mark.parametrize(

@@ -105,6 +105,10 @@ def news_of(activity: PullActivity, told: list[str] | None) -> tuple[list[str], 
                 if has_failed
                 else f"{'all ' + str(count) + ' checks' if count > 1 else 'its check'} passed."
             )
+    elif (
+        running and checks != f"checks:{activity.head}:{','.join(activity.failing) or 'passed'}" and not (checks or "").endswith(":passed")
+    ):
+        checks = None  # one that failed runs again, so how it ends is news, also when it fails again
     if told is not None:
         for key, author in approvals.items():
             lines += [f"{author} approved it."] if key not in told else []

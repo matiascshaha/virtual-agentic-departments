@@ -97,6 +97,7 @@ async def fork(slack: SlackChannel, event: dict, thread: str, old: str | None) -
     for file in files:
         file.content = await records.file_content(before, file.id)
     await records.save_files(conversation, files)
+    problem = await slack._keep_files(conversation, event.get("files") or [])
     what = plain(what)
     pick = picked_model(what)
     model = pick.model if pick and not pick.problem else await records.model(old)
@@ -104,7 +105,7 @@ async def fork(slack: SlackChannel, event: dict, thread: str, old: str | None) -
     await send_request(slack.backend, slack.names, slack.target, text, "slack", conversation, request_id, model=model)
     await slack.follow(request_id, {"user": event["user"]})
     place = f"[a thread of its own]({slack.link_to(channel, opened)})" if slack.address else "a thread of its own"
-    return f"I'll answer that in {place}. Here it goes on as before."
+    return " ".join(filter(None, [f"I'll answer that in {place}. Here it goes on as before.", pick and pick.problem, problem]))
 
 
 async def say_hello(slack: SlackChannel, event: dict) -> None:
@@ -134,11 +135,13 @@ def is_hello(request_id: str) -> bool:
 
 
 def told(slack: SlackChannel, messages: list[dict] | None) -> str:
-    """What was said, for an agent, without our checklists."""
+    """What was said, for an agent, without our checklists, and without people of another company: they may not give VD work."""
     if messages is None:
         return "(Slack did not let VD read it.)"
     lines = []
     for message in messages:
+        if slack._is_foreign(message):
+            continue
         is_ours, text = message.get("user") == slack.bot, plain(message.get("text", ""))
         if text and not (is_ours and slack_checklist.is_one(text, slack.project.project)):
             lines.append(f"- {'VD' if is_ours else message.get('user', 'an app')}: {text[:LONGEST]}")

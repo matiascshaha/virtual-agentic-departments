@@ -20,6 +20,8 @@ NOTICE_RETRY_DELAYS = (0.5, 2.0, 5.0)
 
 log = logging.getLogger("vdept")
 
+OUTAGE = "msg-outage-"  # how the id of a notice begins that says that work cannot go on right now
+
 
 async def send_task(backend: Backend, names: Names, task: Task) -> None:
     """Tell the role's machines that a saved task is waiting."""

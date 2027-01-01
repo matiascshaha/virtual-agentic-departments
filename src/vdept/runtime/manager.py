@@ -32,7 +32,7 @@ from .plan import DECISIONS, REQUIREMENTS, plan_path, push_context, skeleton
 from .pull_news import watch_pulls
 from .pull_requests import open_pulls, push_unfinished
 from .repos import checkout_repos, merged_commits, refresh
-from .sending import send_unsent, tell_person_once
+from .sending import OUTAGE, send_unsent, tell_person_once
 from .shared import UNWATCHED, Runtime, Turn, log, system_prompt
 from .stopping import Stopped, end_run, until_stopped
 from .stopping import words as about_stop
@@ -431,7 +431,7 @@ class ManagerAtWork:
             return False
         if slow_tries == 1:
             text = f"This work cannot go on right now: {error}\n\nNothing is lost. VD tries again every 15 minutes, for two hours."
-            notice = Message(me.request_id, me.id, PERSON, text, id=f"msg-outage-{env.id}")
+            notice = Message(me.request_id, me.id, PERSON, text, id=f"{OUTAGE}{env.id}")
             await tell_person_once(self.rt.backend, self.rt.names, notice)
         return True
 

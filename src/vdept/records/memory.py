@@ -120,9 +120,12 @@ class MemoryRecords:
         self._models[manager.request_id] = model
         if conversation:
             await self.set_conversation(manager.request_id, conversation)
-        for goal in self._goals:
-            if instead_of and goal.request_id == instead_of:
-                goal.request_id = manager.request_id
+        if instead_of:
+            for tracked in (*self._goals, *(failure for failure, _ in self._main_failures)):
+                if tracked.request_id == instead_of:
+                    tracked.request_id = manager.request_id
+            self._requests[manager.request_id].by_itself = self._requests[instead_of].by_itself
+            self._asked[manager.request_id] = datetime.now(UTC)
         self._add(manager, task)
         return True
 

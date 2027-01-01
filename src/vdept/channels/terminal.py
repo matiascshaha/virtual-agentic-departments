@@ -18,6 +18,8 @@ from ..messages.naming import Names, token
 from ..records.base import PERSON, Agent, Message, Task, note_id
 from ..runtime.sending import send_saved
 
+HELLO = "req-hello-"  # how a request begins that greets a channel (R78). The channel follows, so there is one for each
+
 
 class NoSuchAgent(Exception):
     pass
@@ -41,7 +43,8 @@ async def send_request(
     instead_of: str | None = None,
 ) -> str:
     """Start a request. With the id of one that already started, nothing happens. ``by_itself``: nobody asked for it right now, so
-    it waits when the daily limit is reached (R62). ``instead_of``: the request that it replaces."""
+    it waits when the daily limit is reached (R62). ``instead_of``: the request that it replaces, because
+    a person asked for that. What kept an eye on the old one then looks at this one, and it counts as started by itself if that did."""
     manager, task = new_request(target, text, channel, request_id)
     if await backend.records.create_request(text, manager, task, conversation, by_itself, model, instead_of):
         await send_saved(backend, names, (), task)

@@ -11,7 +11,7 @@ import re
 from dataclasses import replace
 
 from ..department.config import Project
-from ..github import FROM_US, GitHubError, PullActivity, github_name, is_in, read_activity
+from ..github import FROM_US, UNREAD, GitHubError, PullActivity, github_name, is_in, read_activity
 from ..messages.envelope import Envelope
 from ..records.base import GITHUB, FollowedPull
 from ..records.describe import first_line
@@ -95,15 +95,19 @@ def news_of(activity: PullActivity, told: list[str] | None) -> tuple[list[str], 
     approvals = dict(activity.approvals)
     checks_before = next((key for key in told or [] if key.startswith("checks:")), None)
     checks, lines, has_failed = checks_before, [], False
-    running = [name for name in activity.running if not name.endswith(f"/ {APPROVAL}")]  # the reviewer's, which waits for a person
+    waits = f"/ {APPROVAL}"  # the reviewer's check, which waits for a person
+    running = [name for name in activity.running if name != UNREAD and not name.endswith(waits)]
     if (activity.failing or activity.passing) and not running:
         checks = f"checks:{activity.head}:{','.join(activity.failing) or 'passed'}"
         if checks != checks_before:
             has_failed, count = bool(activity.failing), len(activity.failing) + len(activity.passing)
             lines.append(
-                f"{len(activity.failing)} of {count} checks failed: {', '.join(activity.failing)}."
-                if has_failed
-                else f"{'all ' + str(count) + ' checks' if count > 1 else 'its check'} passed."
+                (
+                    f"{len(activity.failing)} of {count} checks failed: {', '.join(activity.failing)}."
+                    if has_failed
+                    else f"{'all ' + str(count) + ' checks' if count > 1 else 'its check'} passed."
+                )
+                + (" It has more checks, which I cannot see." if UNREAD in activity.running else "")
             )
     elif (
         running and checks != f"checks:{activity.head}:{','.join(activity.failing) or 'passed'}" and not (checks or "").endswith(":passed")

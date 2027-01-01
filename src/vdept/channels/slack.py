@@ -33,6 +33,7 @@ from ..records.base import FollowedPull, Request
 from ..records.describe import first_line
 from ..runtime.backlog import unanswered
 from ..runtime.followed_pulls import CannotFollow, address, name_of
+from ..runtime.sending import OUTAGE
 from . import at_a_glance, slack_checklist, slack_threads
 from .backlog import BacklogCommands, after_the_word, parse
 from .slack_commands import FORK, RESTART, Pick, PullAsked, is_about_models, picked_model, plain, pull_to_follow, pull_to_unfollow
@@ -587,8 +588,10 @@ class SlackChannel:
         is_hello = not thread and slack_threads.is_hello(env.request_id)
         if is_hello and env.payload.get("failure"):
             return log.error("slack: could not say hello in %s: %s", channel, env.payload.get("summary"))
+        if is_hello and (env.message_id or "").startswith(OUTAGE):
+            return log.warning("slack: the greeting in %s has to wait: %s", channel, text)
         if is_hello and text:  # the greeting itself opens the thread
-            thread = await self.post(channel, None, text, footer=footer)
+            thread = await self.post(channel, None, text, buttons=buttons, footer=footer)
             await self._has_opened(channel, thread, env.request_id)
         else:
             thread = thread or await self._open_thread(channel, env.request_id)

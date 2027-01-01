@@ -12,12 +12,11 @@ from slack_sdk.errors import SlackApiError
 from ..records.describe import first_line
 from . import slack_checklist
 from .slack_commands import FORK, picked_model, plain
-from .terminal import send_request
+from .terminal import HELLO, send_request
 
 if TYPE_CHECKING:
     from .slack import SlackChannel
 
-HELLO = "req-hello-"  # then the channel: so VD says hello once in each
 MOST_READ = 50  # messages of a channel
 LONGEST = 3_000  # characters of one message that goes along
 FRESH = "\n\n(Started fresh.)"

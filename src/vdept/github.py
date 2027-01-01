@@ -16,6 +16,7 @@ from .github_app import TOKEN_FILE, new_repo
 GITHUB_URL = re.compile(r"^(?:(?:https?|ssh)://)?(?:[^@/]+@)?(?:www\.)?github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.IGNORECASE)
 TIMEOUT_SECONDS = 120
 WRITERS = {"OWNER", "MEMBER", "COLLABORATOR"}
+UNREAD = "more than 100 checks"  # stands for those that were not read
 PASSING = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 WAITING = {"PENDING", "EXPECTED"}
 ACTIVITY = """
@@ -264,7 +265,7 @@ async def read_activity(repo: str, number: int, reviewer_app: int | None = None)
     contexts = (commit["statusCheckRollup"] or {}).get("contexts") or {"nodes": [], "pageInfo": {"hasNextPage": False}}
     from_reviewer = [node for node in contexts["nodes"] if reviewer_app and _app_id(node) == reviewer_app]
     checks = _checks([node for node in contexts["nodes"] if node not in from_reviewer])
-    unread = ["more than 100 checks"] if contexts["pageInfo"]["hasNextPage"] else []
+    unread = [UNREAD] if contexts["pageInfo"]["hasNextPage"] else []
     threads = [_thread(node, is_public) for page in pages for node in page["reviewThreads"]["nodes"]]
     return PullActivity(
         status=pages[0]["state"].lower(),

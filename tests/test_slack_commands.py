@@ -16,8 +16,11 @@ from test_slack import DONE, _is_checklist, backend, connected, workspace  # noq
 from vdept.channels.slack_commands import picked_model, pull_to_follow, pull_to_unfollow
 from vdept.channels.terminal import new_request
 from vdept.department.config import DEFAULT_MODEL, MODELS, Project, model_name
-from vdept.records.base import PERSON
-from vdept.runtime.followed_pulls import CannotFollow, address
+from vdept.github import UNREAD, PullActivity
+from vdept.records.base import PERSON, Message
+from vdept.runtime.daily_limit import tell_limit_reached
+from vdept.runtime.followed_pulls import CannotFollow, address, news_of
+from vdept.runtime.sending import OUTAGE, tell_person_once
 
 SONNET = MODELS["sonnet"]
 
@@ -255,6 +258,16 @@ async def test_a_person_ends_it_with_or_without_work_in_the_thread(department, w
     assert request.status == ("stopped" if word == "stop" else "working")
 
 
+def test_checks_that_cannot_be_read_are_no_reason_to_be_silent():
+    def news(running, failing=()):
+        activity = PullActivity("open", False, "abc", "main", [], [], False, list(failing), [*running, UNREAD], ["lint"], {})
+        return news_of(activity, [])[0]
+
+    assert news(["test"]) == []
+    assert news([]) == ["its check passed. It has more checks, which I cannot see."]
+    assert news([], ["test"]) == ["1 of 2 checks failed: test. It has more checks, which I cannot see."]
+
+
 async def test_it_ends_by_the_name_that_it_began_with(department, workspace):
     rt, _ = make_runtime(department, {})
     listed = Project(project="demo", agents=["manager"], repos=[{"name": "web", "url": "github.com/acme/shop"}], context_repo=None)
@@ -394,6 +407,8 @@ async def test_a_restart_needs_a_thread_and_takes_the_goal_along(department, wor
         await workspace.say("!restart", "2.1", thread="2.0")
     [goal] = await backend.records.goals()
     assert goal.request_id == "req-restart-d1-2-1", "the list goes on once the new one is done"
+    assert await backend.records.started_by_itself(goal.request_id), "so the daily limit holds it again tomorrow"
+    assert not await backend.records.may_wait(goal.request_id, "UTC"), "but not today, because a person asked"
 
 
 # --- a side question (R77) ---
@@ -475,6 +490,29 @@ async def test_vd_says_hello_once_in_a_channel_it_was_added_to(department, works
         await workspace.until(lambda: "On it" in workspace.texts(hello["ts"]))
     assert "- U1: The cart is broken\n- U2: Yes, since Monday" in prompts[0] and "#shop\nAll about the shop" in prompts[0]
     assert "has joined" not in prompts[0] and len(await requests(rt)) == 1
+
+
+async def test_a_greeting_is_never_about_the_daily_limit_or_an_outage(department, workspace, backend):
+    async def manager(request, call):
+        return await call("message_human", text="Hi! Which one?", expects_reply=True, options=["Cart", "Emails"])
+
+    department.joinpath("project.yaml").open("a").write("\ndaily_limit: {usd: 5, time_zone: UTC}\n")
+    rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
+    workspace.history["C1"] = [{"ts": "0.1", "user": "U1", "text": "The cart is broken"}]
+    async with connected(rt):
+        await workspace.join("C1")
+        rt.project.daily_limit.usd = 0
+        await tell_limit_reached(rt.project, backend, rt.names)
+        rt.project.daily_limit.usd = 5
+        await until(lambda: requests(rt))
+        boss = await backend.records.first_manager("req-hello-c1")
+        notice = Message(boss.request_id, boss.id, PERSON, "This work cannot go on right now", id=f"{OUTAGE}1")
+        await tell_person_once(backend, rt.names, notice)
+        async with running(rt, ["manager"]):
+            await workspace.until(lambda: workspace.posts)
+            [hello] = workspace.posts
+    assert "thread_ts" not in hello and "Hi! Which one?" in hello["text"]
+    assert [e["text"]["text"] for block in hello["blocks"] if block["type"] == "actions" for e in block["elements"]] == ["Cart", "Emails"]
 
 
 async def test_vd_stays_silent_where_another_company_reads_along(department, workspace):

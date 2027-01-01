@@ -113,6 +113,12 @@ class PostgresRecords:
             is_new = await _create_request(db, text, manager, task, conversation, by_itself, model)
             if is_new and instead_of:
                 await db.execute("update goals set request_id = $1 where request_id = $2", manager.request_id, instead_of)
+                await db.execute("update main_failures set request_id = $1 where request_id = $2", manager.request_id, instead_of)
+                await db.execute(
+                    "update requests set by_itself = (select by_itself from requests where id = $2), asked_at = now() where id = $1",
+                    manager.request_id,
+                    instead_of,
+                )
             return is_new
 
     async def set_model(self, request_id: str, model: str | None) -> None:

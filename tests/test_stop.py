@@ -327,6 +327,47 @@ async def test_the_manager_hears_that_the_person_wrote_to_another_agent(departme
     assert "had stopped all work" in prompts[1] and f"They wrote this to agent {worker.id}" in prompts[1] and "Euros, please" in prompts[1]
 
 
+async def test_a_manager_that_was_cut_off_is_not_blocked_once_the_person_writes_to_a_worker(department, backend):
+    started, turns = asyncio.Event(), []
+
+    async def manager(request, call):
+        turns.append(request.prompt)
+        if len(turns) == 1:
+            await call("assign_task", role="worker", task="Build it", name="the builder", repos=["backend"])
+            await started.wait()
+            await forever()
+        if len(turns) == 2:
+            await call("assign_task", role="worker", task="Build it again", name="another", repos=["backend"])
+        return "waiting"
+
+    async def worker(request, call):
+        started.set()
+        await forever()
+
+    rt, _ = make_runtime(department, {"manager": manager, "worker": worker}, backend=backend, insists=False, **FAST)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "Build a shop")
+        await asyncio.wait_for(started.wait(), TIMEOUT)
+        await stop(rt, request_id)
+        boss = await rt.records.first_manager(request_id)
+
+        async def is_cut_off():
+            return (await rt.records.latest_task(boss.id)).result == STOPPED
+
+        await until(is_cut_off)
+        builder = next(m.agent for m in (await rt.records.overview(request_id)).members if m.agent.role == "worker")
+        await write(rt, builder.id, "Go on, in euros")
+
+        async def has_ended_its_turn():
+            members = (await rt.records.overview(request_id)).members
+            return len(turns) == 2 and len(members) == 3 and not await rt.backend.bus.has_messages(rt.names.mailbox(boss.id))
+
+        await until(has_ended_its_turn)
+        status = await rt.records.request_status(request_id)
+        await stop(rt, request_id)  # or the workers would never end
+    assert status == "working"
+
+
 async def test_a_stop_just_before_the_second_try_of_a_lower_manager_loses_nothing(department, backend, monkeypatch):
     tries = []
 

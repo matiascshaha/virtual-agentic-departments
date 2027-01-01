@@ -67,7 +67,7 @@ RUN = """id, agent_id, task_id, role, version, about, machine, started_at, resul
     max_usd::float8 as max_usd, max_seconds::float8 as max_seconds,
     case when result is null or ended_at is not null then extract(epoch from coalesce(ended_at, now()) - started_at)::float8 end as seconds"""
 
-GOAL = "number, text, conversation, request_id"
+GOAL = "number, text, conversation, request_id, source"
 STOPS_AT_LIMIT = "(by_itself and (asked_at is null or asked_at < date_trunc('day', now() at time zone $1) at time zone $1))"
 
 

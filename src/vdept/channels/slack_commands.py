@@ -51,7 +51,8 @@ class Pick:
 
 
 def picked_model(text: str) -> Pick | None:
-    found = PICK.search(text)
+    # A sentence that goes on after the name counts only at the start. Later, it can be about the product: "Use Haiku to answer customers."
+    found = next((one for one in PICK.finditer(text) if one.start() == 0 or not one["goes_on"]), None)
     if found is None:
         return None
     rest = text if found["goes_on"] else f"{text[: found.start()].rstrip()}\n{text[found.end() :].lstrip()}".strip()

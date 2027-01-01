@@ -341,7 +341,7 @@ async def test_a_message_that_is_only_a_file_is_a_request(department, workspace)
         [request] = (await rt.records.overview()).requests
         assert "bug.png" in request.text and workspace.texts("1.0") == []
         await workspace.say("", "2.0", subtype="file_share", files=[workspace.attach("secret.pdf", None)])
-    assert len((await rt.records.overview()).requests) == 1 and "Please write what you need." in workspace.texts("2.0")[0]
+    assert len((await rt.records.overview()).requests) == 1 and "Write here what you need." in workspace.texts("2.0")[0]
 
 
 async def test_files_from_earlier_in_the_thread_and_of_a_goal_come_along(department, workspace):

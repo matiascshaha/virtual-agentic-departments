@@ -153,8 +153,9 @@ class SlackChannel:
         if self._is_foreign(event):
             return "I only take requests from people in this workspace."
         text, attached = self._typed(event), event.get("files") or []
+        write_here = "Write here" if event.get("channel_type") == "im" else "Tag me here and write"  # nothing else is for us yet
         if not text and not attached:
-            return "What would you like the department to do?"
+            return f"What would you like the department to do? {write_here} what you need."
         if at_a_glance.is_status(text):
             if request_id and in_thread:
                 return await at_a_glance.one_request(self.backend, self.project, request_id)
@@ -182,13 +183,13 @@ class SlackChannel:
         if pick and request_id and await self._was_asked_about_models(request_id):
             pick = None  # it is the answer
         if pick and not pick.rest and not attached:
-            return await self._pick(request_id, pick)
+            return await self._pick(request_id, pick, write_here)
         text = pick.rest if pick else text
         if request_id or not is_about_goal:
             await self.react(channel, event["ts"], SEEN)
         note = await self._keep_files(conversation, attached)
         if not text and not await self.backend.records.files(conversation):
-            return f"{note} Please write what you need."
+            return f"{note} {write_here} what you need.".strip()
         text = _with_names(text, attached, note)
         if is_about_goal and request_id is None:
             if goal := await self.backend.records.add_to_goal(conversation, text, f"msg-{channel}-{event['ts']}"):
@@ -200,7 +201,7 @@ class SlackChannel:
             was_for_us = event.get("channel_type") == "im" or mention in opening
             if was_for_us and after_the_word(plain(opening.replace(mention, ""))) is not None:
                 return f"This thread is about the backlog, so nothing started. {self.backlog.help()}"
-            text += _as_context(earlier)
+            text += _as_context(earlier and [message for message in earlier if not self._is_foreign(message)])
             pick = pick or self._picked_before(earlier)
             older = [file for message in earlier or [] if not self._is_foreign(message) for file in message.get("files") or []]
             note = f"{note} {await self._keep_files(conversation, older)}".strip()
@@ -218,13 +219,13 @@ class SlackChannel:
         await self.follow(request_id, event)
         return _joined(pick and pick.problem, note)
 
-    async def _pick(self, request_id: str | None, pick: Pick) -> str:
+    async def _pick(self, request_id: str | None, pick: Pick, write_here: str) -> str:
         """A message that only says which model to use (R74)."""
         if pick.problem:
             return pick.problem
         name = model_name(pick.model) if pick.model else "its usual model"
         if request_id is None:
-            return f"Write here what you need, and I'll use {name} for it." if pick.model else "Write here what you need."
+            return f"{write_here} what you need, and I'll use {name} for it." if pick.model else f"{write_here} what you need."
         await self.backend.records.set_model(request_id, pick.model)
         return f"From the next step on, this thread uses {name}."
 
@@ -697,10 +698,11 @@ def _joined(*parts: str | None) -> str:
 
 
 def _as_context(earlier: list[dict] | None) -> str:
+    """What was said before, for the agent of a new request. `!restart` leaves this part out, and reads the thread again."""
     if earlier is None:
         return "\n\n(This was written in a Slack thread whose earlier messages could not be read.)"
     said = [f"- {message.get('user', 'an app')}: {plain(message.get('text', ''))}" for message in earlier]
-    return "\n\nEarlier in this Slack thread, for context only:\n" + "\n".join(said) if said else ""
+    return slack_threads.EARLIER + "\n".join(said) if said else ""
 
 
 def render(env: Envelope, is_manager: bool, has_buttons: bool = False) -> str:

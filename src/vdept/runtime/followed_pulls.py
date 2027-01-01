@@ -11,7 +11,7 @@ import re
 from dataclasses import replace
 
 from ..department.config import Project
-from ..github import FROM_US, UNREAD, GitHubError, PullActivity, github_name, is_in, read_activity
+from ..github import FROM_US, UNREAD, GitHubError, PullActivity, github_name, is_in, one_line, read_activity
 from ..messages.envelope import Envelope
 from ..records.base import GITHUB, FollowedPull
 from ..records.describe import first_line
@@ -103,7 +103,7 @@ def news_of(activity: PullActivity, told: list[str] | None) -> tuple[list[str], 
             has_failed, count = bool(activity.failing), len(activity.failing) + len(activity.passing)
             lines.append(
                 (
-                    f"{len(activity.failing)} of {count} checks failed: {', '.join(activity.failing)}."
+                    f"{len(activity.failing)} of {count} checks failed: {', '.join(map(_as_code, activity.failing))}."
                     if has_failed
                     else f"{'all ' + str(count) + ' checks' if count > 1 else 'its check'} passed."
                 )
@@ -125,6 +125,11 @@ def news_of(activity: PullActivity, told: list[str] | None) -> tuple[list[str], 
         more = len(comments) - MOST_COMMENTS
         lines += [*comments[:MOST_COMMENTS], *([f"and {more} more comment{'s' if more > 1 else ''} on the code."] if more > 0 else [])]
     return lines, [*([checks] if checks else []), *approvals, *remarks, *written], has_failed
+
+
+def _as_code(name: str) -> str:
+    """The name of a check can come from anyone's pull request, so a link in it must not work."""
+    return f"`{one_line(name).replace('`', '')}`"
 
 
 def _short(text: str) -> str:

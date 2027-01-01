@@ -390,7 +390,7 @@ class ManagerAtWork:
             return False
 
         # A manager that wrote to the person has told them what it needs, or that it answered: it is their turn.
-        has_stopped = turn.outcome is None and not turn.wrote_to_person and not await has_something_coming(rt, me)
+        has_stopped = turn.outcome is None and not turn.wrote_to_person and not await has_something_coming(rt, me, env.message_id)
         still_asks = task.status == "blocked" and "failure" not in task.details and not _answers(message, me)
         if has_stopped and count(env) == MOST_WAKE_UPS:
             async with heartbeat(rt, delivery, None):

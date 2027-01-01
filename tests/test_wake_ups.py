@@ -196,3 +196,30 @@ async def test_a_pull_request_that_waits_to_be_merged_lets_the_manager_sleep(dep
         assert woken(turns) == 0
         on_github.merge(pull["number"])
         assert await reports(rt, request_id, 1) == ["ok"]
+
+
+async def test_news_that_is_saved_but_not_sent_yet_wakes_the_manager(department, remotes, on_github, backend, monkeypatch):
+    turns, update_pull = [], backend.records.update_pull
+
+    async def manager(request, call):
+        turns.append(request.prompt)
+        if is_new(request):
+            return await call("assign_task", role="worker", task="Write a.txt", repos=["backend"], name="a", files=["backend/a.txt"])
+        if len(turns) == 2:
+            [pull] = on_github.pulls.values()
+            on_github.close(pull["number"])
+            await until(lambda: backend.records.messages([request_id]))
+            return "It waits for the person"
+        return await finish(call)
+
+    async def save_long_before_it_is_sent(*args):
+        saved = await update_pull(*args)
+        await asyncio.sleep(1 if saved else 0)
+        return saved
+
+    monkeypatch.setattr(backend.records, "update_pull", save_long_before_it_is_sent)
+    rt = department_of(department, manager, a_worker, backend)
+    async with running(rt):
+        request_id = await send_request(rt.backend, rt.names, "manager", "x")
+        assert await reports(rt, request_id, 1) == ["ok"]
+    assert len(turns) == 3 and "was closed without being merged" in turns[2], turns[2]

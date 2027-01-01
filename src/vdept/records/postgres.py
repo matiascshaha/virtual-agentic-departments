@@ -5,6 +5,7 @@ Only the database's clock counts: the clocks of the machines can differ.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -472,6 +473,15 @@ class PostgresRecords:
         return bool(renewed)
 
     async def release(self, lock: Lock) -> None:
+        """It also goes through when the machine is told to stop meanwhile. Otherwise the agent waits until the lock runs out."""
+        releasing = asyncio.create_task(self._release(lock))
+        try:
+            await asyncio.shield(releasing)
+        except asyncio.CancelledError:
+            await releasing
+            raise
+
+    async def _release(self, lock: Lock) -> None:
         with contextlib.suppress(LockLost):
             async with self._holding(lock) as db:
                 await _mark_crashed(db, lock.agent_id)

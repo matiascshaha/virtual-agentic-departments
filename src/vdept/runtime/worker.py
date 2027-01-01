@@ -155,8 +155,10 @@ class WorkerRunner:
         finally:
             shutil.rmtree(workspace, ignore_errors=True)
             if is_mine:  # the mailbox first: once the lock is free, another copy may already be reading it
-                await rt.backend.bus.delete_consumer(rt.names.mailbox(me.id), rt.names.mailbox_consumer(me.id))
-                await records.release(lock)
+                try:
+                    await rt.backend.bus.delete_consumer(rt.names.mailbox(me.id), rt.names.mailbox_consumer(me.id))
+                finally:
+                    await records.release(lock)
 
     async def execute(self, work: Work, workspace: Path) -> tuple[HarnessResult, Outcome | None]:
         rt, header, me, task = self.rt, self.agent.header, work.me, work.task

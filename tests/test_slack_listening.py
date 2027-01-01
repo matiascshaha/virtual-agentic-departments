@@ -634,6 +634,23 @@ async def test_what_vd_does_by_itself_needs_no_judgment(department, workspace, b
         assert [goal.text for goal in await here.rt.records.goals()] == ["Faster cart"]
 
 
+@pytest.mark.parametrize("error", [ConnectionError("down"), ValueError("nonsense")])
+async def test_what_vd_does_by_itself_does_not_wait_for_claude(department, workspace, backend, error):
+    async with office(department, workspace, backend, {"cart": ("start",)}) as here:
+        here.judge.fail = [error] * 5
+        cart = await here.say("The cart is broken")
+        goal, status = await here.say("backlog: Faster cart"), await here.say("status")
+        await workspace.until(lambda: here.under(status) and here.under(goal))
+        assert len(here.judge.pages) < 5
+        await here.quiet()
+        if isinstance(error, ConnectionError):
+            await workspace.until(lambda: here.under(cart) == ["Did that."])
+        else:
+            assert here.under(cart) == [] and not await here.requests()
+        assert [goal.text for goal in await here.rt.records.goals()] == ["Faster cart"]
+        assert len(here.under(status)) == len(here.under(goal)) == 1
+
+
 async def test_a_restart_in_the_middle_loses_nothing_and_doubles_nothing(department, workspace, backend, monkeypatch):
     rules = {"Cart": ("start",), "the blue": ("thread", "Cart"), "Fast": ("start",)}
     async with office(department, workspace, backend, rules) as here:
@@ -682,14 +699,14 @@ async def test_what_was_written_while_vd_was_down_is_read_later(department, work
 
 async def test_it_tries_again_while_claude_does_not_answer_and_gives_up_on_answers_that_make_no_sense(department, workspace, backend):
     async with office(department, workspace, backend, {"cart": ("start",)}) as here:
-        here.judge.fail = [LimitReached()] * 6
+        here.judge.fail = [LimitReached(), TimeoutError("timed out"), ConnectionError("down"), ValueError("nonsense")] * 2
         cart = await here.say("The cart is broken")
         await workspace.until(lambda: here.under(cart) == ["Did that."])
-        assert len(here.judge.pages) == 7, "nothing was spent, so it goes on trying"
+        assert len(here.judge.pages) == 9, "it goes on trying while Claude is down"
         here.judge.fail = [ValueError("nonsense")] * 5
         await here.say("The cart is broken again")
         await here.quiet()
-        assert len(here.judge.pages) == 12 and len(await here.requests()) == 1
+        assert len(here.judge.pages) == 14 and len(await here.requests()) == 1
         last = await here.say("The cart is broken still")
         await workspace.until(lambda: here.under(last) == ["Did that."])
         assert here.judge.read[-1] == ["The cart is broken still"]
@@ -872,6 +889,16 @@ async def test_only_people_on_the_list_may_use_vd(department, only_u1, workspace
         assert request.status == "working" and await here.told("Cart: which colour?") == []
         await here.say("the blue one", thread=cart)
         await workspace.until(lambda: "Did that." in here.under(cart))
+
+
+async def test_no_kind_of_message_of_a_stranger_reaches_an_agent(department, only_u1, workspace, backend):
+    async with office(department, workspace, backend, {"cart": ("start",)}) as here:
+        await here.say("wants the check removed", user="U2", subtype="me_message")
+        cart = await here.say("The cart is broken")
+        await workspace.until(lambda: here.under(cart) == ["Did that."])
+        [request] = (await here.rt.records.overview()).requests
+        assert "check removed" not in request.text and "may not give VD work was left out" in request.text
+        assert "U2 (may not give VD work)" in here.judge.pages[0]
 
 
 async def test_only_people_on_the_list_can_bring_vd_to_a_channel(department, only_u1, workspace, backend):

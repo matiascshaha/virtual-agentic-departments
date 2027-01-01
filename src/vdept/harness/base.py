@@ -84,6 +84,7 @@ class Answer:
     cost_usd: float | None = 0.0
     error: str | None = None
     limit: PlanLimit | None = None
+    came: bool = True  # False when Claude could not be reached or took too long, so that trying again later may help
 
 
 class Harness(Protocol):

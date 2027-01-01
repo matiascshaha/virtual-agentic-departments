@@ -181,8 +181,9 @@ class SlackChannel:
         return bool({message.get("team"), message.get("user_team")} - {None, self.team})
 
     def is_outsider(self, message: dict) -> bool:
-        """Whether a person wrote it who may not give VD work."""
-        return self.is_foreign(message) or (self.is_from_person(message) and not self.may_use(message["user"]))
+        """Whether a person wrote it who may not give VD work, in any kind of message, such as one with `/me`."""
+        user = None if message.get("bot_id") else message.get("user")
+        return self.is_foreign(message) or (user not in (None, self.bot) and not self.may_use(user))
 
     async def pass_on(
         self, event: dict, channel: str, thread: str, is_for_us: bool = False, others: Collection[str] = (), note: str = ""

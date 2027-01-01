@@ -76,14 +76,14 @@ class Task:
 
 @dataclass
 class Run:
-    """One time that Claude was started for an agent, or one review of a pull request (R40)."""
+    """One time that Claude was started for an agent, one review of a pull request (R40), or one look at a Slack channel (R79)."""
 
     role: str
-    version: str  # of the role's file
+    version: str  # of the role's file, or the model that read a channel
     machine: str
-    agent_id: str | None  # None for the reviewer, which is on no request
+    agent_id: str | None  # None for the reviewer and for reading a channel, which are on no request
     task_id: str | None = None  # None when a manager reads a message or a report
-    about: str = ""  # "code review" when it reviews the agent's change (R50), or the pull request that the reviewer looked at
+    about: str = ""  # "code review" of the agent's change (R50), the pull request that the reviewer looked at, or LISTENING
     max_usd: float | None = None  # its limits, to estimate a cost that nobody reported (R62)
     max_seconds: float | None = None
     id: str = field(default_factory=lambda: new_id("run"))

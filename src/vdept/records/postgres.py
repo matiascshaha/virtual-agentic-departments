@@ -811,8 +811,8 @@ class PostgresRecords:
 
     async def add_review(self, run: Run) -> None:
         await self.pool.execute(
-            """insert into runs (id, role, version, about, machine, started_at, ended_at, result, cost_usd, error)
-               values ($1, $2, $3, $4, $5, $6, now(), $7, $8::float8, $9)""",
+            """insert into runs (id, role, version, about, machine, started_at, ended_at, result, cost_usd, error, max_usd, max_seconds)
+               values ($1, $2, $3, $4, $5, $6, now(), $7, $8::float8, $9, $10::float8, $11::float8)""",
             run.id,
             run.role,
             run.version,
@@ -822,6 +822,8 @@ class PostgresRecords:
             run.result,
             run.cost_usd,
             run.error,
+            run.max_usd,
+            run.max_seconds,
         )
 
     async def save_session(self, lock: Lock, part: str, entries: list[dict[str, Any]]) -> None:

@@ -183,14 +183,15 @@ def question(page: str, folder: Path) -> Question:
 async def decide(rt: Runtime, role: str, page: bytes) -> bytes:
     """Answers `vd slack`. It counts toward what the day cost (R62), like every run."""
     if (await rt.records.pause_ends_in() or 0.0) > 0:
-        return _problem("the Claude plan is at its usage limit", was_asked=False)
-    run = Run(role, MODEL, rt.copy_id, None, about=LISTENING, started_at=datetime.now(UTC))
+        return _problem("the Claude plan is at its usage limit", has_answered=False)
+    run = Run(role, MODEL, rt.copy_id, None, about=LISTENING, max_usd=MAX_USD, max_seconds=SECONDS, started_at=datetime.now(UTC))
+    has_answered = False
     try:
         with tempfile.TemporaryDirectory() as folder:
             answer = await rt.harness.ask(question(page.decode(), Path(folder)))
         if answer.limit:
-            return _problem("the Claude plan is at its usage limit", was_asked=False)
-        run.cost_usd, run.error = answer.cost_usd, answer.error or ""
+            return _problem("the Claude plan is at its usage limit", has_answered=False)
+        run.cost_usd, run.error, has_answered = answer.cost_usd, answer.error or "", answer.came
         found = Decisions.model_validate(answer.value) if not answer.error else None
     except ValidationError as e:
         found, run.error = None, f"an answer in the wrong shape: {e}"
@@ -201,8 +202,9 @@ async def decide(rt: Runtime, role: str, page: bytes) -> bytes:
         await rt.records.add_review(run)
     except Exception:
         log.exception("could not save what reading a channel cost")
-    return found.model_dump_json().encode() if found else _problem(run.error, was_asked=True)
+    return found.model_dump_json().encode() if found else _problem(run.error, has_answered)
 
 
-def _problem(why: str, was_asked: bool) -> bytes:
-    return json.dumps({"problem": why, "was_asked": was_asked}).encode()
+def _problem(why: str, has_answered: bool) -> bytes:
+    """``has_answered``: Claude did, but not with something to use. Otherwise it is worth trying for longer."""
+    return json.dumps({"problem": why, "has_answered": has_answered}).encode()

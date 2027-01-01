@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 SETTLE_SECONDS = 4.0  # without a new message, before a place is read
 LONGEST_WAIT = 20.0  # for a place where people go on writing
 LOOK_SECONDS = 0.5
-FIRST_DELAY, MOST_DELAY = 5.0, 300.0  # seconds between tries, while Claude or Slack does not answer
+FIRST_DELAY, MOST_DELAY = 5.0, 900.0  # seconds between tries, while Claude or Slack does not answer
 MOST_TRIES = 5  # to do one thing
 TOO_OLD = 24 * 3600  # seconds: an answer to an older message would only surprise people
 MOST_READ = 100  # messages
@@ -67,7 +67,7 @@ log = logging.getLogger("vdept")
 
 
 class NoDecision(Exception):
-    """The model was asked and gave no answer that can be used. That costs money each time."""
+    """The model answered, and not with something that can be used. That costs money each time."""
 
     until = ""  # the newest message that it was asked about
 
@@ -78,6 +78,7 @@ class Listener:
         self._since: dict[str, float] = {}  # a conversation to when its first unread message came
         self._due: dict[str, float] = {}  # and to when it is read
         self._failed: dict[str, int] = {}  # and to how often that failed in a row
+        self._unusable: dict[str, int] = {}  # and to how many of those were answers that nobody can use
 
     def _at(self, channel: str, thread: str = "") -> str:
         return f"slack:{self.slack.team}:{channel}:{thread}"
@@ -134,6 +135,7 @@ class Listener:
                 try:
                     await self.read(conversation)
                     self._failed.pop(conversation, None)
+                    self._unusable.pop(conversation, None)
                 except Exception as e:
                     delay = await self._failed_to_read(conversation, e)
                 if self._due[conversation] != due:
@@ -153,11 +155,13 @@ class Listener:
             await self.records.stop_listening(conversation)
             return None
         failed = self._failed[conversation] = self._failed.get(conversation, 0) + 1
-        if isinstance(error, NoDecision) and failed >= MOST_TRIES:
+        if isinstance(error, NoDecision):
+            self._unusable[conversation] = self._unusable.get(conversation, 0) + 1
+        if isinstance(error, NoDecision) and self._unusable[conversation] >= MOST_TRIES:
             log.error("slack: nobody could say what is for VD in %s, so the new messages there are left alone: %s", conversation, error)
-            del self._failed[conversation]
-            await self._keep(conversation, {"until": error.until})
-            return None
+            del self._failed[conversation], self._unusable[conversation]
+            await self._keep(conversation, {"until": error.until, "commands": []})
+            return 0.0  # there may be more after those
         delay = min(FIRST_DELAY * 2 ** min(failed - 1, 10), MOST_DELAY)
         log.warning("slack: could not see what is for VD in %s; trying again in %.0f s: %s", conversation, delay, error)
         return delay
@@ -234,10 +238,15 @@ class Listener:
             earlier = [message for message in messages if float(message["ts"]) <= float(state["until"])]
         else:
             earlier = await self._just_before(channel, news[0]["ts"], MOST_READ)
-        undecided = [message for message in news if await self._is_undecided(message, channel, thread)]
+        done = state.get("commands", [])  # what was done already among the new ones
+        undecided = [m for m in news if m["ts"] not in done and await self._is_undecided(m, channel, thread)]
         commands = [message for message in undecided if self._is_command(message)]
-        judged = {"until": news[-1]["ts"], "has_more": has_more, "todo": [{"do": "start", "messages": [m["ts"]]} for m in commands]}
+        todo = [{"do": "start", "messages": [message["ts"]]} for message in commands]
         new = [message for message in undecided if message not in commands]
+        if commands and new:  # first what needs no model: it may not answer for a while
+            done = done + [message["ts"] for message in commands]
+            return {"until": state["until"], "commands": done, "has_more": True, "todo": todo}
+        judged = {"until": news[-1]["ts"], "commands": [], "has_more": has_more, "todo": todo}
         if new:
             threads = await self._threads(channel)
             page = await self._page([*earlier, *news], new, threads, thread, state)
@@ -355,7 +364,7 @@ class Listener:
         except NobodyAnswers as e:
             raise RuntimeError("no manager's machine answers") from e
         if "problem" in answer:
-            raise (NoDecision if answer["was_asked"] else RuntimeError)(answer["problem"])
+            raise (NoDecision if answer["has_answered"] else RuntimeError)(answer["problem"])
         return Decisions.model_validate(answer).decisions
 
     def _todo(self, decisions: list[Decision], new: list[dict], ids: list[str], passed_to: str | None) -> list[dict[str, Any]]:
@@ -460,8 +469,8 @@ class Listener:
             if message["ts"] != root and message.get("thread_ts", message["ts"]) == message["ts"]:
                 await self._remember(channel, message, started)
         for reply in await self._replies(channel, root):  # written under it before it had a request
-            was_judged = float(reply["ts"]) <= float(listened.get("until", 0)) and reply["ts"] not in waiting
-            if was_judged or reply["ts"] in times or not await self._is_undecided(reply, channel, root):
+            was_read = float(reply["ts"]) <= float(listened.get("until", 0)) or reply["ts"] in listened.get("commands", [])
+            if (was_read and reply["ts"] not in waiting) or reply["ts"] in times or not await self._is_undecided(reply, channel, root):
                 continue
             if answer := await self.slack.pass_on(reply | {"channel": channel, "channel_type": "channel"}, channel, root):
                 await self.slack.post(channel, root, answer)

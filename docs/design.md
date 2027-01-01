@@ -211,7 +211,7 @@ turned it on, and the thread under a message that VD passed on or asked about. A
 after 20 at most.
 
 1. **Sort.** What already has a request, a tag or a goal is left out, and so are bots, other workspaces and people who may not use VD. Exact
-   commands need no judgment. For the rest, `vd slack` asks a manager's machine over the bus, because that one has the login for Claude
+   commands need no judgment and are done first, also while Claude cannot be reached. For the rest, `vd slack` asks a manager's machine over the bus, because that one has the login for Claude
    (`runtime/listening.py`). Each message gets one answer: nothing, start, a thread, the same as an earlier message, stop, or unsure.
 2. **Save.** What follows from it goes into the row before anything is done, with the time of the last message that was read. So a crash repeats
    nothing and loses nothing.
@@ -220,7 +220,8 @@ after 20 at most.
    message move it, and the agent that had it is told.
 
 An edit or a deletion goes where the message is by then, also after it was moved. What was judged already under a message is not done again when that message gets a
-thread of its own. When another company joins the channel, VD stops reading it and the threads in it. When Claude cannot be reached, VD tries again for up to a day. After five answers in the wrong shape, it leaves those messages alone.
+thread of its own. When another company joins the channel, VD stops reading it and the threads in it. When Claude cannot be reached, VD tries again for up to a day,
+at least every 15 minutes. After five answers that it cannot use, it leaves those messages alone.
 
 **Only some people may use VD (R80),** when `people` is set. `vd slack` checks it for messages, buttons, Stop, changes and
 who adds VD to a channel, before anything else is done. What others write in a channel is shown to the model that sorts, marked as theirs, and reaches no agent.

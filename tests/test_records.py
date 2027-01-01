@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import pytest
 
 from vdept.messages.naming import session_id
-from vdept.records.base import GITHUB, MAIN, PERSON, Agent, LockLost, Message, Pull, Run, Stop, Task, TooManyOpen, which_limit
+from vdept.records.base import GITHUB, LISTENING, MAIN, PERSON, Agent, LockLost, Message, Pull, Run, Stop, Task, TooManyOpen, which_limit
 from vdept.records.memory import MemoryRecords
 from vdept.records.postgres import RecordsUnavailable, open_records
 from vdept.records.sessions import AgentSession
@@ -959,6 +959,10 @@ async def test_a_review_of_a_pull_request_is_on_no_request_and_counts_for_the_da
     assert found.cost_usd == 1.5 and 0 <= found.seconds < 5
     assert (await records.overview("req-1")).reviews == []
     assert await records.spent_today("UTC") == 1.5
+    began = datetime.now(UTC) - timedelta(seconds=45)
+    reading = Run("manager", "a-model", "a", None, about=LISTENING, max_usd=0.2, max_seconds=90, started_at=began, result="failed")
+    await records.add_review(reading)
+    assert await records.spent_today("UTC") == pytest.approx(1.6, abs=0.02), "without a known cost, by how long it took"
 
 
 async def test_the_conversations_of_a_channel_come_by_who_moved_last(records):

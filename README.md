@@ -776,9 +776,10 @@ VD can merge its own pull requests, so work goes on while you are away. Add this
 merged_by: vd   # the default is person
 ```
 
-A pull request is then merged a minute or two after it passed the checks, the code review and its checks on GitHub. No person sees the change first.
-These still wait for you, and the manager tells you: one that a person wrote on, one that a manager let through without a pass, and one
-that GitHub does not let VD merge, for example because main asks for an approval. To hold one back, write a comment on it.
+A pull request is then merged a minute or two after it passed the checks, the code review and its checks on GitHub. With a [reviewer](#the-reviewer) for the
+repo's account, VD also waits for its pass, and the workers fix what it finds. Without one, no person sees the change first.
+These still wait for you, and the manager tells you: one whose risk needs your approval, one that the reviewer could not finish or has not passed within
+two hours (a day while the Claude plan is at its limit), one that a person wrote on, one that a manager let through without a pass, and one that GitHub does not let VD merge, for example because main asks for an approval. To hold one back, write a comment on it.
 Every repo needs a `scripts/check.sh` for this, which runs its lint, type checks, tests and build. In a repo without one, the first change adds it.
 
 VD looks at pull requests only while a manager is running, which is always, unless you set `always_on: false`.

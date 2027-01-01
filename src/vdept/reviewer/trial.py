@@ -16,7 +16,7 @@ from ..harness.base import Harness
 from .client import GitHub
 from .comments import summary
 from .pulls import PULL_URL, read_pull
-from .review.asking import Asker
+from .review.asking import Asker, ReviewFailed
 from .review.change import Change, read_change
 from .review.logic import review_change
 from .reviewing import check_out, clone, login_with
@@ -28,8 +28,12 @@ DEFAULT = AgentSpec(
 
 def reviewer_of(department: Path) -> AgentSpec:
     """The department's own reviewer, or one with the usual settings when there is no department or it has none."""
-    found, _ = validate(department)
-    return next((agent for agent in found.agents.values() if agent.is_reviewer), DEFAULT) if found else DEFAULT
+    if not (department / "project.yaml").exists():
+        return DEFAULT
+    found, issues = validate(department)
+    if found is None:
+        raise ReviewFailed("\n".join(["The department has errors, so its reviewer cannot be used:", *map(str, issues)]))
+    return next((agent for agent in found.agents.values() if agent.is_reviewer), DEFAULT)
 
 
 async def try_review(what: str, base: str, agent: AgentSpec, max_usd: float | None, harness: Harness, show: Callable[[str], None]) -> None:

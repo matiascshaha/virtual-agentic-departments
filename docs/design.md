@@ -527,6 +527,9 @@ never does. When VD looks at an open pull request, it merges it if:
 - its commit is the one that passed the checks and the code review. GitHub gets that commit with the request and refuses when the
   branch has moved. What a manager let through did not pass, so the person merges that;
 - the checks on GitHub have ended and none failed, it does not conflict with main, and no comment thread is without an answer;
+- the reviewer passed that commit and enough people approved it, where the department has a reviewer for the repo's account. It counts only what the
+  reviewer's own App says. When the risk asks for a person, when the review could not finish, or when its check has said
+  the same for two hours without a pass, the person merges it. While the Claude plan is at its limit, VD waits a day;
 - its author is not at work, for example on a fix or on a next task on the same branch;
 - no person wrote on it. Then it is theirs to merge, unless all they wrote was in threads that are closed by then. Once the manager was told, it stays theirs;
 - all of that was so a minute ago too, because GitHub needs a moment to start its checks.
@@ -539,6 +542,7 @@ about once a minute: failing checks, conflicts with main, open review threads, r
 repo it listens only to people who can write there, and to bots that were installed. Each piece of news goes to the agent once, and one that
 had finished goes on with its memory. After 3 fixes in a row that did not help, the manager is told that it is stuck;
 a person's comment starts the count again. The manager also hears when it is merged or closed.
+What the reviewer finds is told once it has failed the commit, and again when it still finds it in a later one. Its summary is not told, and only its pass ends the count.
 
 **A manager hears about its own pull request itself**, also when it is below another manager. When its own is stuck, the one above it
 is told, or the first manager itself, which has to ask the person. `open_pull_request` then takes one more fix after each answer, and no
@@ -852,8 +856,8 @@ GitHub workflow that agent-commons shares. This repo has that workflow, started 
 **The backlog and the daily limit (R61, R62) are built, but have not run for real yet.** A goal cannot wait for another
 goal, agents cannot add goals, and the list is not on the live page. Changing the limit takes a restart.
 
-**The reviewer (R40) is new, and on for this repo since Dec 31.** A trial on three merged pull requests is in [its requirements](reviewer/requirements.md#risks). With `merged_by: vd`, VD does not know about it: it waits for a
-check that runs or failed, but can merge before the reviewer has shown its first one. [How it works](reviewer/design.md).
+**The reviewer (R40) is new, and on for this repo since Dec 31.** A trial on three merged pull requests is in [its requirements](reviewer/requirements.md#risks). With `merged_by: vd`, VD
+waits for its pass, and workers fix what it finds. Only tests have shown that so far. [How it works](reviewer/design.md).
 
 **The Slack channel has met a real workspace only through direct messages (R31).** It connects one workspace,
 and takes requests from everyone who can write to the app. `vd status` has no Slack version. The checklist, Stop, buttons and
@@ -992,3 +996,4 @@ Rows marked planned, open or deferred describe work still under consideration or
 | <a name="d90"></a>D90 | [R69](requirements.md#r69) | Ask for short messages in the prompt, and let code send one back once when it is long or holds ids (Dec 31). | A prompt alone is forgotten in a long session. The check costs nothing when the message is fine, and cannot block one for good. | A second model that rewrites messages (cost, and it can change the meaning)<br>Cut long messages off (loses what matters) |
 | <a name="d91"></a>D91 | [R70](requirements.md#r70) | Keep attached files in Postgres and copy them into the workspaces (Dec 31). | Agents run on any machine, and Postgres is what all of them reach. The agents need no Slack token, and Claude opens images and PDFs from disk. | A cloud bucket (one more thing to set up)<br>Agents fetch files with Slack's token (they would get to read everything the app can) |
 | <a name="d92"></a>D92 | [R31](requirements.md#r31), [R67](requirements.md#r67), [R69](requirements.md#r69), [R70](requirements.md#r70) | Look up what the Slack app may do when `vd slack` starts, and leave out what needs a newer app (Dec 31). | Updating VD should not break a Slack app that a person has to update by hand. | Refuse to start until the app is updated (rejected) |
+| <a name="d93"></a>D93 | [R40](requirements.md#r40), [R51](requirements.md#r51) | VD waits for its reviewer in every repo of the accounts under `pull_reviews`, and knows the reviewer's checks by its App's ID (Dec 31). After two hours without a pass or any news, or a day while the Claude plan is at its limit, the person merges. | A check's name can be copied by a job of the repo, its App cannot. When the reviewer is down or was not given a repo, nothing is merged without it, and no pull request waits for it forever. | Wait only for checks that GitHub shows (VD could merge before the first one)<br>A list of reviewed repos in project.yaml (a second place to keep in step with GitHub) |

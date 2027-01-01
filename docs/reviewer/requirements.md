@@ -4,7 +4,7 @@
 
 The reviewer is the department's agent that reviews every pull request, says how many people must approve it, and passes or
 fails it. These requirements detail R40 of the [department's requirements](../requirements.md). Their IDs start with RV. How it
-works is in [design.md](design.md), and why in the [design decisions](../design.md#design-decisions), D82 to D88.
+works is in [design.md](design.md), and why in the [design decisions](../design.md#design-decisions), D82 to D87 and D93.
 
 It follows Anthropic's [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/).
 Where the article answers a question, its answer holds (decided Dec 31).

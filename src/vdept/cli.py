@@ -1,4 +1,4 @@
-"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, backlog, slack, review, github-token, status, watch, dev-server."""
+"""The vd command line: init, validate, upgrade, build, push, generate, deploy, ship, setup, run, ask, reply, stop, backlog, slack, review, github-token, status, watch, dev-server."""
 
 from __future__ import annotations
 
@@ -530,6 +530,38 @@ def reply(
 
 
 @app.command()
+def stop(
+    request: str = typer.Argument(None, help="A request id. Default: the latest request sent from this folder."),
+    path: Path = PathArg,
+    nats_url: str = NatsOpt,
+    database: str = DatabaseOpt,
+) -> None:
+    """Stop the work on a request (R68). What was built so far is kept, and it goes on when you write to it with `vd reply`."""
+    from .department.validate import validate
+
+    dept, issues = validate(path.resolve())
+    if dept is None:
+        _fail(f"Validation failed ({len(issues)} error(s)). Run `vd validate`.")
+    managers = [name for name, spec in dept.agents.items() if spec.is_manager]
+
+    async def main() -> None:
+        _, _, backend = await _bus(path.resolve(), nats_url, database)
+        try:
+            request_id = request or await backend.records.latest_request(terminal.conversation())
+            if request_id is None:
+                _fail("No request was sent from this folder. Give a request id; `vd status` lists them.")
+            if await backend.records.request_status(request_id) is None:
+                _fail(f"There is no request {request_id!r}. `vd status` lists them.")
+            if not await backend.records.stop(request_id, managers):
+                _fail(f"{request_id} is done or stopped already.")
+        finally:
+            await backend.close()
+        typer.echo(f'Stopped {request_id}. What was built so far is kept. To go on: vd reply --to {request_id} "..."')
+
+    asyncio.run(main())
+
+
+@app.command()
 def backlog(
     words: list[str] = typer.Argument(None, help="Nothing to see the list, or: add <goal>, change 12 <goal>, move 12 1, remove 12."),
     path: Path = PathArg,
@@ -595,7 +627,7 @@ def slack(path: Path = PathArg, nats_url: str = NatsOpt, database: str = Databas
             await backend.close()
             _fail(f"Slack refused a token ({e.response['error']}). Check {BOT_TOKEN} (xoxb-...) and {APP_TOKEN} (xapp-...).")
         typer.echo(f"Connected to Slack. New requests go to {target}. Ctrl-C to stop.")
-        delivering = asyncio.create_task(channel.deliver_forever())
+        delivering = asyncio.gather(channel.deliver_forever(), channel.follow_forever())
         for sig in (signal.SIGINT, signal.SIGTERM):
             asyncio.get_running_loop().add_signal_handler(sig, delivering.cancel)
         with contextlib.suppress(asyncio.CancelledError):

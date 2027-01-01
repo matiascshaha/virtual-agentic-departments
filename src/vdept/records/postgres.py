@@ -9,7 +9,7 @@ import contextlib
 import hashlib
 import json
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 from importlib import resources
 from typing import Any
@@ -19,12 +19,15 @@ import asyncpg
 from .base import (
     LOCK_SECONDS,
     MAIN,
+    NEW_HOURS,
     PERSON,
     RECENT_DAYS,
     RESEND_AFTER_SECONDS,
+    STOPPED,
     Agent,
     AtWork,
     FailedJob,
+    File,
     Goal,
     Lock,
     LockLost,
@@ -38,10 +41,13 @@ from .base import (
     Run,
     RunResult,
     Status,
+    Step,
+    Stop,
     Task,
     TooManyOpen,
     has_place_for_task,
     has_place_for_turn,
+    note_for_manager,
     which_limit,
 )
 
@@ -49,11 +55,12 @@ MOST_CONNECTIONS = 4  # per process; they close again when idle
 CONNECT_SECONDS = 5
 
 AGENT = """id, request_id, role, branch, manager_id, name, status, failed_starts,
-    case when locked_until > now() then machine end as machine"""
+    case when locked_until > now() then machine end as machine, steps"""
 PULL = "url, agent_id, repo, number, branch, commit, status, is_held, told, failed_rounds, has_passed"
 TASK = "id, agent_id, instructions, details, status, result, sent_at is not null as is_sent, finished_at is not null as is_finished, tries"
 MESSAGE = (
-    "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read, created_at"
+    "id, request_id, sender, recipient, text, expects_reply, sent_at is not null as is_sent, read_at is not null as is_read, created_at, "
+    "options"
 )
 RUN = """id, agent_id, task_id, role, version, about, machine, started_at, result, error, cost_usd::float8 as cost_usd,
     max_usd::float8 as max_usd, max_seconds::float8 as max_seconds,
@@ -71,7 +78,11 @@ class RecordsUnavailable(Exception):
 
 
 def _agent(row: asyncpg.Record) -> Agent:
-    return Agent(**dict(row))
+    return Agent(**{**dict(row), "steps": [Step(**step) for step in json.loads(row["steps"])]})
+
+
+def _message(row: asyncpg.Record) -> Message:
+    return Message(**{**dict(row), "options": json.loads(row["options"])})
 
 
 def _task(row: Mapping[str, Any]) -> Task:
@@ -98,6 +109,84 @@ class PostgresRecords:
 
     async def set_conversation(self, request_id: str, conversation: str) -> None:
         await self.pool.execute("update requests set conversation = $2 where id = $1", request_id, conversation)
+
+    async def stop(self, request_id: str, managers: Collection[str], is_late: bool = False) -> bool:
+        async with self._changing() as db:
+            team = await db.fetch(
+                "select id, role = any($2::text[]) as is_manager from agents where request_id = $1 and manager_id is not null",
+                *(request_id, list(managers)),
+            )
+            await _keep(db, *(row["id"] for row in team))
+            is_new = not is_late and await db.fetchval(
+                """update requests set is_stopped = true, stops = stops + 1 where id = $1 and status <> 'done' and not is_stopped
+                   returning true""",
+                request_id,
+            )
+            if not await db.fetchval("select is_stopped from requests where id = $1 for no key update", request_id):
+                return False
+            ended = await db.fetch(
+                """update tasks set status = 'blocked', result = $2, details = details || '{"stopped": true}', finished_at = now(),
+                          sent_at = coalesce(sent_at, now()), resend_at = null
+                   where agent_id = any($1::text[]) and finished_at is null returning agent_id""",
+                [row["id"] for row in team if not row["is_manager"]],
+                STOPPED,
+            )
+            waiting = await db.fetch(  # not one that has not begun: its task is still on its way
+                """update tasks set status = 'blocked', result = $2
+                   where agent_id = any($1::text[]) and finished_at is null and status = 'working' returning agent_id""",
+                [row["id"] for row in team if row["is_manager"]],
+                STOPPED,
+            )
+            await db.execute(
+                "update agents set status = 'blocked' where id = any($1::text[])", [row["agent_id"] for row in ended + waiting]
+            )
+            return bool(is_new)
+
+    async def stopped(self, request_id: str) -> Stop:
+        row = await self.pool.fetchrow("select is_stopped, stops as count, resumed_by from requests where id = $1", request_id)
+        return Stop(**dict(row)) if row else Stop()
+
+    async def save_thread(self, request_id: str, thread: dict[str, Any]) -> None:
+        await self.pool.execute("update requests set thread = $2::jsonb where id = $1", request_id, json.dumps(thread))
+
+    async def thread(self, request_id: str) -> dict[str, Any] | None:
+        return json.loads(await self.pool.fetchval("select thread from requests where id = $1", request_id) or "null")
+
+    async def open_threads(self, prefix: str) -> list[str]:
+        rows = await self.pool.fetch(
+            """select id from requests where starts_with(conversation, $1) and (thread @> '{"is_open": true}'
+                   or (thread is null and status <> 'done' and created_at > now() - make_interval(hours => $2)))
+               order by created_at, id""",
+            prefix,
+            NEW_HOURS,
+        )
+        return [row["id"] for row in rows]
+
+    async def last_writer(self, prefix: str) -> str | None:
+        return await self.pool.fetchval(
+            """select thread ->> 'person' from requests where starts_with(conversation, $1) and thread ->> 'person' is not null
+               order by coalesce(asked_at, created_at) desc limit 1""",
+            prefix,
+        )
+
+    async def save_files(self, conversation: str, files: Sequence[File]) -> None:
+        async with self._changing() as db:
+            for file in files:
+                await db.execute(
+                    """insert into files (conversation, id, name, content, created_at) values ($1, $2, $3, $4, clock_timestamp())
+                       on conflict do nothing""",
+                    conversation,
+                    file.id,
+                    file.name,
+                    file.content,
+                )
+
+    async def files(self, conversation: str) -> list[File]:
+        rows = await self.pool.fetch("select id, name from files where conversation = $1 order by created_at, id", conversation)
+        return [File(row["id"], row["name"]) for row in rows]
+
+    async def file_content(self, conversation: str, file_id: str) -> bytes:
+        return await self.pool.fetchval("select content from files where conversation = $1 and id = $2", conversation, file_id)
 
     async def latest_dated(self, prefix: str) -> str | None:
         return await self.pool.fetchval("select id from requests where id like $1 order by id desc limit 1", f"{prefix}-____-__-__")
@@ -238,7 +327,7 @@ class PostgresRecords:
     async def overview(self, request_id: str | None = None) -> Overview:
         async with self._reading() as db:
             requests = await db.fetch(
-                """select id, text, status, by_itself from requests
+                """select id, text, case when is_stopped and status <> 'done' then 'stopped' else status end as status, by_itself from requests
                    where case when $1::text is null then finished_at is null or finished_at > now() - make_interval(days => $2)
                          else id = $1 end
                    order by created_at desc, id""",
@@ -293,21 +382,31 @@ class PostgresRecords:
             f"select {MESSAGE} from messages where sent_at is null and created_at <= now() - make_interval(secs => $1) order by created_at",
             older_than,
         )
-        return [Message(**dict(row)) for row in rows]
+        return [_message(row) for row in rows]
 
     async def mark_message_sent(self, message_id: str) -> None:
         await self.pool.execute("update messages set sent_at = now() where id = $1", message_id)
 
     async def get_message(self, message_id: str) -> Message | None:
         row = await self.pool.fetchrow(f"select {MESSAGE} from messages where id = $1", message_id)
-        return row and Message(**dict(row))
+        return row and _message(row)
 
     async def add_message(self, message: Message, lock: Lock | None = None) -> Task | Message:
         async with self._holding(lock, message.recipient) if lock else self._changing() as db:
-            if not lock:
+            if not lock and message.sender == PERSON:
+                boss = await db.fetchval("select id from agents where request_id = $1 and manager_id is null", message.request_id)
+                await _keep(db, message.recipient, boss)
+                was_stopped = await db.fetchval("select is_stopped from requests where id = $1 for no key update", message.request_id)
+                await db.execute(
+                    """update requests set asked_at = now(), is_stopped = false,
+                              resumed_by = case when is_stopped then $2 else resumed_by end where id = $1""",
+                    message.request_id,
+                    message.id,
+                )
+                if was_stopped and message.recipient != boss:
+                    await _add_message(db, note_for_manager(message, boss))
+            elif not lock:
                 await _keep(db, message.recipient)
-                if message.sender == PERSON:
-                    await db.execute("update requests set asked_at = now() where id = $1", message.request_id)
             return await _deliver(db, message)
 
     async def take(self, agent_id: str, machine: str) -> Lock | None:
@@ -373,6 +472,12 @@ class PostgresRecords:
         async with self._holding(lock) as db:
             await _mark_read(db, message_ids)
 
+    async def save_steps(self, lock: Lock, steps: Sequence[Step]) -> None:
+        async with self._holding(lock) as db:
+            await db.execute(
+                "update agents set steps = $2::jsonb where id = $1", lock.agent_id, json.dumps([asdict(step) for step in steps])
+            )
+
     async def begin(self, lock: Lock, task_id: str) -> None:
         async with self._holding(lock) as db:
             await db.execute("update tasks set status = 'working', resend_at = null where id = $1", task_id)
@@ -387,7 +492,7 @@ class PostgresRecords:
                 lock.agent_id,
                 task_id,
             )
-            if has_earlier or not has_place_for_task(task, others, most):
+            if task.is_finished or has_earlier or not has_place_for_task(task, others, most):  # finished: stopped just now
                 return None
             await _set_place(db, lock, "task")
             await _set_status(db, lock, "working")
@@ -472,7 +577,7 @@ class PostgresRecords:
                 finished,
             )
             if finished:
-                await db.execute("delete from unpushed_work where task_id = $1", task_id)
+                await db.execute("delete from unpushed_work where task_id in (select id from tasks where agent_id = $1)", lock.agent_id)
             await _set_status(db, lock, agent_status)
             if following:
                 await _add(db, *following)
@@ -525,7 +630,9 @@ class PostgresRecords:
         rows = await self.pool.fetch(
             f"""update pull_requests set looked_at = now() where url in (
                     select url from pull_requests
-                    where status = 'open' and (looked_at is null or looked_at <= now() - make_interval(secs => $1))
+                    where status = 'open'
+                    and not (select is_stopped from requests join agents on request_id = requests.id where agents.id = agent_id)
+                    and (looked_at is null or looked_at <= now() - make_interval(secs => $1))
                     for update skip locked)
                 returning {PULL}""",
             every,
@@ -645,10 +752,13 @@ class PostgresRecords:
             )
 
     async def unpushed(self, task_id: str) -> dict[str, bytes]:
-        return {
-            row["repo"]: row["bundle"]
-            for row in await self.pool.fetch("select repo, bundle from unpushed_work where task_id = $1", task_id)
-        }
+        rows = await self.pool.fetch(
+            """select distinct on (repo) repo, bundle from unpushed_work join tasks on tasks.id = task_id
+               where task_id = $1 or (details ? 'stopped' and agent_id = (select agent_id from tasks where id = $1))
+               order by repo, task_id = $1 desc, saved_at desc""",
+            task_id,
+        )
+        return {row["repo"]: row["bundle"] for row in rows}
 
     async def session_parts(self, agent_id: str) -> list[str]:
         rows = await self.pool.fetch("select distinct part from session_entries where agent_id = $1 order by part", agent_id)
@@ -658,7 +768,7 @@ class PostgresRecords:
         rows = await self.pool.fetch(
             f"select {MESSAGE} from messages where request_id = any($1::text[]) order by created_at, id", request_ids
         )
-        return [Message(**dict(row)) for row in rows]
+        return [_message(row) for row in rows]
 
     async def last_entries(self, agent_ids: list[str], count: int) -> dict[str, list[dict[str, Any]]]:
         rows = await self.pool.fetch(
@@ -732,13 +842,14 @@ async def _add_task(db: asyncpg.Connection, task: Task) -> None:
 
 async def _add_message(db: asyncpg.Connection, message: Message) -> None:
     await db.execute(
-        "insert into messages (id, request_id, sender, recipient, text, expects_reply) values ($1, $2, $3, $4, $5, $6)",
+        "insert into messages (id, request_id, sender, recipient, text, expects_reply, options) values ($1, $2, $3, $4, $5, $6, $7::jsonb)",
         message.id,
         message.request_id,
         message.sender,
         message.recipient,
         message.text,
         message.expects_reply,
+        json.dumps(message.options),
     )
 
 
@@ -771,7 +882,7 @@ async def _task_from_mail(db: asyncpg.Connection, agent_id: str) -> Task | None:
     )
     if row is None or await _has_open_task(db, agent_id):
         return None
-    return await _make_task(db, Message(**dict(row)))
+    return await _make_task(db, _message(row))
 
 
 async def _make_task(db: asyncpg.Connection, message: Message) -> Task:

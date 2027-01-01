@@ -47,7 +47,7 @@ async def send_message(backend: Backend, names: Names, managers: Collection[str]
         env = Envelope(type="message.new", agent_id=recipient.id, to=recipient.role, reply_to=sender and sender.id, **common)
         await send_to_agent(backend, names, managers, recipient.id, env)
     else:
-        payload = {"text": message.text, "expects_reply": message.expects_reply}
+        payload = {"text": message.text, "expects_reply": message.expects_reply, "options": message.options}
         env = Envelope(type="human.question", to="human", reply_to=sender.id, payload=payload, **common)
         await backend.bus.publish(names.humans_outbox, env.to_bytes())
     await backend.records.mark_message_sent(message.id)

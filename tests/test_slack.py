@@ -30,6 +30,13 @@ class FakeSlack:
         self.refuse: list[str] = []  # errors for the next posts
         self.confirmed: list[str] = []
         self.earlier: list[dict] = []  # what a thread already holds
+        self.scopes = "chat:write,reactions:write,files:read"
+        self.reactions: dict[str, list[str]] = {}  # by the message's time
+        self.files: dict[str, bytes | None] = {}  # None is one that the app may not read
+        self.hold_files: asyncio.Event | None = None  # until it is set, Slack gives none of them
+        self.deleted: list[str] = []
+        self.sessions: list[dict] = []  # what the app said about them
+        self.address = ""
         self._changed = asyncio.Condition()
         self._socket: web.WebSocketResponse | None = None
         self._sent = 0
@@ -39,17 +46,42 @@ class FakeSlack:
         if "bad" in token:
             return web.json_response({"ok": False, "error": "invalid_auth"})
         if method == "auth.test":
-            return web.json_response({"ok": True, "team_id": "T1", "user_id": "UBOT"})
+            return web.json_response({"ok": True, "team_id": "T1", "user_id": "UBOT"}, headers={"X-OAuth-Scopes": self.scopes})
         if method == "apps.connections.open":
             return web.json_response({"ok": True, "url": str(request.url.with_path("/socket").with_scheme("ws"))})
         if method == "conversations.replies":
             return web.json_response({"ok": True, "messages": self.earlier} if self.earlier else {"ok": False, "error": "thread_not_found"})
-        assert method == "chat.postMessage"
-        if self.refuse:
-            return web.json_response({"ok": False, "error": self.refuse.pop(0)})
-        self.posts.append(dict(await request.json() if request.content_type == "application/json" else await request.post()))
+        sent = dict(request.query) | dict(await request.json() if request.content_type == "application/json" else await request.post())
+        if method == "files.info":
+            return web.json_response({"ok": False, "error": "file_not_found"})
+        if method.startswith("reactions."):
+            on_message = self.reactions.setdefault(sent["timestamp"], [])
+            (on_message.append if method == "reactions.add" else on_message.remove)(sent["name"])
+        elif method == "agents.sessions.setStatus":
+            self.sessions.append(sent)
+        elif method == "chat.update":
+            next(post for post in self.posts if post["ts"] == sent["ts"]).update(sent)
+        elif method == "chat.delete":
+            self.deleted.append(sent["ts"])
+        else:
+            assert method == "chat.postMessage"
+            if self.refuse:
+                return web.json_response({"ok": False, "error": self.refuse.pop(0)})
+            self.posts.append(sent | {"ts": f"9.{len(self.posts)}"})
         await self._tell()
-        return web.json_response({"ok": True, "ts": "9.9"})
+        return web.json_response({"ok": True, "ts": sent.get("ts") or sent.get("timestamp") or self.posts[-1]["ts"]})
+
+    async def file(self, request: web.Request) -> web.Response:
+        assert request.headers["Authorization"] == "Bearer xoxb-1"
+        if self.hold_files:
+            await self.hold_files.wait()
+        content = self.files[request.match_info["id"]]
+        return web.Response(body=content) if content else web.Response(text="<html>Sign in</html>", content_type="text/html")
+
+    def attach(self, name: str, content: bytes | None) -> dict:
+        id_ = f"F{len(self.files) + 1}"
+        self.files[id_] = content
+        return {"id": id_, "name": name, "size": len(content or b""), "url_private_download": f"{self.address}/files/{id_}"}
 
     async def socket(self, request: web.Request) -> web.WebSocketResponse:
         self._socket = web.WebSocketResponse()
@@ -79,8 +111,47 @@ class FakeSlack:
         await self._socket.send_json({"type": "events_api", "envelope_id": envelope, "payload": {"event": event}})
         await self.until(lambda: envelope in self.confirmed)
 
+    async def tap(self, post: dict, label: str, user: str = "U1") -> None:
+        """A person taps a button."""
+        self._sent += 1
+        found = [b.get("accessory") or next((e for e in b.get("elements", []) if _label(e) == label), None) for b in post["blocks"]]
+        button = next(button for button in found if button and _label(button) == label)
+        payload = {
+            "type": "block_actions",
+            "user": {"id": user, "team_id": "T1"},
+            "container": {"channel_id": post["channel"], "message_ts": post["ts"], "thread_ts": post["thread_ts"]},
+            "actions": [{"action_id": button["action_id"], "value": button["value"]}],
+            "message": {"text": post["text"], "blocks": post["blocks"]},
+        }
+        await self._socket.send_json({"type": "interactive", "envelope_id": f"envelope-{self._sent}", "payload": payload})
+
+    async def press_stop(self, channel: str, thread: str) -> None:
+        """The Stop button that Slack shows itself, for an agent."""
+        self._sent += 1
+        event = {"type": "agent_session_stopped", "channel": channel, "thread_ts": thread, "user": "U1", "streaming_message_ts": []}
+        await self._socket.send_json({"type": "events_api", "envelope_id": f"envelope-{self._sent}", "payload": {"event": event}})
+
     def texts(self, thread: str) -> list[str]:
-        return [post["markdown_text"] for post in self.posts if post.get("thread_ts") == thread]
+        """What was said in a thread, without the checklists."""
+        said = [post for post in self.posts if post.get("thread_ts") == thread and not _is_checklist(post)]
+        return [post.get("markdown_text") or _markdown(post) for post in said]
+
+    def checklists(self, thread: str) -> list[str]:
+        there = [post for post in self.posts if post.get("thread_ts") == thread and post["ts"] not in self.deleted]
+        return [post["blocks"][0]["text"]["text"] for post in there if _is_checklist(post)]
+
+
+def _label(element: dict) -> str | None:
+    text = element.get("text")
+    return text.get("text") if isinstance(text, dict) else None
+
+
+def _is_checklist(post: dict) -> bool:
+    return "blocks" in post and not any(block["type"] == "markdown" for block in post["blocks"])
+
+
+def _markdown(post: dict) -> str:
+    return next(block["text"] for block in post["blocks"] if block["type"] == "markdown")
 
 
 @pytest.fixture
@@ -89,6 +160,7 @@ async def workspace(monkeypatch):
     server = web.Application()
     server.router.add_route("*", "/api/{method}", fake.api)
     server.router.add_get("/socket", fake.socket)
+    server.router.add_get("/files/{id}", fake.file)
     runner = web.AppRunner(server, shutdown_timeout=0.1)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -97,6 +169,8 @@ async def workspace(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     address = f"http://127.0.0.1:{runner.addresses[0][1]}/api/"
     monkeypatch.setattr(slack, "AsyncWebClient", functools.partial(slack.AsyncWebClient, base_url=address))
+    monkeypatch.setattr(slack, "FOLLOW_SECONDS", 0.05)
+    fake.address = address.removesuffix("/api/")
     yield fake
     await runner.cleanup()
 
@@ -111,7 +185,7 @@ async def backend(request):
 @asynccontextmanager
 async def connected(rt):
     channel, client = await slack.connect(rt.backend, rt.project, rt.registry.managers(), "manager", "xoxb-1", "xapp-1")
-    delivering = asyncio.create_task(channel.deliver_forever())
+    delivering = asyncio.gather(channel.deliver_forever(), channel.follow_forever())
     try:
         yield channel
     finally:
@@ -135,10 +209,12 @@ async def test_a_request_its_question_and_its_result_stay_in_one_thread(departme
         await workspace.say("Add payments &amp; <https://a.example/x|refunds>", "1.0")
         await workspace.until(lambda: "Which currency?" in workspace.texts("1.0"))
         await workspace.say("In euros", "1.1", thread="1.0")
-        await workspace.until(lambda: "**Done.** Payments work, in euros" in workspace.texts("1.0"))
+        await workspace.until(lambda: "Payments work, in euros" in workspace.texts("1.0"))
+        await workspace.until(lambda: workspace.reactions == {"1.0": ["white_check_mark"], "1.1": ["white_check_mark"]})
     [request] = (await backend.records.overview()).requests
     assert request.text == "Add payments & https://a.example/x"
-    assert request.id in workspace.texts("1.0")[0] and "demo" in workspace.texts("1.0")[0], "the first answer names the project (R57)"
+    assert _is_checklist(workspace.posts[0]) and "demo" in workspace.posts[0]["text"], "the first answer names the project (R57)"
+    assert workspace.checklists("1.0") == ["*Done* in demo"]
     assert {post["channel"] for post in workspace.posts} == {"D1"}
 
 
@@ -234,13 +310,15 @@ def test_only_agents_other_than_the_manager_are_named():
     assert slack.render(env, is_manager=False).endswith("start your message in this thread with `worker-1:`")
 
 
-async def test_files_are_not_dropped_silently(department, workspace):
+async def test_an_app_without_the_permission_does_not_drop_files_silently(department, workspace):
     rt, _ = make_runtime(department, {})
+    workspace.scopes = "chat:write"
     async with connected(rt):
         await workspace.say("", "1.0", subtype="file_share", files=[{"id": "F1"}])
-        assert (await rt.records.overview()).requests == [] and "cannot open files" in workspace.texts("1.0")[0]
+        assert (await rt.records.overview()).requests == [] and "can't open files" in workspace.texts("1.0")[0]
         await workspace.say("Build this", "2.0", subtype="file_share", files=[{"id": "F1"}])
     assert len((await rt.records.overview()).requests) == 1 and "only passed on the text" in workspace.texts("2.0")[0]
+    assert workspace.reactions == {}
 
 
 async def test_the_person_is_told_when_a_message_cannot_be_saved(department, workspace, monkeypatch):

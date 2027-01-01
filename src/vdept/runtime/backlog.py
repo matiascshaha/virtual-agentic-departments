@@ -43,7 +43,10 @@ async def standing(backend: Backend, names: Names, managers: Collection[str]) ->
 
 async def is_at_work(backend: Backend, names: Names, managers: Collection[str], request_id: str) -> bool:
     """Whether an agent has something to do. Without it, the request waits for the person: for an answer, or for a merge."""
-    members = (await backend.records.overview(request_id)).members
+    overview = await backend.records.overview(request_id)
+    members = overview.members
+    if overview.requests[0].status == "stopped":
+        return False
     if not _rests_for(SETTLED, members):
         return True
     for member in members:
@@ -97,7 +100,7 @@ async def tell_what_rests(backend: Backend, names: Names, managers: Collection[s
     no agent said so, or that it stopped without a result."""
     overview = await backend.records.overview()
     for request in overview.requests:
-        if not request.by_itself or request.status == "done":
+        if not request.by_itself or request.status in ("done", "stopped"):
             continue
         members = [member for member in overview.members if member.agent.request_id == request.id]
         if not _rests_for(AT_REST, members) or await is_at_work(backend, names, managers, request.id):
@@ -151,6 +154,8 @@ def waits_for(request_id: str, overview: Overview, messages: list[Message]) -> s
     """What the person has to do for a goal that is not at work, in a few words."""
     members = [member for member in overview.members if member.agent.request_id == request_id]
     boss = next(member for member in members if member.agent.manager_id is None)
+    if any(request.id == request_id and request.status == "stopped" for request in overview.requests):
+        return "stopped by a person: write in its thread to go on"
     if questions := _unanswered(boss, members, messages):
         return f"asks: {first_line(list(questions.values())[-1], 200)}"
     if pulls := open_pulls(overview, members):

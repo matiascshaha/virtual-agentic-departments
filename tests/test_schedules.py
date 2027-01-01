@@ -114,11 +114,11 @@ async def test_its_thread_in_slack_works_like_any_other(department, clock, backe
     rt, _ = make_runtime(department, {"manager": manager}, backend=backend)
     async with running(rt, ["manager"]), connected(rt):
         await due(rt)
-        await workspace.until(lambda: "May I remove a.py?" in workspace.texts("9.9"))
-        await workspace.say("Keep it", "9.10", channel="C7", thread="9.9")
-        await workspace.until(lambda: "I kept it" in workspace.texts("9.9"))
+        await workspace.until(lambda: any("May I remove a.py?" in text for text in workspace.texts("9.0")))
+        await workspace.say("Keep it", "9.99", channel="C7", thread="9.0")
+        await workspace.until(lambda: "I kept it" in workspace.texts("9.0"))
     opening, *_ = workspace.posts
-    assert opening["channel"] == "C7" and "thread_ts" not in opening and "req-maintenance-2026-12-23" in opening["markdown_text"]
+    assert opening["channel"] == "C7" and "thread_ts" not in opening and opening["markdown_text"].startswith("**Maintenance**")
     assert {post["channel"] for post in workspace.posts} == {"C7"}
     assert len([post for post in workspace.posts if "thread_ts" not in post]) == 1
 

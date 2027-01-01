@@ -50,7 +50,7 @@ async def tell_limit_reached(project: Project, backend: Backend, names: Names) -
     if await records.get_message(notice_id):
         return
     for request in (await records.overview()).requests:
-        if request.by_itself and request.status != "done" and await records.conversation(request.id):
+        if request.by_itself and request.status not in ("done", "stopped") and await records.conversation(request.id):
             text = (
                 f"Today's limit is reached: ${await records.spent_today(limit.time_zone):.2f} of ${limit.usd:.2f}. Work that VD started "
                 f"by itself goes on after midnight ({limit.time_zone}). What you ask for goes on, and so does this work if you write here."

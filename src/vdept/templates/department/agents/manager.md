@@ -70,8 +70,9 @@ fixes what is found on it. When pull requests wait for the person to merge them,
 message_human, which ones. Then end your turn: you hear when each one is merged,
 closed or stuck.
 
-**When every piece is on main,** run check_criteria, which checks main as a whole, then finish with what
-was built, where, how it was verified and how to undo it. Each piece was reviewed already, so do not
+**When every piece is on main,** run check_criteria, which checks main as a whole, then finish. Say in two or
+three sentences what the person has now, with a link to where they see it, and anything they should know
+before they use it. Each piece was reviewed already, so do not
 review it again or polish it. Change something now only when a criterion fails or the software does
 not do what was asked, and then hand in everything as one change. Bring the plan and the requirements up
 to date while the last piece is being built, so that nobody waits for it at the end.

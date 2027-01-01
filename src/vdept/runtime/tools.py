@@ -2,13 +2,15 @@
 
 Every agent: list_agents, describe_agent, send_message, message_human.
 Workers: answer_on_pull_request, finish_task.
-Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, open_pull_request, answer_on_pull_request, check_criteria, finish,
+Managers: check_agents, assign_task, delegate_scope, save_requirements, update_plan, mark_step, open_pull_request, answer_on_pull_request, check_criteria, finish,
 and for a GitHub organization open_repo and create_repo.
 """
 
 from __future__ import annotations
 
+import re
 import time
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import PurePosixPath
 
@@ -24,7 +26,7 @@ from .gate import ROUNDS, changed_repos, feedback, in_words, try_change
 from .mail import next_message
 from .pauses import was_paused_since
 from .places import place_free_while_waiting
-from .plan import DECISIONS, REQUIREMENTS, Pushed, plan_file, push_context, section
+from .plan import DECISIONS, REQUIREMENTS, Pushed, plan_file, push_context, section, steps, with_status
 from .pull_news import RepoGone, look, note_gone, repo_on_github, waits_for_answer, who_hears
 from .pull_requests import hand_in, open_pulls
 from .repos import create_repo, find, open_repo, refresh
@@ -45,9 +47,9 @@ async def _start(turn: Turn, agent: Agent, task: Task, limit: int | None = None)
     await turn.rt.send_saved(task)
 
 
-async def _send(turn: Turn, to: str, text: str, expects_reply: bool = False) -> Task | Message:
+async def _send(turn: Turn, to: str, text: str, expects_reply: bool = False, options: Sequence[str] = ()) -> Task | Message:
     """Save the message, then send it. If sending fails, the message goes out later. An agent that had finished gets it as a task."""
-    message = Message(turn.me.request_id, turn.me.id, to, text, expects_reply)
+    message = Message(turn.me.request_id, turn.me.id, to, text, expects_reply, options=list(options))
     try:
         saved = await turn.rt.records.add_message(message, turn.lock)
     except LockLost as e:
@@ -155,7 +157,27 @@ def _send_message(turn: Turn) -> ToolSpec:
     )
 
 
-async def _ask_human(turn: Turn, text: str, expects_reply: bool, wait: float = 0) -> str:
+MOST_WORDS = 200  # in one message to the person, unless they need more
+MOST_OPTIONS, LONGEST_OPTION = 5, 75  # what Slack fits on a row of buttons, and on one
+
+
+def in_plain_words(turn: Turn, text: str) -> None:
+    """Send a message to the person back once when it is long or holds our ids (R69). Once, because they can have asked for just that."""
+    if turn.was_told_to_be_plain:
+        return
+    roles = "|".join(re.escape(token(role)) for role in turn.rt.registry.agents)
+    ids = re.findall(rf"\b(?:req|task|msg|run|{roles})-[0-9a-f]{{10}}\b", re.sub(r"https?://\S+", "", text))
+    problems = [f"It holds ids that mean nothing to them: {', '.join(dict.fromkeys(ids))}. Say what the work is instead."] if ids else []
+    if (count := len(text.split())) > MOST_WORDS:
+        problems.append(f"It has {count} words, and they read it in a chat. Say the answer first and leave out what they do not need.")
+    if problems:
+        turn.was_told_to_be_plain = True
+        raise ToolError(
+            "Not sent yet. " + " ".join(problems) + " Then call this again. If they asked for exactly this, call it again as it is."
+        )
+
+
+async def _ask_human(turn: Turn, text: str, expects_reply: bool, wait: float = 0, options: Sequence[str] = ()) -> str:
     rt = turn.rt
     if not can_message(rt.registry, turn.agent.name, HUMAN):
         raise ToolError("you may not message people (relationships in project.yaml)")
@@ -164,7 +186,8 @@ async def _ask_human(turn: Turn, text: str, expects_reply: bool, wait: float = 0
             "a worker writes to the person only to ask a question, or to answer them. Put this in your finish_task summary: your manager "
             "tells the person what they need to know. If it is a question, set expects_reply."
         )
-    await _send(turn, PERSON, text, expects_reply)
+    in_plain_words(turn, text)
+    await _send(turn, PERSON, text, expects_reply, options)
     turn.wrote_to_person = True
     if wait > 0:
         return await _wait_for_reply(turn, wait)
@@ -184,13 +207,24 @@ async def _person_wrote_to(turn: Turn) -> bool:
 
 def _message_human(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
-        return await _ask_human(turn, args["text"], bool(args.get("expects_reply")))
+        options = [option.strip() for option in args.get("options") or [] if option.strip()]
+        if len(options) > MOST_OPTIONS or any(len(option) > LONGEST_OPTION for option in options):
+            raise ToolError(f"give at most {MOST_OPTIONS} options, each of at most {LONGEST_OPTION} characters")
+        return await _ask_human(turn, args["text"], bool(options or args.get("expects_reply")), options=options)
 
     return ToolSpec(
         "message_human",
         "Write to the person who made the request, through their channel: a question only they can settle (with expects_reply), an answer, "
-        "a failure that stops the work, or something they have to do. Not for progress, which they can see.",
-        schema({"text": {"type": "string"}, "expects_reply": {"type": "boolean"}}, required=["text"]),
+        "a failure that stops the work, or something they have to do. Not for progress, which they can see. For a question with a few likely "
+        f"answers, give those as options, the one you recommend first: they answer with one tap, or in words. At most {LONGEST_OPTION} characters each.",
+        schema(
+            {
+                "text": {"type": "string"},
+                "expects_reply": {"type": "boolean"},
+                "options": {"type": "array", "items": {"type": "string"}},
+            },
+            required=["text"],
+        ),
         handler,
     )
 
@@ -399,6 +433,32 @@ def _update_plan(turn: Turn) -> ToolSpec:
     )
 
 
+def _mark_step(turn: Turn) -> ToolSpec:
+    async def handler(args: dict) -> str:
+        path, number, status = plan_file(turn), int(args["step"]), args["status"]
+        if not path.is_file():
+            raise ToolError("there is no plan yet: save one with update_plan first")
+        path.write_text(with_status(path.read_text(), number, status))
+        await _show_steps(turn)  # it is pushed at the end of the turn
+        return f"Step {number} is {status}."
+
+    return ToolSpec(
+        "mark_step",
+        "Change the status of one row under '## Steps' in your plan, by its place in the table. The person sees it at once.",
+        schema({"step": {"type": "integer", "minimum": 1}, "status": {"type": "string", "enum": ["to do", "working", "done"]}}),
+        handler,
+    )
+
+
+async def _show_steps(turn: Turn) -> None:
+    """Keep the plan's steps where the channels can see them."""
+    path = plan_file(turn)
+    now = steps(path.read_text()) if path.is_file() else []
+    if now != turn.me.steps:
+        await turn.rt.records.save_steps(turn.lock, now)
+        turn.me.steps = now
+
+
 SHARED_IN_A_PLAN = {
     "conventions": "The conventions in the plan are now these. Change what you already wrote where it breaks one:",
     "test cases": "The test cases in the plan are now these. Those of your piece are yours to test:",
@@ -409,6 +469,7 @@ async def share_context(turn: Turn, message: str) -> Pushed:
     """Push the context repo, and tell the workers at work what changed for them in the plan. Every push does this, because a manager also
     edits the plan as a file and shares it with another tool, or by ending its turn."""
     path = plan_file(turn)
+    await _show_steps(turn)
     main = turn.rt.repo(turn.rt.project.context_repo).branch
     before = await turn.context.file_at(f"origin/{main}", str(path.relative_to(turn.context.path)))
     pushed = await push_context(turn.rt, turn.context, message)
@@ -636,9 +697,19 @@ def _listed(pulls: list[Pull]) -> str:
     return "\n".join(f"- repos/{pull.repo}: {pull.url}" for pull in pulls)
 
 
+async def _has_told_person(turn: Turn) -> bool:
+    """Whether the last thing said between this manager and the person came from the manager."""
+    said = [m for m in await turn.rt.records.messages([turn.me.request_id]) if {m.sender, m.recipient} == {PERSON, turn.me.id}]
+    return bool(said) and said[-1].sender == turn.me.id
+
+
 def _finish(turn: Turn) -> ToolSpec:
     async def handler(args: dict) -> str:
         status = args["status"]
+        if turn.me.manager_id is None:
+            in_plain_words(turn, args["summary"])
+        if not args["summary"].strip() and (turn.me.manager_id or status == "blocked" or not await _has_told_person(turn)):
+            raise ToolError("the summary is empty: say what whoever gave you the work has now, or what you need")
         if status == "done":
             waiting, closed = await _not_merged(turn)  # first, so the criteria run on a main that has every merge
             ok, report = await check_criteria(turn)
@@ -656,7 +727,7 @@ def _finish(turn: Turn) -> ToolSpec:
                 )
             if problems:
                 raise ToolError("\n\n".join(problems))
-        turn.outcome = Outcome(status, args["summary"])
+        turn.outcome = Outcome(status, args["summary"].strip())
         if status == "done":
             turn.closed = True
             return "Reported done to your parent; this scope is closed."
@@ -665,7 +736,8 @@ def _finish(turn: Turn) -> ToolSpec:
     return ToolSpec(
         "finish",
         "Report your scope to whoever gave it to you: done (only when the criteria pass on main and no pull request is open; closes the scope) "
-        "or blocked (with the question; the scope stays open).",
+        "or blocked (with the question; the scope stays open). When that is a person, the summary is the message they get: the result first, in "
+        "a few plain sentences.",
         schema({"status": {"type": "string", "enum": ["done", "blocked"]}, "summary": {"type": "string"}}),
         handler,
     )
@@ -693,6 +765,7 @@ def manager_tools(turn: Turn) -> list[ToolSpec]:
         _delegate_scope(turn),
         _save_requirements(turn),
         _update_plan(turn),
+        _mark_step(turn),
         *([_open_repo(turn), _create_repo(turn)] if turn.rt.project.github_org else []),
         _open_pull_request(turn),
         _answer_on_pull_request(turn),

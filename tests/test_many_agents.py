@@ -228,7 +228,7 @@ def test_a_path_can_leave_out_the_repo_when_there_is_only_one(department):
             _files(turn, "worker", ["backend"], [wrong])
 
 
-async def test_the_plans_limit_pauses_the_work_and_fails_nothing(department, backend, remotes):
+async def test_the_plans_limit_pauses_the_work_and_fails_nothing(department, backend, remotes, caplog):
     """It hits runs of managers and workers, and code reviews, in several requests at the same time."""
     limit_ends, refused, runs, is_reached = 0.0, [], [], asyncio.Event()
     names = [f"w{i}" for i in range(3)]
@@ -271,6 +271,7 @@ async def test_the_plans_limit_pauses_the_work_and_fails_nothing(department, bac
         assert "Paused: the usage limit of the Claude plan is reached." in render(await rt.records.overview())
         await until_done(rt, *ids)
     assert {"review", "worker"} <= set(refused)
+    assert not [record for record in caplog.records if record.exc_info], "no run ended in an error that nobody expected"
     tasks = [member.task for member in (await rt.records.overview()).members if member.agent.role == "worker"]
     assert [task.result for task in tasks if task.status != "done" or "The code review passed" not in task.result] == []
     assert len(tasks) == 6

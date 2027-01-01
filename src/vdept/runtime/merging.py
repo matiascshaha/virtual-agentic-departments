@@ -15,9 +15,8 @@ from ..reviewer.gate import APPROVAL, REVIEW, UNFINISHED, WAITING
 from .shared import Runtime, log
 
 LONGEST_WAIT = 2 * 3600  # seconds that VD waits for the reviewer without news. A review that is tried again can take one
-LONGEST_LIMIT = (
-    24 * 3600
-)  # the same while its check says that the Claude plan is at its limit. A reviewer that stopped leaves that text too
+# The same while its check says that the Claude plan is at its limit. A reviewer that stopped leaves that text behind too.
+LONGEST_LIMIT = 24 * 3600
 
 
 @dataclass

@@ -104,7 +104,21 @@ def remotes(department: Path) -> Path:
     return department.parent / "remotes"
 
 
-def make_runtime(root: Path, scripts: dict, backend=None, **kwargs):
+def _insists(script):
+    """Many scripts tell the person their whole prompt, for a test to look at. VD sends such a message back once (R69)."""
+
+    async def run(request, call):
+        async def again(tool_name: str, **args) -> str:
+            text = await call(tool_name, **args)
+            return await call(tool_name, **args) if text.startswith("ERROR: Not sent yet.") else text
+
+        return await script(request, again)
+
+    return run
+
+
+def make_runtime(root: Path, scripts: dict, backend=None, insists: bool = True, **kwargs):
+    scripts = {name: _insists(script) for name, script in scripts.items()} if insists else scripts
     backend = backend or memory_backend(lock_seconds=kwargs.pop("lock_seconds", 30.0))
     harness = ScriptedHarness(scripts, answers=lambda question: {"problems": [], "suggestions": []})  # every code review passes
     defaults = dict(renew_every=0.2, poll_timeout=0.1, retry_base=0.05, place_every=0.05)

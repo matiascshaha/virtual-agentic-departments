@@ -562,10 +562,12 @@ async def test_a_goal_has_a_thread_in_slack_from_the_message_that_added_it(depar
         assert [goal.text for goal in await rt.records.goals()] == ["goal a & more\n\nIn euros", "goal b"]
         assert await statuses(rt) == {}, "nothing started"
         async with running_and_looking(rt, ["manager"]):
-            await workspace.until(lambda: "**Done.** goal b is done" in workspace.texts("9.9"))
-        assert "**Done.** goal a is done" in workspace.texts("1.0") and "In euros" in prompts[0]
+            await workspace.until(lambda: any("goal b is done" in str(post) for post in workspace.posts))
+        assert "goal a is done" in workspace.texts("1.0") and "In euros" in prompts[0]
+        assert workspace.checklists("1.0") == ["*Done* in demo"], "the person asked for it here, so they can follow it here (R67)"
         [opening] = [post for post in workspace.posts if "thread_ts" not in post]
-        assert "started by itself: goal b" in opening["markdown_text"]
+        assert opening["markdown_text"].startswith("**goal b**\nThis started by itself")
+        assert "goal b is done" in workspace.texts(opening["ts"])
 
 
 async def test_in_slack_what_is_written_about_the_backlog_starts_nothing(department, workspace):  # noqa: F811
@@ -587,7 +589,7 @@ async def test_in_slack_what_is_written_about_the_backlog_starts_nothing(departm
         assert await statuses(rt) == {}
         workspace.earlier = [{"ts": "5.0", "user": "U2", "text": "Backlog for this week: the login page"}]
         await workspace.say("<@UBOT> do the first one", "5.1", thread="5.0", channel="C1")
-        assert "Started `req-" in workspace.texts("5.0")[0], "that was written to a colleague"
+        assert len(await statuses(rt)) == 1 and workspace.checklists("5.0"), "that was written to a colleague"
 
 
 async def test_in_the_thread_of_a_request_only_a_command_is_about_the_backlog(department, workspace):  # noqa: F811

@@ -43,5 +43,9 @@ def by_severity(findings: list[Finding]) -> list[Finding]:
     return sorted(findings, key=lambda finding: WORST_FIRST.index(finding.severity))
 
 
+def files_of(findings: list[Finding]) -> set[str]:
+    return {place.partition(":")[0] for finding in findings for place in [finding.file, *finding.other_places]}
+
+
 def numbered(findings: list[Finding]) -> str:
     return "\n".join(f'<finding id="{i}">\n{finding.model_dump_json(indent=1)}\n</finding>' for i, finding in enumerate(findings))

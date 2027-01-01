@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -63,7 +64,8 @@ class Model:
             case "Ballot":
                 return {"votes": [{"id": 0, "reason": "", "real": True, "severity": self.finding.severity, "kind": self.finding.kind}]}
             case "Verdicts":
-                return {"verdicts": [{"id": 0, "evidence": "", "fixed": not has_typo}]}
+                code = question.cwd / "hello.txt"  # an earlier finding is looked up in the code, without the diff
+                return {"verdicts": [{"id": 0, "evidence": "", "fixed": not re.search("^helo", code.read_text(), re.MULTILINE)}]}
             case "TierAnswer":
                 return {"reason": "Small change.", "tier": self.tier}
             case "AnotherPerson":
@@ -191,8 +193,9 @@ async def test_after_three_rounds_only_the_new_part_is_reviewed(reviewer, model)
         reviewer.push("typo", files) if number else (number := reviewer.propose("typo", files))
         model.asked.clear()
         await reviewer.look()
-        only_new = "\n<new_since_last_review>\n" in next(prompt for shape, prompt in model.asked if shape == "Findings")
-        assert only_new == (round_number == 4)
+        [finder, *_], [risk] = ([text for shape, text in model.asked if shape == wanted] for wanted in ("Findings", "TierAnswer"))
+        assert ("\n<new_since_last_review>\n" in finder) == ("+part 1" not in finder) == (round_number == 4)
+        assert f"+part {round_number}" in finder and "+part 1" in risk
         text = reviewer.github.posted[-1]["body"]
         assert ("reconsider the approach" in text) == (round_number >= 3) and f"Round {round_number} " in text
 

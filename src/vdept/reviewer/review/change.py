@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -11,6 +13,7 @@ from .owners_rules import rules_for
 LOCK_FILES = ("*.lock", "package-lock.json", "pnpm-lock.yaml")
 LONGEST_DIFF = 600_000
 LONGEST_LOCK_DIFF = 100_000
+FILE_IN_DIFF = re.compile(r"^(?=diff --git )", re.MULTILINE)  # a line of code in a diff starts with a space, + or -
 RISK_FILE = ".github/RISK.md"
 PLAIN_DIFF = ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color"]
 PLAIN_DIFF += ["-U3", "--src-prefix=a/", "--dst-prefix=b/"]
@@ -61,9 +64,15 @@ def is_lock_file(file: str) -> bool:
     return any(PurePosixPath(file).match(pattern) for pattern in LOCK_FILES)
 
 
-def describe(change: Change) -> str:
-    parts = [prompt("about_the_change"), what_changed(change)]
-    if change.lock_diff:
+def describe(change: Change, about: Collection[str] | None = None) -> str:
+    """The change for one session, which pays for the diff again with every step it takes. So it gets what it needs: what is new since
+    the last review, or the diff of the files that its question is ``about``. It can open everything else in the checkout."""
+    parts = [prompt("about_the_change"), *_named(change)]
+    if about is not None:
+        parts.append(tagged("diff", diff_of(change.diff, about)))
+    elif change.new_since_last_review is None:
+        parts.append(tagged("diff", change.diff))
+    if change.lock_diff and (about is None or any(is_lock_file(file) for file in about)):
         parts.append(tagged("lock_file_diff", change.lock_diff))
     if change.new_since_last_review is not None:
         parts.append(tagged("new_since_last_review", change.new_since_last_review))
@@ -75,14 +84,21 @@ def describe(change: Change) -> str:
 
 
 def what_changed(change: Change) -> str:
-    return "\n\n".join(
-        [
-            tagged("pull_request_title", change.title),
-            tagged("pull_request_description", change.description),
-            tagged("files", "\n".join(_listed(change, file) for file in change.files)),
-            tagged("diff", change.diff),
-        ]
-    )
+    return "\n\n".join([*_named(change), tagged("diff", change.diff)])
+
+
+def diff_of(diff: str, files: Collection[str]) -> str:
+    """The parts of a diff that are about these files, under their old or their new name."""
+    parts = [(part.partition("\n")[0] + " ", part) for part in FILE_IN_DIFF.split(diff)]
+    return "".join(part for header, part in parts if any(f" a/{file} " in header or f" b/{file} " in header for file in files))
+
+
+def _named(change: Change) -> list[str]:
+    return [
+        tagged("pull_request_title", change.title),
+        tagged("pull_request_description", change.description),
+        tagged("files", "\n".join(_listed(change, file) for file in change.files)),
+    ]
 
 
 def _listed(change: Change, file: str) -> str:

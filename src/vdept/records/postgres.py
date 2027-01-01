@@ -245,6 +245,10 @@ class PostgresRecords:
         )
         return row and Goal(**dict(row))
 
+    async def goal_from(self, source: str) -> Goal | None:
+        row = await self.pool.fetchrow(f"select {GOAL} from goals where source = $1 or $1 = any(replies)", source)
+        return row and Goal(**dict(row))
+
     async def remove_goal(self, number: int) -> Goal | None:
         row = await self.pool.fetchrow(f"delete from goals where number = $1 returning {GOAL}", number)
         return row and Goal(**dict(row))

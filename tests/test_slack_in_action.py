@@ -15,7 +15,7 @@ from test_pull_requests import until
 from test_slack import DONE, _is_checklist, backend, connected, workspace  # noqa: F401  two fixtures
 
 from vdept.channels import slack, slack_files
-from vdept.channels.terminal import send_request
+from vdept.channels.terminal import new_request, send_request
 from vdept.records.base import PERSON, Message
 
 PLAN = "## Steps\n\n| # | Step | Status |\n| - | - | - |\n| 1 | Cart | {} |\n| 2 | Emails | to do |\n\n" + DONE
@@ -444,7 +444,7 @@ async def test_status_says_at_once_what_goes_on_without_a_model(department, work
     rt, _ = make_runtime(department, {"manager": manager}, backend=backend, stop_every=0.05)
     async with running(rt, ["manager"]), connected(rt):
         await workspace.say("status", "0.1")
-        assert workspace.texts("0.1") == ["Nothing is going on right now."]
+        assert workspace.texts("0.1") == ["Nothing is going on right now.\n\nSpent today: $0.00 (estimates at API prices)."]
         await workspace.say("Build a shop", "1.0")
         await asyncio.wait_for(started.wait(), 20)
         await workspace.say("<@UBOT> Add a [cart]", "2.0", channel="C1")
@@ -460,6 +460,8 @@ async def test_status_says_at_once_what_goes_on_without_a_model(department, work
         await workspace.say("stop", "1.2", thread="1.0")
         await workspace.say("status", "4.0")
         assert "**Stopped**\n- [Build a shop]" in workspace.texts("4.0")[0]
+        await workspace.say("status", "1.3", thread="1.0")
+        assert workspace.texts("1.0")[-1].startswith("Stopped, 1 of 2 steps done.")
     assert len((await backend.records.overview()).requests) == 2, "asking started nothing"
 
 
@@ -565,6 +567,20 @@ async def test_an_earlier_post_in_the_thread_is_not_what_started_the_request(dep
         await workspace.change("1.1", "<@UBOT> Build a shop", None, channel="C1", thread="1.0")
         [request] = (await rt.records.overview()).requests
         assert request.status == "stopped"
+
+
+async def test_a_change_to_a_goal_is_not_dropped(department, workspace, backend):
+    rt, _ = make_runtime(department, {}, backend=backend)
+    async with connected(rt):
+        await workspace.say("backlog add Build a shop", "1.0")
+        await workspace.say("With a cart", "1.1", thread="1.0")
+        await workspace.change("1.1", "With a cart", "Without a cart", thread="1.0")
+        assert "`backlog change 1 <goal>`" in workspace.texts("1.0")[-1] and "still on the list" in workspace.texts("1.0")[-1]
+        boss, task = new_request("manager", "", "backlog")
+        await backend.records.start_goal(1, boss, task, [])
+        await workspace.change("1.1", "With a cart", "Without a cart", thread="1.0")
+    [change] = await said(rt, "Without a cart")
+    assert change.recipient == boss.id and "With a cart" in change.text and not change.can_answer
 
 
 async def test_what_is_over_does_not_start_again_because_of_a_typo(department, workspace, backend):

@@ -56,6 +56,7 @@ STOPPED = "Stopped. What was built so far is kept. Write here when you want it t
 NO_FILES = "I can't open files yet, so I only passed on the text."
 CHANGED = "(They changed an earlier message.) It now says:\n\n{now}\n\nBefore, it said:\n\n{before}\n\nIf that changes nothing for the work, go on without an answer. What you asked them before is still open."
 DELETED = "(They deleted an earlier message, so leave it out where you still can.) It said:\n\n{before}"
+GOAL_STAYS = "Goal {number} is still on the list as it was. To change it, write `backlog change {number} <goal>`, and to take it off, `backlog remove {number}`."
 TO_OPEN = "slack-channel:"  # then a channel id: the conversation of a request that started by itself until its first message opens a thread
 
 log = logging.getLogger("vdept")
@@ -215,7 +216,9 @@ class SlackChannel:
     async def _pass_on_change(self, event: dict, before: dict, now: dict | None, conversation: str) -> str | None:
         """``now`` is None for a message that was deleted."""
         records, channel, was = self.backend.records, event["channel"], self._typed(before)
-        request_id = await records.latest_request(conversation)
+        if (goal := await records.goal_from(f"msg-{channel}-{before['ts']}")) and goal.request_id is None:
+            return GOAL_STAYS.format(number=goal.number)
+        request_id = goal.request_id if goal else await records.latest_request(conversation)
         if request_id is None:
             mention = f"<@{self.bot}>"
             if now and mention in now.get("text", "") and mention not in before.get("text", ""):  # so now it is for us
@@ -225,7 +228,7 @@ class SlackChannel:
         message = await records.get_message(f"msg-{channel}-{before['ts']}")
         [request] = (await records.overview(request_id)).requests
         has_started_it = message is None and before["ts"] in (await records.thread(request_id) or {}).get("asked", [])
-        if request.status in ("done", "stopped") or not (message or has_started_it):
+        if request.status in ("done", "stopped") or not (message or has_started_it or goal):
             return None  # what is over does not start again because of a typo
         if now is None and has_started_it:
             await self._stop(request_id)

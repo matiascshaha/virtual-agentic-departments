@@ -43,8 +43,9 @@ async def department(backend: Backend, project: Project, link: Link) -> str:
         lines = ["Nothing is going on right now.", ""]
     if waiting := [goal for goal in await records.goals() if goal.request_id is None]:
         lines.append(f"In the backlog: {len(waiting)}, next is “{first_line(waiting[0].text, 80)}”.")
-    if limit := project.daily_limit:
-        lines.append(f"Spent today: ${await records.spent_today(limit.time_zone):.2f} of ${limit.usd:.2f} (estimates at API prices).")
+    limit = project.daily_limit
+    spent = await records.spent_today(limit.time_zone if limit else "UTC")
+    lines.append(f"Spent today: ${spent:.2f}{f' of ${limit.usd:.2f}' if limit else ''} (estimates at API prices).")
     if paused := await records.pause_ends_in():
         lines += [f"Paused: the usage limit of the Claude plan is reached. It tries again in {duration(paused)}."] if paused > 0 else []
     return "\n".join(lines).strip()
@@ -57,7 +58,8 @@ async def one_request(backend: Backend, project: Project, request_id: str) -> st
     spent = f"Spent on it: {cost(run for member in overview.members for run in member.runs)} (an estimate at API prices)."
     if request.status == "done":
         return f"This is done. {spent}"
-    _, line = await _line(backend, project, request)
+    state, line = await _line(backend, project, request)
+    line = f"stopped, {line}" if state == "stopped" else line
     at_work = [f"- {_who(member)}, for {duration(member.runs[-1].seconds or 0)}" for member in overview.members if _is_running(member)]
     return "\n".join([line[0].upper() + line[1:] + ".", *at_work, spent])
 

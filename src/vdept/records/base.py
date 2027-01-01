@@ -200,7 +200,7 @@ class File:
 def note_for_manager(message: Message, manager_id: str) -> Message:
     """What the first manager hears when the person makes a stopped request go on by writing to another of its agents."""
     text = f"(They wrote this to agent {message.recipient}, which sees to it. The rest of the work is yours.)\n\n{message.text}"
-    return Message(message.request_id, PERSON, manager_id, text, id=note_id(message.id))
+    return Message(message.request_id, PERSON, manager_id, text, expects_reply=True, id=note_id(message.id))
 
 
 def note_id(message_id: str) -> str:
@@ -382,6 +382,9 @@ class Records(Protocol):
 
     async def add_to_goal(self, conversation: str, text: str, source: str) -> Goal | None:
         """Add to the text of the goal that waits and was written in this conversation. The message ``source`` adds once."""
+
+    async def goal_from(self, source: str) -> Goal | None:
+        """The goal that a message added, or added to."""
 
     async def remove_goal(self, number: int) -> Goal | None:
         """Take it off the list. The request of a goal that has started goes on."""

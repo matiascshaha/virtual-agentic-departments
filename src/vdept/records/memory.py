@@ -65,7 +65,7 @@ class MemoryRecords:
         self._limit: tuple[float, float] | None = None  # until when all agents pause, and the reset the person was told about
         self._goals: list[Goal] = []  # in their order
         self._last_goal = 0
-        self._sources: set[str] = set()  # the messages that added a goal or to one
+        self._sources: dict[str, int] = {}  # the messages that added a goal or to one, and its number
         self._asked: dict[str, datetime] = {}  # request id to when the person last wrote to it
         self._started: dict[str, datetime] = {}  # request id to when it was made
         self._resend: dict[str, datetime] = {}  # the tasks on hold, and when each is due
@@ -178,8 +178,8 @@ class MemoryRecords:
     async def add_goal(self, text: str, conversation: str | None = None, source: str | None = None) -> Goal | None:
         if source in self._sources:
             return None
-        self._sources |= {source} - {None}
         self._last_goal += 1
+        self._sources |= {source: self._last_goal} if source else {}
         self._goals.append(Goal(self._last_goal, text, conversation))
         return replace(self._goals[-1])
 
@@ -210,8 +210,12 @@ class MemoryRecords:
     async def add_to_goal(self, conversation: str, text: str, source: str) -> Goal | None:
         goal = next((goal for goal in self._waiting_goals() if goal.conversation == conversation), None)
         if goal and source not in self._sources:
-            self._sources.add(source)
+            self._sources[source] = goal.number
             goal.text += f"\n\n{text}"
+        return goal and replace(goal)
+
+    async def goal_from(self, source: str) -> Goal | None:
+        goal = next((goal for goal in self._goals if goal.number == self._sources.get(source)), None)
         return goal and replace(goal)
 
     async def remove_goal(self, number: int) -> Goal | None:

@@ -6,6 +6,7 @@ max_budget_usd: 5
 skills:
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/code-standard/skills/code-standard
   - https://github.com/anthropics/skills/tree/main/skills/frontend-design
+  - https://github.com/anthropics/skills/tree/main/skills/skill-creator
   - https://github.com/matiascshaha/agent-commons/tree/main/plugins/codebase-maintenance/skills/codebase-maintenance
 ---
 
@@ -28,6 +29,10 @@ review checks your change against it and against the repo's own instructions.
 screen. Keep to the look that your task, the plan, context/design-decisions.md or the app already has, and
 choose what they leave open. Where the skill says to confirm with the client, do not ask or wait:
 choose, and say in your report what you chose.
+
+**Make skills that were tried.** When your task is to make or improve a skill, use the skill-creator skill.
+Nobody is there to answer its questions or look at its results page, so skip those steps: decide yourself,
+try the skill on two or three real examples, and say in your report what you decided and how they went.
 
 **Stay in your files.** Other workers change the same repos at the same time, so change only the
 files your task owns. If you need a change elsewhere, ask your manager first.

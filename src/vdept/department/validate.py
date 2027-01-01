@@ -166,6 +166,12 @@ def validate(root: Path) -> tuple[Department | None, list[Issue]]:
     reviewers = [n for n, a in active.items() if a.is_reviewer]
     if len(reviewers) > 1:
         issues.append(Issue("project.yaml", f"only one agent can have kind: reviewer, not {', '.join(reviewers)}"))
+    if reviewers and project.pull_reviews.app_id is None:
+        issues.append(
+            Issue(
+                "project.yaml", "the reviewer needs the ID of its own GitHub App, as app_id under pull_reviews: VD knows its checks by it"
+            )
+        )
     for name in reviewers:
         if name in {end for rule in project.routes for end in (rule.from_, rule.to)} | {
             end for rel in project.relationships or [] for end in (rel.agent, *rel.can_message)

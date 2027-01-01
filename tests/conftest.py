@@ -95,7 +95,7 @@ def add_reviewer(department: Path) -> None:
     (department / "agents" / "reviewer.md").write_text(REVIEWER)
     project = yaml.safe_load((department / "project.yaml").read_text())
     project["agents"].append("reviewer")
-    project["pull_reviews"] = {"trusted_authors": ["acme-department[bot]", "ana"]}
+    project["pull_reviews"] = {"app_id": 77, "trusted_authors": ["acme-department[bot]", "ana"]}
     (department / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
 
 

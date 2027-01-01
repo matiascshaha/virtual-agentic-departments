@@ -29,7 +29,7 @@ query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
         pageInfo { hasNextPage }
         nodes {
-          ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event workflow { name } } } }
+          ... on CheckRun { name title status conclusion startedAt checkSuite { app { slug databaseId } workflowRun { event workflow { name } } } }
           ... on StatusContext { context state }
         }
       } } } } }
@@ -44,6 +44,7 @@ REPLY = (
     "mutation($thread: ID!, $body: String!) "
     "{ addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { id } } }"
 )
+FROM_REVIEWER = "<!-- written by the reviewer -->"  # in its summary, and in the comment that starts each finding's thread
 MAIN_DAYS = 7  # how far back the checks on a main branch are read
 MAIN_RUNS = 10  # how many runs of one workflow, at most
 FROM_US = "<!-- written by an agent of the department -->"  # agents may use a person's account, so its name does not tell
@@ -90,6 +91,12 @@ class Thread:
         return self.is_open and FROM_US not in self.comments[-1].text
 
     @property
+    def is_finding(self) -> bool:
+        """The department's reviewer started it, and nobody answered."""
+        first, last = self.comments[0], self.comments[-1]
+        return self.is_unanswered and not first.is_person and FROM_REVIEWER in first.text and not last.is_person
+
+    @property
     def conversation(self) -> str:
         return "\n".join([self.place, *(f"{comment.author}: {comment.text}" for comment in self.comments)])
 
@@ -106,6 +113,14 @@ class Remark:
 
 
 @dataclass(frozen=True)
+class Verdict:
+    """What one of the reviewer's two checks says (R40)."""
+
+    state: Literal["pending", "success", "failure"]
+    title: str
+
+
+@dataclass(frozen=True)
 class PullActivity:
     status: Literal["open", "merged", "closed"]
     is_draft: bool
@@ -117,6 +132,7 @@ class PullActivity:
     failing: list[str]
     running: list[str]
     passing: list[str]
+    verdicts: dict[str, Verdict]  # the reviewer's checks, which are not in the three lists
 
 
 @dataclass(frozen=True)
@@ -237,7 +253,7 @@ async def merge_pull(repo: str, number: int, commit: str) -> None:
     await gh("api", "-X", "PUT", f"repos/{repo}/pulls/{number}/merge", body={"sha": commit, "merge_method": "merge"})
 
 
-async def read_activity(repo: str, number: int) -> PullActivity:
+async def read_activity(repo: str, number: int, reviewer_app: int | None = None) -> PullActivity:
     owner, name = repo.split("/")
     variables = ["-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}"]
     answers = _pages(await gh("api", "graphql", "--paginate", "-f", f"query={ACTIVITY}", *variables))
@@ -245,7 +261,8 @@ async def read_activity(repo: str, number: int) -> PullActivity:
     is_public = not answers[0]["data"]["repository"]["isPrivate"]
     commit = pages[0]["commits"]["nodes"][0]["commit"]
     contexts = (commit["statusCheckRollup"] or {}).get("contexts") or {"nodes": [], "pageInfo": {"hasNextPage": False}}
-    checks = _checks(contexts["nodes"])
+    from_reviewer = [node for node in contexts["nodes"] if reviewer_app and _app_id(node) == reviewer_app]
+    checks = _checks([node for node in contexts["nodes"] if node not in from_reviewer])
     unread = ["more than 100 checks"] if contexts["pageInfo"]["hasNextPage"] else []
     threads = [_thread(node, is_public) for page in pages for node in page["reviewThreads"]["nodes"]]
     return PullActivity(
@@ -259,6 +276,7 @@ async def read_activity(repo: str, number: int) -> PullActivity:
         failing=sorted(name for name, state in checks.items() if state not in PASSING | WAITING),
         running=sorted(name for name, state in checks.items() if state in WAITING) + unread,
         passing=sorted(name for name, state in checks.items() if state in PASSING),
+        verdicts=_verdicts(from_reviewer),
     )
 
 
@@ -374,12 +392,29 @@ def _remarks(pull: dict[str, Any], is_public: bool) -> list[Remark]:
         Remark(node["id"], comment.author, comment.is_person, comment.text, node.get("state") == "CHANGES_REQUESTED")
         for node, comment in heard
         if FROM_US not in comment.text
+        and (comment.is_person or FROM_REVIEWER not in comment.text)  # its findings come as threads, so its summary is no news
     ]
+
+
+def _app_id(node: dict[str, Any]) -> int | None:
+    return ((node.get("checkSuite") or {}).get("app") or {}).get("databaseId")
+
+
+def _verdicts(nodes: list[dict[str, Any]]) -> dict[str, Verdict]:
+    found = {}
+    for node in _oldest_first(nodes):
+        state = "pending" if node["status"] != "COMPLETED" else "success" if node["conclusion"] == "SUCCESS" else "failure"
+        found[node["name"]] = Verdict(state, node["title"] or "")
+    return found
+
+
+def _oldest_first(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(nodes, key=lambda node: (node.get("startedAt") is None, node.get("startedAt")))
 
 
 def _checks(nodes: list[dict[str, Any]]) -> dict[str, str]:
     states = {}
-    for node in sorted(nodes, key=lambda node: (node.get("startedAt") is None, node.get("startedAt"))):
+    for node in _oldest_first(nodes):
         if "context" in node:
             states[node["context"]] = node["state"]
         elif "name" in node:

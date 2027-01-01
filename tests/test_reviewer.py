@@ -12,15 +12,18 @@ from aiohttp import ClientSession
 from aiohttp.test_utils import TestServer
 from conftest import REVIEWER, add_reviewer, git, make_runtime
 from reviewer_github import APP, DEPARTMENT, ME, ReviewerGitHub
+from test_agent_ids import edit_project
 from test_github_app import PEM
 
 from vdept.department.validate import validate
+from vdept.github import FROM_REVIEWER
 from vdept.github_app import App
 from vdept.harness.base import Question
 from vdept.harness.scripted import LimitReached
 from vdept.reviewer import runner as runner_module
 from vdept.reviewer import trial
 from vdept.reviewer.client import GitHub, Installations
+from vdept.reviewer.review.asking import ReviewFailed
 from vdept.reviewer.review.findings import Finding, Kind, Severity
 from vdept.reviewer.review.risk import Tier
 
@@ -132,6 +135,7 @@ async def test_a_finding_blocks_until_a_later_commit_fixes_it(reviewer, model):
     (thread,) = github.threads[number]
     assert "Important**: Typo" in thread["comments"]["nodes"][0]["body"]
     assert github.posted[0]["body"].startswith("**1 finding: 1 Important.**")
+    assert all(FROM_REVIEWER in text for text in (github.posted[0]["body"], thread["comments"]["nodes"][0]["body"]))
     assert (model.count("Findings"), model.count("Ballot")) == (4, 3)
     [system_prompt] = model.system_prompts
     assert system_prompt.startswith("You review pull requests.") and system_prompt.endswith("We care most about money.")
@@ -457,13 +461,18 @@ async def test_it_waits_while_the_claude_plan_is_at_its_limit(reviewer, model):
 
 async def test_it_waits_while_the_other_agents_are_paused(reviewer, model, monkeypatch):
     reviewer.propose("typo", {"hello.txt": "helo\n"})
+    model.error = RuntimeError("the model is down")
+    await reviewer.look()
+    asked, github = len(model.asked), reviewer.github
+    assert github.shown(REVIEW) == ("pending", "Reviewing the newest commit")
 
     async def paused() -> float:
         return 60.0
 
     monkeypatch.setattr(reviewer.rt.records, "pause_ends_in", paused)
+    reviewer.restart()
     await reviewer.look()
-    assert not model.asked
+    assert len(model.asked) == asked and github.shown(REVIEW) == ("pending", "Waiting for the usage limit of the Claude plan")
 
 
 async def test_a_new_commit_stops_the_review_of_the_old_one(reviewer, model, monkeypatch):
@@ -562,10 +571,11 @@ def test_validate_catches_settings_that_would_do_nothing(department):
     project = yaml.safe_load((department / "project.yaml").read_text())
     project["agents"].append("second")
     project["routes"] = [{"from": "worker", "to": "reviewer"}]
+    del project["pull_reviews"]["app_id"]
     (department / "project.yaml").write_text(yaml.safe_dump(project, sort_keys=False))
     issues = " ".join(str(issue) for issue in validate(department)[1])
     assert "only one agent can have kind: reviewer" in issues
-    assert "cannot scale to zero" in issues
+    assert "cannot scale to zero" in issues and "as app_id under pull_reviews" in issues
     assert "does not use web" in issues and "routes and relationships cannot name it" in issues
 
 
@@ -586,6 +596,11 @@ async def test_a_trial_prints_the_review_and_posts_nothing(reviewer, model, monk
     agent = trial.reviewer_of(reviewer.rt.root)
     await trial.try_review(github.pulls[number]["html_url"], "main", agent, None, reviewer.rt.harness, shown.append)
     assert "**1 finding: 1 Important.**" in shown[0] and "Important: Typo\nhello.txt:1" in shown[1] and not github.posted
+    assert FROM_REVIEWER not in shown[0]
+
+    edit_project(reviewer.rt.root, pull_reviews={})
+    with pytest.raises(ReviewFailed, match="as app_id under pull_reviews"):
+        trial.reviewer_of(reviewer.rt.root)
 
     author = reviewer.remotes.parent / "author"
     (author / "hello.txt").write_text("not committed")

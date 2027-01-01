@@ -6,11 +6,17 @@ commit, because GitHub needs a moment to start its checks. The next time it merg
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 from ..github import FROM_US, GitHubError, PullActivity, merge_pull
 from ..records.base import FOR_PERSON, VD_MERGES, Agent, Pull
+from ..reviewer.gate import APPROVAL, REVIEW, UNFINISHED, WAITING
 from .shared import Runtime, log
+
+LONGEST_WAIT = 2 * 3600  # seconds that VD waits for the reviewer without news. A review that is tried again can take one
+# The same while its check says that the Claude plan is at its limit. A reviewer that stopped leaves that text behind too.
+LONGEST_LIMIT = 24 * 3600
 
 
 @dataclass
@@ -30,10 +36,15 @@ async def merge_when_ready(rt: Runtime, repo: str, pull: Pull, author: Agent, ac
     """Merge an open pull request that has no news, or say what to note about it. ``repo`` is its name on GitHub."""
     if rt.project.merged_by != "vd" or FOR_PERSON in pull.told or await _has_to_wait(rt, pull, author, activity):
         return Step()
+    is_reviewed = reviewer_of(rt, repo) is not None
+    if any(thread.is_unanswered and not (is_reviewed and thread.is_finding) for thread in activity.threads):
+        return Step()
     if not pull.has_passed:
         return Step(for_person="it did not pass its checks and the code review, and its manager let it through")
     if _person_wrote(activity):
         return Step(for_person="a person wrote on it")
+    if is_reviewed and (step := _heed_reviewer(pull, activity)):
+        return step
     ready, refused = f"ready:{pull.commit}", f"refused:{pull.commit}"
     if ready not in pull.told:
         return Step(note=ready)
@@ -48,10 +59,36 @@ async def merge_when_ready(rt: Runtime, repo: str, pull: Pull, author: Agent, ac
     return Step(is_merged=True)
 
 
+def reviewer_of(rt: Runtime, repo: str) -> int | None:
+    """The GitHub App of the department's reviewer (R40), when it reviews in this repo."""
+    asked = rt.project.pull_reviews
+    accounts = {account.lower() for account in asked.accounts}
+    is_on = any(name in rt.project.agents and agent.is_reviewer for name, agent in rt.agents.items())
+    return asked.app_id if is_on and (not accounts or repo.split("/")[0].lower() in accounts) else None
+
+
+def _heed_reviewer(pull: Pull, activity: PullActivity) -> Step | None:
+    """None when the reviewer passed the commit, and enough people approved it."""
+    review, approval = activity.verdicts.get(REVIEW), activity.verdicts.get(APPROVAL)
+    if review and review.title == UNFINISHED:
+        return Step(for_person="the reviewer could not finish its review")
+    if review and approval and review.state == "success" and approval.state != "failure":
+        return None if approval.state == "success" else Step(for_person=f"its risk asks for a person ({approval.title})")
+    says = "" if review is None else approval.title if approval and review.state == "success" else review.title
+    waits_for = f"{pull.commit}:{says}"
+    last_wait = next((key for key in reversed(pull.told) if key.startswith("waits:")), "waits:0:")
+    _, since, waited_for = last_wait.split(":", 2)
+    if waited_for != waits_for:  # each time that the check says something else, the wait starts again
+        return Step(note=f"waits:{time.time():.0f}:{waits_for}")
+    if time.time() - float(since) < (LONGEST_LIMIT if says.startswith(WAITING) else LONGEST_WAIT):
+        return Step()
+    if review is None:
+        return Step(for_person="the reviewer did not start on it. Its GitHub App may not be installed on this repo")
+    return Step(for_person=f"the reviewer has not passed it for too long. Its check says: {says}")
+
+
 async def _has_to_wait(rt: Runtime, pull: Pull, author: Agent, activity: PullActivity) -> bool:
     if pull.is_held or activity.is_draft or activity.head != pull.commit or activity.has_conflict or activity.failing or activity.running:
-        return True
-    if any(thread.is_unanswered for thread in activity.threads):
         return True
     if author.role in rt.registry.managers():
         return author.status != "done" and await rt.backend.bus.has_messages(rt.names.mailbox(author.id))

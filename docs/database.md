@@ -47,6 +47,7 @@ erDiagram
     requests ||--o{ main_failures : "is started by"
     agents ||--o{ session_entries : "remembers in"
     tasks ||--o{ unpushed_work : "has a copy in"
+    messages ||--o{ sent_files : "comes with"
 ```
 
 **Figure 1:** A request has agents. Agents have tasks, and each try at a task is a run. An agent's
@@ -227,6 +228,16 @@ table, and it will be by far the largest.
   hold, such as a zero byte from a binary file, and that entry would be lost. Nothing searches inside entries.
 - **Sessions that NATS kept before step 4 were not copied over.** An agent that was in the middle of a
   request when VD was upgraded starts again without its memory.
+
+### `sent_files`: what did an agent send along?
+
+One row for each file that an agent attached to a message for the person (R71). `vd slack` puts them in the thread.
+
+| Column | Example | Meaning |
+| --- | --- | --- |
+| `message_id`, `position` | `msg-1`, `0` | The message, and the file's place in it |
+| `name` | `page.png` | |
+| `content` | | At most 20 MB |
 
 ### `unpushed_work`: what would a crash lose?
 

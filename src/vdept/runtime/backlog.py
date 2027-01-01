@@ -136,15 +136,16 @@ def _unsaid(boss: Member, members: list[Member], pulls: list[Pull], messages: li
     ]
     if untold:
         return "Waiting for you to merge:\n" + "\n".join(f"- {url}" for url in untold), False
-    if pulls or boss.agent.status == "blocked" or _unanswered(boss, members, messages):
+    if pulls or boss.agent.status == "blocked" or unanswered(members, messages):
         return "", False
     return "This work stopped without a result, a question or a pull request to merge. Write here what to do, such as: go on.", True
 
 
-def _unanswered(boss: Member, members: list[Member], messages: list[Message]) -> dict[str, str]:
+def unanswered(members: list[Member], messages: list[Message]) -> dict[str, str]:
     """The open questions, without those that no longer wait: the person answered the request's manager instead, or the agent has
     finished without an answer."""
-    told_boss = [i for i, message in enumerate(messages) if (message.sender, message.recipient) == (PERSON, boss.agent.id)]
+    boss = next(member for member in members if member.agent.manager_id is None)
+    told_boss = [i for i, message in enumerate(messages) if message.can_answer and message.recipient == boss.agent.id]
     questions = open_questions(messages[told_boss[-1] + 1 if told_boss else 0 :])
     done = {member.agent.id for member in members if member.agent.status == "done"}
     return {agent_id: text for agent_id, text in questions.items() if agent_id not in done}
@@ -156,11 +157,11 @@ def waits_for(request_id: str, overview: Overview, messages: list[Message]) -> s
     boss = next(member for member in members if member.agent.manager_id is None)
     if any(request.id == request_id and request.status == "stopped" for request in overview.requests):
         return "stopped by a person: write in its thread to go on"
-    if questions := _unanswered(boss, members, messages):
+    if questions := unanswered(members, messages):
         return f"asks: {first_line(list(questions.values())[-1], 200)}"
-    if pulls := open_pulls(overview, members):
-        for_person = [pull.url for pull in pulls if pull.is_for_person]
-        return f"merge {', '.join(for_person)}" if for_person else "nothing: VD merges its pull requests once their checks pass"
+    pulls = open_pulls(overview, members)
+    if for_person := [pull.url for pull in pulls if pull.is_for_person]:
+        return f"merge {', '.join(for_person)}"
     if boss.agent.status == "blocked":
         return f"blocked: {first_line(boss.task.result, 200)}"
-    return "stopped without a result"
+    return "nothing: VD merges its pull requests once their checks pass" if pulls else "stopped without a result"

@@ -215,7 +215,9 @@ HOW_TO_WRITE = (
     "requests, tasks and agents, names of tools, and words such as 'Done' or 'Status' at the start: the channel shows that. When there "
     "is more that they need, put it after that in a few short lines. Send one message and not two: the summary of finish is sent to them, so do "
     "not also write it with message_human. If you have told them everything already, give finish an empty summary. Ask one question per "
-    "message, with what you recommend, and give the answers to choose from as options."
+    "message, with what you recommend, and give the answers to choose from as options. When a picture or a file says it better than words, such "
+    "as a screenshot of the page you built, a chart or the report they asked for, attach it with the files of message_human. When a worker "
+    "is the one that can make it, say in its task that it sends the file to the person."
 )
 
 MOST_REPOS = 200  # in a manager's prompt
@@ -386,7 +388,8 @@ def system_prompt(rt: Runtime, agent: AgentSpec) -> str:
             "'(from the person)', and tell your manager."
         )
         rules.append(
-            "Ask your manager first. Write to the person only to ask what only they can decide, or to answer them, in one to four plain "
+            "Ask your manager first. Write to the person only to ask what only they can decide, to answer them, or to send them a file that "
+            "your task says they get or that they asked for (files of message_human), in one to four plain "
             "sentences without ids. Everything else goes in your finish_task summary."
         )
         rules.append(

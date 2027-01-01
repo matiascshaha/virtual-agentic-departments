@@ -108,6 +108,12 @@ class Message:
     is_read: bool = False  # never set for the person: VD cannot know
     created_at: datetime | None = field(default=None, compare=False)
     options: list[str] = field(default_factory=list)  # the answers that the person can choose from
+    files: list[File] = field(default_factory=list)  # for the person (R71). Read back without their content
+
+    @property
+    def can_answer(self) -> bool:
+        """Whether the person wrote this to the agent. A note, such as that they changed an earlier message, leaves a question open."""
+        return self.sender == PERSON and self.expects_reply
 
     def as_task(self, earlier: list[Task]) -> Task:
         """The next task of an agent that had finished, in the repos and files of its earlier tasks. ``answer_to`` is who gets the
@@ -184,7 +190,7 @@ class Member:
 
 @dataclass
 class File:
-    """Something a person attached to a message."""
+    """Something attached to a message, by a person or by an agent."""
 
     id: str
     name: str
@@ -194,7 +200,7 @@ class File:
 def note_for_manager(message: Message, manager_id: str) -> Message:
     """What the first manager hears when the person makes a stopped request go on by writing to another of its agents."""
     text = f"(They wrote this to agent {message.recipient}, which sees to it. The rest of the work is yours.)\n\n{message.text}"
-    return Message(message.request_id, PERSON, manager_id, text, id=note_id(message.id))
+    return Message(message.request_id, PERSON, manager_id, text, expects_reply=True, id=note_id(message.id))
 
 
 def note_id(message_id: str) -> str:
@@ -226,6 +232,7 @@ class Goal:
     text: str
     conversation: str | None = None
     request_id: str | None = None  # None while it waits for its turn
+    source: str | None = None  # the message that added it
 
 
 @dataclass
@@ -337,6 +344,9 @@ class Records(Protocol):
 
     async def file_content(self, conversation: str, file_id: str) -> bytes: ...
 
+    async def message_files(self, message_id: str) -> list[File]:
+        """What an agent attached to a message for the person, with the content."""
+
     async def latest_dated(self, prefix: str) -> str | None:
         """The newest request id made of this prefix and a date, such as req-maintenance-2026-12-23 (R39)."""
 
@@ -373,6 +383,9 @@ class Records(Protocol):
 
     async def add_to_goal(self, conversation: str, text: str, source: str) -> Goal | None:
         """Add to the text of the goal that waits and was written in this conversation. The message ``source`` adds once."""
+
+    async def goal_from(self, source: str) -> Goal | None:
+        """The goal that a message added, or added to."""
 
     async def remove_goal(self, number: int) -> Goal | None:
         """Take it off the list. The request of a goal that has started goes on."""

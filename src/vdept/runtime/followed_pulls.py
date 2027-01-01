@@ -112,7 +112,7 @@ def news_of(activity: PullActivity, told: list[str] | None) -> tuple[list[str], 
             verb = "asks for changes" if remark.asks_for_changes else "wrote"
             said = _short(remark.text)
             lines += [f"{remark.author} {verb}{f': {said}' if said else '.'}"] if key not in told else []
-        new = [(thread.place, thread.comments[-1]) for key, thread in written.items() if key not in told]
+        new = [(thread.place, thread.comments[-1]) for key, thread in written.items() if key not in told and thread.is_open]
         comments = [f"{last.author} at {place}: {_short(last.text)}" for place, last in new if FROM_US not in last.text]
         more = len(comments) - MOST_COMMENTS
         lines += [*comments[:MOST_COMMENTS], *([f"and {more} more comment{'s' if more > 1 else ''} on the code."] if more > 0 else [])]
@@ -124,5 +124,10 @@ def _short(text: str) -> str:
 
 
 async def _post(rt: Runtime, followed: FollowedPull, text: str, needs_person: bool) -> None:
-    payload = {"conversation": followed.conversation, "text": text, "person": followed.person if needs_person else None}
+    payload = {
+        "conversation": followed.conversation,
+        "url": followed.url,
+        "text": text,
+        "person": followed.person if needs_person else None,
+    }
     await rt.send(rt.names.humans_outbox, Envelope(type="pull.news", request_id="", from_=GITHUB, to="human", payload=payload))

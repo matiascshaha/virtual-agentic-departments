@@ -85,6 +85,11 @@ def pull_to_unfollow(text: str) -> tuple[bool, PullAsked | None]:
     return found is not None, _pull(found) if found and (found["linked"] or found["number"] or found["bare"]) else None
 
 
+def is_about_models(question: str) -> bool:
+    """Whether "use Sonnet" can be the answer to it."""
+    return bool(re.search(rf"\b(?:models?|claude|{'|'.join(MODELS)})\b", question, re.IGNORECASE))
+
+
 def _pull(found: re.Match) -> PullAsked:
     if found["linked"]:
         return PullAsked(found["linked"], found["linked_number"])

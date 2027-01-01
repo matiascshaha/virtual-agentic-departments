@@ -126,6 +126,22 @@ async def test_the_model_can_be_picked_before_there_is_work(department, workspac
     assert second.text == "Add a shop" and "I don't have Opus 3" in workspace.texts("2.0")[-1]
 
 
+async def test_a_model_can_also_be_the_answer_to_a_question(department, workspace):
+    async def manager(request, call):
+        if "A person sent" in request.prompt:
+            await call("message_human", text="Which model should the chat in the app use?", expects_reply=True)
+            return "waiting"
+        return await answers(request, call)
+
+    rt, _ = make_runtime(department, {"manager": manager})
+    async with running(rt, ["manager"]), connected(rt):
+        await workspace.say("Add a chat", "1.0")
+        await workspace.until(lambda: any("Which model" in text for text in workspace.texts("1.0")))
+        await workspace.say("Use Sonnet", "1.1", thread="1.0")
+        await workspace.until(lambda: f"Done with {DEFAULT_MODEL}" in workspace.texts("1.0"))
+    assert (await rt.records.get_message("msg-D1-1.1")).text == "Use Sonnet"
+
+
 # --- follow a pull request (R75) ---
 
 
@@ -230,6 +246,22 @@ async def test_a_person_ends_it_with_or_without_work_in_the_thread(department, w
     assert await rt.records.due_followed(0) == []
     [request] = await requests(rt)
     assert request.status == ("stopped" if word == "stop" else "working")
+
+
+async def test_news_for_a_thread_that_is_gone_ends(department, workspace, on_github):
+    rt, _ = make_runtime(department, {}, pulls_every=0.05)
+    pull = on_github.open("backend", "main", author="ana")
+    async with running(rt, ["manager"]), connected(rt):
+        await workspace.say("unfollow", "1.0")
+        assert workspace.texts("1.0")[0].startswith("I am not following that here")
+        await workspace.say(f"follow {pull['html_url']}", "2.0")
+        workspace.refuse = ["is_archived"]
+        on_github.add_check("test", "FAILURE")
+
+        async def has_ended():
+            return not await rt.records.followed_pulls("slack:T1:D1:2.0")
+
+        await until(has_ended)
 
 
 async def test_a_pull_request_that_vd_cannot_see_is_dropped_and_said(department, workspace, on_github, monkeypatch):

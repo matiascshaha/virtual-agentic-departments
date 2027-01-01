@@ -35,7 +35,7 @@ from ..runtime.backlog import unanswered
 from ..runtime.followed_pulls import CannotFollow, address, name_of
 from . import at_a_glance, slack_checklist, slack_threads
 from .backlog import BacklogCommands, after_the_word, parse
-from .slack_commands import FORK, RESTART, Pick, PullAsked, picked_model, plain, pull_to_follow, pull_to_unfollow
+from .slack_commands import FORK, RESTART, Pick, PullAsked, is_about_models, picked_model, plain, pull_to_follow, pull_to_unfollow
 from .slack_files import fetch, share
 from .terminal import send_reply, send_request
 
@@ -166,6 +166,8 @@ class SlackChannel:
             return await slack_threads.fork(self, event, thread, request_id)
         if asked := pull_to_follow(text):
             return await self._follow_pull(conversation, asked, event["user"])
+        if re.match("unfollow", text, re.IGNORECASE) and pull_to_unfollow(text)[0]:
+            return "I am not following that here. Write _unfollow_ in the thread where I am."
         words = after_the_word(text)
         if words is not None and (parse(words) or request_id is None):
             its_thread = f"{TO_OPEN}{channel}" if in_thread else conversation  # each goal gets a thread of its own
@@ -176,6 +178,8 @@ class SlackChannel:
                 note = await self._keep_files(conversation, attached)
             return answer and f"{answer} {note}".strip()
         pick = None if is_about_goal and request_id is None else picked_model(text)  # a goal has no model before it has a request
+        if pick and request_id and await self._was_asked_about_models(request_id):
+            pick = None  # it is the answer
         if pick and not pick.rest and not attached:
             return await self._pick(request_id, pick)
         text = pick.rest if pick else text
@@ -222,6 +226,11 @@ class SlackChannel:
             return f"Write here what you need, and I'll use {name} for it." if pick.model else "Write here what you need."
         await self.backend.records.set_model(request_id, pick.model)
         return f"From the next step on, this thread uses {name}."
+
+    async def _was_asked_about_models(self, request_id: str) -> bool:
+        records = self.backend.records
+        questions = unanswered((await records.overview(request_id)).members, await records.messages([request_id]))
+        return any(is_about_models(question) for question in questions.values())
 
     def _picked_before(self, earlier: list[dict] | None) -> Pick | None:
         """The model that someone asked for in a message of its own, before there was a request."""
@@ -542,6 +551,8 @@ class SlackChannel:
                 await self._post_for_agent(channel, thread, env)
         except SlackApiError as e:
             if e.response["error"] in GONE:
+                if is_pull_news:
+                    await self.backend.records.unfollow_pull(conversation, env.payload["url"])
                 log.error(
                     "slack: cannot post in %s any more (%s), so a message of %s is dropped",
                     channel,

@@ -394,7 +394,7 @@ class ManagerAtWork:
         still_asks = task.status == "blocked" and "failure" not in task.details and not _answers(message, me)
         if has_stopped and count(env) == MOST_WAKE_UPS:
             async with heartbeat(rt, delivery, None):
-                turn.outcome = await give_up(turn)
+                turn.outcome, turn.model = await give_up(turn), ""  # VD wrote that itself
         outcome = turn.outcome
         if turn.closed:
             turn.closed = await self.report(me, task, "done", outcome.summary, {"model": turn.model}, env.message_id)

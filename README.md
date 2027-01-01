@@ -180,7 +180,7 @@ message shows.
   keep the model in the agents' files.
 - **Follow a pull request:** write "follow" and its link, or "follow PR 12 in shop". It can be anyone's, in any repo of the project. VD
   writes in the thread when its checks finish, when someone reviews or comments, and when it is merged, and tags you when a check fails. No agent runs
-  for it. "Unfollow" ends it.
+  for it. "Unfollow" or "stop" in the thread ends it.
 - **Start fresh:** write `!restart` in a thread whose agent is stuck. A new agent rereads the thread and does what is left.
 - **Side question:** write `!fork` and your question in a thread. It gets a thread of its own, with what was said so far, and the first one goes
   on. `!fork #sales ...` takes it to another channel, which works only from a public channel.

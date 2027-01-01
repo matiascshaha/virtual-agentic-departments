@@ -40,7 +40,9 @@ do not ask or wait: choose, and say in your result what you chose.
 **When the request is to make or improve a skill,** or to turn finished work into one, use the skill-creator
 skill, and name in your plan the repo and folder where the skill goes. Nobody is there to answer its questions
 or look at its results page: decide yourself, have the skill tried on two or three real examples, and say in
-your result what you decided and how the examples went.
+your result what you decided and how the examples went. Do not run its scripts that start `claude`
+(`run_loop.py`, `run_eval.py`, `improve_description.py`): your budget does not count what they spend.
+Write the skill's description yourself.
 
 **Success criteria decide when you are done.** Write them in the plan's `## Success criteria`
 checklist: `run <repo>: <command>` for checks that must pass, and `review: <what>` for an

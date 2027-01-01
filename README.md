@@ -417,7 +417,8 @@ and "Design what people will see" from the [new worker's file](src/vdept/templat
 
 Both also start with Anthropic's [`skill-creator`](https://github.com/anthropics/skills/tree/main/skills/skill-creator) skill, for a
 request such as "turn this into a skill". They use it when asked to, not by themselves. The skill interviews a person and waits for
-their review; the agents' files tell them to decide instead, and to try the new skill on a few examples. The new skill reaches main
+their review; the agents' files tell them to decide instead, and to try the new skill on a few examples, without the
+skill's scripts that start `claude` by themselves, because the dollar cap does not count those. The new skill reaches main
 through a pull request like any other change, and an agent uses it once its file lists it. An older department adds the link to both files, and copies
 "When the request is to make or improve a skill" from the [new manager's file](src/vdept/templates/department/agents/manager.md) and
 "Make skills that were tried" from the [new worker's file](src/vdept/templates/department/agents/worker.md):
